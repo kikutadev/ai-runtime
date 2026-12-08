@@ -557,7 +557,10 @@ impl Recorder {
                 self.record.run_ms,
             );
             if evidence.memory_adaptation.is_some()
-                || evidence.cohort_adaptation.is_some()
+                || evidence
+                    .cohort_adaptation
+                    .as_ref()
+                    .is_some_and(|e| e.checkpoint_required)
                 || policy.checkpoint_error
             {
                 let started = Instant::now();

@@ -69,6 +69,10 @@ pub(crate) struct CohortAdaptation {
     pub next_reference_wall_ms: f64,
     pub clean: bool,
     pub fits_budget: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rejection_reason: Option<String>,
+    #[serde(skip)]
+    pub checkpoint_required: bool,
     pub clean_cohorts: u8,
     pub next_limit: usize,
     pub checkpoint_saved: Option<bool>,
@@ -315,11 +319,21 @@ impl Policy {
             return None;
         }
         // A faster observed smaller cohort may invalidate the old scaling curve.
-        let qualified = clean
-            && fits
-            && wall > 0
-            && wall as f64 <= current * 1.25
-            && (n + 1) as f64 / next >= n as f64 / wall as f64 * 1.05;
+        let rejection_reason = if !clean {
+            Some("memory_evidence")
+        } else if !fits {
+            Some("memory_budget")
+        } else if wall == 0 {
+            Some("missing_duration")
+        } else if wall as f64 > current * 1.25 {
+            Some("reference_regression")
+        } else if (n + 1) as f64 / next < n as f64 / wall as f64 * 1.05 {
+            Some("marginal_throughput")
+        } else {
+            None
+        };
+        let qualified = rejection_reason.is_none();
+        let checkpoint_required = qualified || r.clean_cohorts > 0;
         let mut cap = n;
         let reason = if qualified {
             r.clean_cohorts += 1;
@@ -350,6 +364,8 @@ impl Policy {
             next_reference_wall_ms: next,
             clean,
             fits_budget: fits,
+            rejection_reason: rejection_reason.map(str::to_owned),
+            checkpoint_required,
             clean_cohorts: count,
             next_limit: cap,
             checkpoint_saved: None,
@@ -514,10 +530,13 @@ mod tests {
             p.observe_cohort("a", 2, 1100, false).unwrap().clean_cohorts,
             0
         );
+        let rejected = p.observe_cohort("a", 2, 1500, true).unwrap();
+        assert_eq!(rejected.reason, "cohort_requalification_rejected");
         assert_eq!(
-            p.observe_cohort("a", 2, 1500, true).unwrap().reason,
-            "cohort_requalification_rejected"
+            rejected.rejection_reason.as_deref(),
+            Some("reference_regression")
         );
+        assert!(!rejected.checkpoint_required);
         assert_eq!(
             p.observe_cohort("a", 2, 700, true).unwrap().reason,
             "cohort_requalification_rejected"
