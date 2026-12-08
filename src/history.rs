@@ -103,6 +103,10 @@ pub(crate) struct BrokerEvidence {
     pub queue_reason_us: std::collections::BTreeMap<String, u64>,
     pub gpu_children_at_start: Option<usize>,
     pub peak_gpu_children: Option<usize>,
+    #[serde(default)]
+    pub class: Option<String>,
+    #[serde(default)]
+    pub declared_peak_mib: Option<u64>,
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]

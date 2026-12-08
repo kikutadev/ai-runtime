@@ -9,6 +9,48 @@ use std::{
 };
 
 #[derive(Default, Serialize)]
+struct ReservationEvidence {
+    successful_runs: u64,
+    unsuccessful_runs: u64,
+    successful_observed_runs: u64,
+    unsuccessful_observed_runs: u64,
+    successful_exceeded_runs: u64,
+    unsuccessful_exceeded_runs: u64,
+    max_observed_bytes: Option<u64>,
+    incomplete_observed_runs: u64,
+}
+impl ReservationEvidence {
+    fn add(&mut self, success: bool, tree: Option<&super::TreeEvidence>, declared_mib: u64) {
+        if success {
+            self.successful_runs += 1;
+        } else {
+            self.unsuccessful_runs += 1;
+        }
+        let Some(tree) = tree else {
+            return;
+        };
+        if tree.incomplete_samples > 0 {
+            self.incomplete_observed_runs += 1;
+        }
+        let Some(peak) = tree
+            .peak_sampled_sum_bytes
+            .max(tree.largest_observed_lifetime_peak_bytes)
+        else {
+            return;
+        };
+        self.max_observed_bytes = self.max_observed_bytes.max(Some(peak));
+        let exceeded = peak > declared_mib.saturating_mul(1024 * 1024);
+        if success {
+            self.successful_observed_runs += 1;
+            self.successful_exceeded_runs += u64::from(exceeded);
+        } else {
+            self.unsuccessful_observed_runs += 1;
+            self.unsuccessful_exceeded_runs += u64::from(exceeded);
+        }
+    }
+}
+
+#[derive(Default)]
 struct Summary {
     completed: u64,
     succeeded: u64,
@@ -60,6 +102,7 @@ struct Summary {
     max_system_gpu_allocated_bytes: Option<u64>,
     max_system_pressure_raw: Option<u32>,
     broker_evidence_runs: u64,
+    reservations: BTreeMap<(String, u64), ReservationEvidence>,
     broker_queue_reason_us: BTreeMap<String, u64>,
     successful_by_peak_gpu_children_ms: BTreeMap<usize, Vec<u64>>,
 }
@@ -121,6 +164,13 @@ pub fn report(root: &Path, since_hours: Option<u64>) -> io::Result<()> {
             && let Some(e) = &r.broker_evidence
         {
             s.broker_evidence_runs += 1;
+            if let Some((class, mib)) = e.class.as_ref().zip(e.declared_peak_mib) {
+                s.reservations.entry((class.clone(), mib)).or_default().add(
+                    r.state == "succeeded",
+                    r.tree_footprint.as_ref(),
+                    mib,
+                );
+            }
             for (reason, us) in &e.queue_reason_us {
                 let total = s.broker_queue_reason_us.entry(reason.clone()).or_default();
                 *total = total.saturating_add(*us);
@@ -331,6 +381,9 @@ pub fn report(root: &Path, since_hours: Option<u64>) -> io::Result<()> {
         });
         let broker = serde_json::json!({
             "observed_runs": s.broker_evidence_runs,
+            "reservations": s.reservations.iter().map(|((class,mib), evidence)| serde_json::json!({
+                "class": class, "declared_peak_mib": mib, "evidence": evidence
+            })).collect::<Vec<_>>(),
             "queue_reason_us": s.broker_queue_reason_us,
             "successful_run_by_peak_gpu_children": s.successful_by_peak_gpu_children_ms.iter_mut().map(|(n,ms)| (n.to_string(), distribution(ms))).collect::<BTreeMap<_,_>>(),
         });
@@ -361,6 +414,7 @@ pub fn report(root: &Path, since_hours: Option<u64>) -> io::Result<()> {
     let mut total_queue = 0u64;
     let mut pressure_runs = 0u64;
     let mut risk_groups = Vec::new();
+    let mut reservation_exceeded_groups = Vec::new();
     for row in &rows {
         observed += row["broker_evidence"]["observed_runs"]
             .as_u64()
@@ -371,6 +425,19 @@ pub fn report(root: &Path, since_hours: Option<u64>) -> io::Result<()> {
             for (reason, us) in reasons {
                 let total = queue_reasons.entry(reason.clone()).or_default();
                 *total = total.saturating_add(us.as_u64().unwrap_or(0));
+            }
+        }
+        if let Some(reservations) = row["broker_evidence"]["reservations"].as_array() {
+            for reservation in reservations {
+                let evidence = &reservation["evidence"];
+                if evidence["successful_exceeded_runs"].as_u64().unwrap_or(0) > 0
+                    || evidence["unsuccessful_exceeded_runs"].as_u64().unwrap_or(0) > 0
+                {
+                    reservation_exceeded_groups.push(serde_json::json!({
+                        "label": row["label"], "runtime_revision": row["runtime_revision"],
+                        "reservation": reservation
+                    }));
+                }
             }
         }
         if row["successful_pressure_events"].as_u64().unwrap_or(0) > 0
@@ -412,7 +479,8 @@ pub fn report(root: &Path, since_hours: Option<u64>) -> io::Result<()> {
         "broker_queue_reason_us":queue_reasons,
         "top_wait_groups":top_wait_groups,
         "successful_pressure_events":pressure_runs,
-        "successful_memory_risk_groups":risk_groups
+        "successful_memory_risk_groups":risk_groups,
+        "reservation_exceeded_groups": reservation_exceeded_groups
     });
     println!(
         "{}",

@@ -121,3 +121,5 @@ OSS として再現可能なベンチマーク、サンプル設定、アダプ�
 ### 子孫プロセスの物理メモリ
 
 記録付き実行は直接子の観測に加え、proc_listchildpids で生存する子孫を最大64プロセスまで探索します。各サンプルで親PIDを照合し、全ホストのプロセス一覧は走査しません。tree_footprint の peak_sampled_sum_bytes は各観測時点の ri_phys_footprint の合計の最大値、largest_observed_lifetime_peak_bytes は個別 lifetime max の最大値です。個別ピークを足し合わせません。max_processes、samples、検出可能な失敗・探索上限を示す incomplete_samples、total_sample_us、max_sample_us も終端記録に保存します。history の successful_tree_footprint は成功記録を集計し、旧履歴の未観測は observed_runs=0 です。親子の生成・終了競合、再親子化、短命な子、カーネルの照会失敗などで見落とす可能性があり、合計は原子的なスナップショットでも物理RAMの重複なしの総量でもありません。incomplete_samples=0 は完全な捕捉を保証しません。予算自動変更には使用しません。
+
+起動を試みた GPU broker ジョブでは非機密 label と同じ形式に限り class と、その時点のプロファイル declared_peak_mib を broker_evidence に記録します。history の reservations はクラス・予算ごとに、成功/非成功、観測あり、申告超過の件数と観測最大値、不完全観測の件数を集計します。比較値は子孫の同時合計ピークと個別 lifetime peak 最大の大きい方です。未計測・旧記録・未起動取消は超過なしとみなしません。insights.reservation_exceeded_groups に超過したグループを出します。超過なしは予算が十分である証明ではなく、自動受付条件は変更しません。

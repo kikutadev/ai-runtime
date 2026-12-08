@@ -1035,6 +1035,12 @@ fn serve(dir: &Path, policy: Option<&Policy>) -> io::Result<()> {
                             .and_then(|_| crate::telemetry::memory_headroom());
                     }
                     let job = jobs.get_mut(&id).unwrap();
+                    if resource == Resource::Gpu {
+                        job.evidence.class = job.class.as_ref().filter(|c| valid_label(c)).cloned();
+                        job.evidence.declared_peak_mib = policy
+                            .and_then(|p| p.profiles.get(job.evidence.class.as_deref()?))
+                            .map(|profile| profile.peak_mib);
+                    }
                     if let Err(e) = launch(job, fd, running + 1) {
                         if let Some(mut child) = job.child.take() {
                             if matches!(child.try_wait(), Ok(None)) {

@@ -403,3 +403,65 @@ fn records_nested_process_tree_footprint() {
             >= 4
     );
 }
+
+#[test]
+fn reservation_evidence_distinguishes_missing_failure_and_changed_budget() {
+    let s = Scratch::new();
+    assert!(
+        s.cmd()
+            .args([
+                "run",
+                "--record",
+                "calibration",
+                "--resource",
+                "cpu",
+                "--",
+                "/usr/bin/true"
+            ])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let dir = s.0.join("history");
+    let mut row = s.records().pop().unwrap();
+    row["resource"] = "gpu".into();
+    row["source"] = "broker".into();
+    row["broker_evidence"] = serde_json::json!({"class":"test","declared_peak_mib":1,"queue_reason_us":{},"gpu_children_at_start":1,"peak_gpu_children":1});
+    row["tree_footprint"] = serde_json::json!({"peak_sampled_sum_bytes":524288,"largest_observed_lifetime_peak_bytes":2097152,"max_processes":2,"samples":2,"incomplete_samples":1,"total_sample_us":10,"max_sample_us":5});
+    let path = fs::read_dir(&dir).unwrap().next().unwrap().unwrap().path();
+    fs::write(path, serde_json::to_vec(&row).unwrap()).unwrap();
+    let mut missing = row.clone();
+    missing["tree_footprint"] = Value::Null;
+    fs::write(
+        dir.join("missing.json"),
+        serde_json::to_vec(&missing).unwrap(),
+    )
+    .unwrap();
+    let mut failed = row.clone();
+    failed["state"] = "failed".into();
+    fs::write(
+        dir.join("failed.json"),
+        serde_json::to_vec(&failed).unwrap(),
+    )
+    .unwrap();
+    row["broker_evidence"]["declared_peak_mib"] = 4.into();
+    fs::write(dir.join("changed.json"), serde_json::to_vec(&row).unwrap()).unwrap();
+    let report = s.history();
+    let reservations = &report["groups"][0]["broker_evidence"]["reservations"];
+    let e = &reservations[0]["evidence"];
+    assert_eq!(e["successful_runs"], 2);
+    assert_eq!(e["successful_observed_runs"], 1);
+    assert_eq!(e["successful_exceeded_runs"], 1);
+    assert_eq!(e["unsuccessful_observed_runs"], 1);
+    assert_eq!(e["unsuccessful_exceeded_runs"], 1);
+    assert_eq!(e["incomplete_observed_runs"], 2);
+    assert_eq!(e["max_observed_bytes"], 2097152);
+    assert_eq!(reservations[1]["evidence"]["successful_exceeded_runs"], 0);
+    assert_eq!(
+        report["insights"]["reservation_exceeded_groups"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+}
