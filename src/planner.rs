@@ -8,7 +8,9 @@ use std::path::Path;
 
 mod adaptive;
 use adaptive::{Checkpoint, Recovery};
-pub(crate) use adaptive::{MemoryAdaptation, trial_reservation_mib};
+pub(crate) use adaptive::{
+    CohortAdaptation, MemoryAdaptation, RecoveryCohort, trial_reservation_mib,
+};
 
 const MAX_JOBS: usize = 20;
 

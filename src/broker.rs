@@ -2,7 +2,7 @@
 use crate::{
     GpuLease,
     history::{BackfillEvidence, BrokerEvidence, Recorder, valid_label},
-    planner::Policy,
+    planner::{Policy, RecoveryCohort},
     state_dir,
 };
 use serde::{Deserialize, Serialize};
@@ -537,7 +537,7 @@ impl Job {
         code: u8,
         signal: Option<i32>,
         message: Option<String>,
-        policy: Option<&mut Policy>,
+        adaptation: Option<(&mut Policy, &mut RecoveryCohort)>,
     ) {
         self.close_wait(Instant::now());
         self.state = state;
@@ -557,7 +557,7 @@ impl Job {
                 signal,
                 self.peak_rss,
                 &mut self.evidence,
-                policy,
+                adaptation,
             ) {
                 eprintln!("ai-runtime: could not finalize broker record: {e}");
             }
@@ -570,7 +570,7 @@ impl Job {
             let _ = waiter.send(value.clone());
         }
     }
-    fn reap(&mut self, policy: Option<&mut Policy>) -> io::Result<()> {
+    fn reap(&mut self, adaptation: Option<(&mut Policy, &mut RecoveryCohort)>) -> io::Result<()> {
         if let Some(child) = &self.child {
             if let Some(recorder) = &mut self.recorder {
                 recorder.observe_child(child.id());
@@ -607,7 +607,7 @@ impl Job {
                 code,
                 signal,
                 None,
-                policy,
+                adaptation,
             );
         }
         Ok(())
@@ -929,9 +929,15 @@ fn serve(dir: &Path, policy_path: Option<&Path>) -> io::Result<()> {
     let mut next = 1u64;
     let mut stopping = false;
     let mut shutdown_reply = None;
+    let mut recovery_cohort = RecoveryCohort::default();
     loop {
         for job in jobs.values_mut() {
-            job.reap(active_policy.as_mut())?;
+            job.reap(
+                active_policy
+                    .as_mut()
+                    .filter(|p| p.adaptive_memory)
+                    .map(|p| (p, &mut recovery_cohort)),
+            )?;
             if job.state == State::Cancelling
                 && job
                     .cancel_at
@@ -948,6 +954,7 @@ fn serve(dir: &Path, policy_path: Option<&Path>) -> io::Result<()> {
             .any(|j| j.resource == Resource::Gpu && j.child.is_some())
         {
             lease = None;
+            recovery_cohort = RecoveryCohort::default();
             if let Some(p) = active_policy.as_mut() {
                 p.drain_after_risk = false;
             }
@@ -1379,6 +1386,12 @@ fn serve(dir: &Path, policy_path: Option<&Path>) -> io::Result<()> {
                     if job.child.is_some() {
                         running += 1;
                         if resource == Resource::Gpu {
+                            if policy.is_some_and(|p| p.adaptive_memory) {
+                                recovery_cohort.start(
+                                    job.recorder.as_ref().and(job.class.as_deref()),
+                                    job.started.unwrap_or_else(Instant::now),
+                                );
+                            }
                             for active in jobs
                                 .values_mut()
                                 .filter(|j| j.resource == Resource::Gpu && j.child.is_some())

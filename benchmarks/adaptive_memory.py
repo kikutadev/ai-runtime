@@ -5,6 +5,8 @@ No GPU computation: jobs are tagged gpu solely to test the scheduler. Never
 use this isolated broker to run real GPU inference alongside the live broker.
 """
 import argparse
+import statistics
+import copy
 import json
 from pathlib import Path
 import subprocess
@@ -23,21 +25,44 @@ POLICY = {"admission": "memory_first", "adaptive_memory": True,
                                        "max_cohort_jobs": 4}}, "groups": []}
 
 
-def trial(runtime, restart=False):
+def calibration(runtime):
+    policy=copy.deepcopy(POLICY)
+    policy["adaptive_memory"]=False
+    policy["profiles"]["allocation"]["peak_mib"]=128
+    samples={}
+    with server(runtime,policy) as (path,env,_):
+        for n in range(1,5):
+            rows=[]
+            for _ in range(3):
+                wall,outputs,jobs=broker_batch(path,[COMMAND]*n,["allocation"]*n)
+                if outputs != [b"ok\n"]*n or any(j["broker_evidence"]["peak_gpu_children"]!=n for j in jobs):
+                    raise RuntimeError("calibration did not reach requested concurrency")
+                rows.append({"wall_ms":wall,"run_wall_ms":(max(j["ended_us"] for j in jobs)-min(j["started_us"] for j in jobs))/1000})
+            samples[n]=rows
+    policy=copy.deepcopy(POLICY)
+    policy["profiles"]["allocation"]["solo_ms"]=statistics.median(r["run_wall_ms"] for r in samples[1])
+    policy["groups"]=[{"classes":["allocation"]*n,"wall_ms":statistics.median(r["run_wall_ms"] for r in samples[n])} for n in range(2,5)]
+    return policy,samples
+
+
+def trial(runtime, restart=False, policy=None, ramp=False):
+    policy=POLICY if policy is None else policy
     def metrics(env):
         return json.loads(subprocess.check_output(
             [runtime, "metrics", "--samples", "1"], env=env))
     with tempfile.TemporaryDirectory(prefix="air-adapt-", dir="/tmp") as root:
         with ExitStack() as stack:
-            path, env, _ = stack.enter_context(server(runtime, POLICY, root))
+            path, env, _ = stack.enter_context(server(runtime, policy, root))
             before = metrics(env)
             if before["memory_pressure_raw"] != 1:
                 raise RuntimeError("requires normal initial memory pressure")
             stages = []
-            for i, n in enumerate((1, 1, 1, 1, 2)):
-                if restart and i in (1, 2, 4):
+            sequence=(1,1,1,1,2,2,2,3,3,3,4) if ramp else (1,1,1,1,2)
+            restart_at=(1,2,4,5,7,8,10) if ramp else (1,2,4)
+            for i, n in enumerate(sequence):
+                if restart and i in restart_at:
                     stack.close()
-                    path, env, _ = stack.enter_context(server(runtime, POLICY, root))
+                    path, env, _ = stack.enter_context(server(runtime, policy, root))
                 prior = rpc(path, {"op": "policy"})
                 wall, outputs, jobs = broker_batch(path, [COMMAND] * n, ["allocation"] * n)
                 if outputs != [b"ok\n"] * n:
@@ -59,12 +84,15 @@ def main():
     p.add_argument("--runtime", type=Path, required=True)
     p.add_argument("--repeats", type=int, default=3, choices=range(1, 11))
     p.add_argument("--restart-between-stages", action="store_true")
+    p.add_argument("--ramp-to-four",action="store_true")
     args = p.parse_args()
     runtime = str(args.runtime.resolve())
+    policy,calibrated=calibration(runtime) if args.ramp_to_four else (POLICY,None)
     print(json.dumps({"workload": "32 MiB touched CPU allocation, scheduler-only",
-                      "policy": POLICY,
+                      "policy": policy,
+                      "calibration": calibrated,
                       "restart_between_stages": args.restart_between_stages,
-                      "trials": [trial(runtime, args.restart_between_stages) for _ in range(args.repeats)]},
+                      "trials": [trial(runtime, args.restart_between_stages,policy,args.ramp_to_four) for _ in range(args.repeats)]},
                      indent=2))
 
 

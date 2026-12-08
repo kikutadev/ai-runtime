@@ -3,6 +3,7 @@
 use super::{Policy, Profile, invalid, load_json};
 use serde::{Deserialize, Serialize};
 use std::os::unix::fs::MetadataExt;
+use std::time::Instant;
 use std::{
     collections::BTreeMap,
     io,
@@ -41,6 +42,82 @@ pub(super) struct Recovery {
     target: usize,
     clean_solos: u8,
     unfunded: bool,
+    #[serde(default)]
+    clean_cohorts: u8,
+}
+
+/// A single uninterrupted GPU cohort; no per-job collection or history scan.
+/// Rolling and mixed cohorts cannot qualify for homogeneous recovery.
+#[derive(Default)]
+pub(crate) struct RecoveryCohort {
+    class: Option<String>,
+    first: Option<Instant>,
+    last: Option<Instant>,
+    count: usize,
+    finished: usize,
+    shortest_ms: u64,
+    clean: bool,
+    isolated: bool,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub(crate) struct CohortAdaptation {
+    pub reason: String,
+    pub concurrency: usize,
+    pub wall_ms: u64,
+    pub reference_wall_ms: f64,
+    pub next_reference_wall_ms: f64,
+    pub clean: bool,
+    pub fits_budget: bool,
+    pub clean_cohorts: u8,
+    pub next_limit: usize,
+    pub checkpoint_saved: Option<bool>,
+    pub checkpoint_write_us: Option<u64>,
+}
+
+impl RecoveryCohort {
+    pub(crate) fn start(&mut self, class: Option<&str>, now: Instant) {
+        if self.count == self.finished {
+            *self = Self {
+                class: class.map(str::to_owned),
+                first: Some(now),
+                last: Some(now),
+                count: 1,
+                finished: 0,
+                shortest_ms: u64::MAX,
+                clean: true,
+                isolated: class.is_some(),
+            };
+        } else {
+            self.count = self.count.saturating_add(1);
+            self.last = Some(now);
+            self.isolated &=
+                self.finished == 0 && self.count <= 8 && self.class.as_deref() == class;
+        }
+    }
+    pub(crate) fn finish(
+        &mut self,
+        policy: &mut Policy,
+        clean: bool,
+        peak_children: Option<usize>,
+        run_ms: Option<u64>,
+    ) -> Option<CohortAdaptation> {
+        if self.finished >= self.count {
+            return None;
+        }
+        self.finished += 1;
+        self.clean &= clean && peak_children == Some(self.count);
+        self.shortest_ms = self.shortest_ms.min(run_ms.unwrap_or(0));
+        if self.finished != self.count || !self.isolated || self.count < 2 {
+            return None;
+        }
+        let gap = self.last?.duration_since(self.first?).as_millis() as u64;
+        if gap > 100 || gap > self.shortest_ms / 10 {
+            return None;
+        }
+        let wall = self.first?.elapsed().as_millis() as u64;
+        policy.observe_cohort(self.class.as_deref()?, self.count, wall, self.clean)
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -114,9 +191,15 @@ impl Policy {
                         || learned.peak_mib > p.memory_budget_mib
                         || !(1..=cap).contains(&learned.cap)
                         || learned.recovery.as_ref().is_some_and(|r| {
-                            learned.cap != 1
-                                || !(1..=cap.min(2)).contains(&r.target)
+                            !(1..=cap).contains(&r.target)
+                                || learned.cap > r.target
                                 || r.clean_solos > 2
+                                || r.clean_cohorts > 2
+                                || (learned.cap > 1
+                                    && (r.clean_solos != 0
+                                        || r.unfunded
+                                        || learned.cap >= r.target))
+                                || (learned.cap == 1 && r.clean_cohorts != 0)
                         })
                     {
                         return Err(invalid("invalid adaptive checkpoint profile"));
@@ -176,6 +259,104 @@ impl Policy {
         result
     }
 
+    fn homogeneous_wall(&self, class: &str, n: usize) -> Option<f64> {
+        self.groups
+            .iter()
+            .find(|g| g.classes.len() == n && g.classes.iter().all(|c| c == class))
+            .map(|g| g.wall_ms)
+    }
+
+    fn measured_recovery_target(&self, class: &str) -> usize {
+        let Some(p) = self.profiles.get(class) else {
+            return 1;
+        };
+        let cap = p
+            .max_cohort_jobs
+            .unwrap_or(self.max_gpu_jobs)
+            .min(self.max_gpu_jobs);
+        let mut target = cap.min(2);
+        for n in 3..=cap {
+            let (Some(previous), Some(next)) = (
+                self.homogeneous_wall(class, n - 1),
+                self.homogeneous_wall(class, n),
+            ) else {
+                break;
+            };
+            if n as f64 / next < (n - 1) as f64 / previous * 1.05
+                || next >= 0.95 * p.solo_ms * n as f64
+                || self.saturated_homogeneous_group(&vec![class; n])
+            {
+                break;
+            }
+            target = n;
+        }
+        target
+    }
+
+    fn observe_cohort(
+        &mut self,
+        class: &str,
+        n: usize,
+        wall: u64,
+        clean: bool,
+    ) -> Option<CohortAdaptation> {
+        if self.drain_after_risk || self.checkpoint_error {
+            return None;
+        }
+        let p = self.profiles.get(class)?;
+        if p.max_cohort_jobs != Some(n) {
+            return None;
+        }
+        let current = self.homogeneous_wall(class, n)?;
+        let next = self.homogeneous_wall(class, n + 1)?;
+        let fits = p.peak_mib.saturating_mul((n + 1) as u64) <= self.memory_budget_mib;
+        let r = self.recovery.get_mut(class)?;
+        if r.target <= n || r.unfunded {
+            return None;
+        }
+        // A faster observed smaller cohort may invalidate the old scaling curve.
+        let qualified = clean
+            && fits
+            && wall > 0
+            && wall as f64 <= current * 1.25
+            && (n + 1) as f64 / next >= n as f64 / wall as f64 * 1.05;
+        let mut cap = n;
+        let reason = if qualified {
+            r.clean_cohorts += 1;
+            if r.clean_cohorts >= 3 {
+                cap = n + 1;
+                "cohort_requalified"
+            } else {
+                "cohort_requalification_progress"
+            }
+        } else {
+            r.clean_cohorts = 0;
+            "cohort_requalification_rejected"
+        };
+        let count = r.clean_cohorts;
+        let target = r.target;
+        if cap > n {
+            self.profiles.get_mut(class)?.max_cohort_jobs = Some(cap);
+            r.clean_cohorts = 0;
+            if cap == target {
+                self.recovery.remove(class);
+            }
+        }
+        Some(CohortAdaptation {
+            reason: reason.into(),
+            concurrency: n,
+            wall_ms: wall,
+            reference_wall_ms: current,
+            next_reference_wall_ms: next,
+            clean,
+            fits_budget: fits,
+            clean_cohorts: count,
+            next_limit: cap,
+            checkpoint_saved: None,
+            checkpoint_write_us: None,
+        })
+    }
+
     /// Completion-driven feedback. Host-wide pressure is a conservative
     /// signal, not proof this class caused it. No new sampler or history scan.
     pub(crate) fn observe_memory(
@@ -188,7 +369,7 @@ impl Policy {
         if !self.adaptive_memory {
             return None;
         }
-        let profile = class.and_then(|c| self.profiles.get_mut(c));
+        let profile = class.and_then(|c| self.profiles.get(c));
         let before_peak = profile.as_ref().map(|p| p.peak_mib);
         let before_cap = profile.as_ref().map(|p| {
             p.max_cohort_jobs
@@ -199,9 +380,13 @@ impl Policy {
             .zip(before_peak)
             .is_some_and(|(b, m)| b > m.saturating_mul(1024 * 1024));
         let risk = clean == Some(false);
-        if overrun || risk {
+        let target = if overrun || risk {
             self.drain_after_risk = true;
-        }
+            class.map_or(1, |c| self.measured_recovery_target(c))
+        } else {
+            1
+        };
+        let profile = class.and_then(|c| self.profiles.get_mut(c));
         let mut event = MemoryAdaptation {
             reason: if overrun {
                 "reservation_exceeded"
@@ -225,11 +410,13 @@ impl Policy {
         };
         if overrun || risk {
             let recovery = self.recovery.entry(class.into()).or_insert(Recovery {
-                target: before_cap.unwrap_or(1).min(2),
+                target,
                 clean_solos: 0,
                 unfunded: false,
+                clean_cohorts: 0,
             });
             recovery.clean_solos = 0;
+            recovery.clean_cohorts = 0;
             profile.max_cohort_jobs = Some(1);
             if overrun {
                 let target = trial_reservation_mib(peak.unwrap());
@@ -245,7 +432,7 @@ impl Policy {
             return Some(event);
         }
         let recovery = self.recovery.get_mut(class)?;
-        if recovery.unfunded {
+        if recovery.unfunded || before_cap.unwrap_or(1) > 1 {
             return None;
         }
         if clean_solo && clean == Some(true) && peak.is_some_and(|b| b > 0) {
@@ -266,10 +453,14 @@ impl Policy {
             recovery.clean_solos += 1;
             event.clean_solos = recovery.clean_solos;
             if recovery.clean_solos >= 3 {
-                profile.max_cohort_jobs = Some(recovery.target);
-                event.cohort_limit_after = Some(recovery.target);
+                let cap = recovery.target.min(2);
+                profile.max_cohort_jobs = Some(cap);
+                event.cohort_limit_after = Some(cap);
                 event.reason = "requalified".into();
-                self.recovery.remove(class);
+                recovery.clean_solos = 0;
+                if cap == recovery.target {
+                    self.recovery.remove(class);
+                }
             } else {
                 event.reason = "requalification_progress".into();
             }
@@ -281,5 +472,84 @@ impl Policy {
         } else {
             None
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn policy() -> Policy {
+        let mut p: Policy = serde_json::from_str(
+            r#"{
+            "admission":"memory_first","adaptive_memory":true,"max_gpu_jobs":4,
+            "memory_budget_mib":1024,
+            "profiles":{"a":{"solo_ms":1000,"peak_mib":1,"max_cohort_jobs":4}},
+            "groups":[{"classes":["a","a"],"wall_ms":1100},
+                {"classes":["a","a","a"],"wall_ms":1200},
+                {"classes":["a","a","a","a"],"wall_ms":1300}]
+        }"#,
+        )
+        .unwrap();
+        p.observe_memory(Some("a"), Some(32 * 1024 * 1024), Some(true), true)
+            .unwrap();
+        p.drain_after_risk = false;
+        for _ in 0..3 {
+            p.observe_memory(Some("a"), Some(32 * 1024 * 1024), Some(true), true)
+                .unwrap();
+        }
+        assert_eq!(p.profiles["a"].max_cohort_jobs, Some(2));
+        p
+    }
+
+    #[test]
+    fn recovery_requires_repeated_clean_profitable_full_cohorts() {
+        let mut p = policy();
+        assert!(p.observe_cohort("a", 1, 1000, true).is_none());
+        assert_eq!(
+            p.observe_cohort("a", 2, 1100, true).unwrap().clean_cohorts,
+            1
+        );
+        assert_eq!(
+            p.observe_cohort("a", 2, 1100, false).unwrap().clean_cohorts,
+            0
+        );
+        assert_eq!(
+            p.observe_cohort("a", 2, 1500, true).unwrap().reason,
+            "cohort_requalification_rejected"
+        );
+        assert_eq!(
+            p.observe_cohort("a", 2, 700, true).unwrap().reason,
+            "cohort_requalification_rejected"
+        );
+        for n in 2..=3 {
+            for i in 1..=3 {
+                let e = p
+                    .observe_cohort("a", n, 1000 + 100 * (n as u64 - 1), true)
+                    .unwrap();
+                assert_eq!(e.clean_cohorts, i);
+                assert_eq!(e.next_limit, if i == 3 { n + 1 } else { n });
+            }
+        }
+        assert_eq!(p.profiles["a"].max_cohort_jobs, Some(4));
+        assert!(p.recovery.is_empty());
+    }
+
+    #[test]
+    fn mixed_and_rolling_cohorts_do_not_qualify() {
+        let mut p = policy();
+        let mut c = RecoveryCohort::default();
+        let now = Instant::now();
+        c.start(Some("a"), now);
+        c.start(Some("b"), now);
+        assert!(c.finish(&mut p, true, Some(2), Some(1000)).is_none());
+        assert!(c.finish(&mut p, true, Some(2), Some(1000)).is_none());
+        c.start(Some("a"), now);
+        c.start(Some("a"), now);
+        assert!(c.finish(&mut p, true, Some(2), Some(1000)).is_none());
+        c.start(Some("a"), now);
+        assert!(c.finish(&mut p, true, Some(2), Some(1000)).is_none());
+        assert!(c.finish(&mut p, true, Some(2), Some(1000)).is_none());
+        assert_eq!(p.recovery["a"].clean_cohorts, 0);
     }
 }

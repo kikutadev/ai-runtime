@@ -117,6 +117,8 @@ pub(crate) struct BrokerEvidence {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub memory_adaptation: Option<crate::planner::MemoryAdaptation>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cohort_adaptation: Option<crate::planner::CohortAdaptation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub backfilled: Option<BackfillEvidence>,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub bypassed_by_jobs: u64,
@@ -526,25 +528,45 @@ impl Recorder {
         signal: Option<i32>,
         rss: Option<u64>,
         evidence: &mut BrokerEvidence,
-        policy: Option<&mut crate::planner::Policy>,
+        adaptation: Option<(
+            &mut crate::planner::Policy,
+            &mut crate::planner::RecoveryCohort,
+        )>,
     ) -> io::Result<()> {
         self.finalize(state, code, signal, rss);
         if self.record.resource == "gpu"
             && self.record.started_unix_ms.is_some()
-            && let Some(policy) = policy
+            && let Some((policy, cohort)) = adaptation
         {
             let tree = self.record.tree_footprint.as_ref();
             let peak = tree.and_then(TreeEvidence::observed_peak_bytes);
             let clean = calibration::clean_memory(&self.record);
-            let clean_solo = state == "succeeded"
-                && evidence.peak_gpu_children == Some(1)
+            let complete = state == "succeeded"
                 && tree.is_some_and(|t| t.samples >= 3 && t.incomplete_samples == 0);
+            let clean_solo = complete && evidence.peak_gpu_children == Some(1);
             evidence.memory_adaptation =
                 policy.observe_memory(evidence.class.as_deref(), peak, clean, clean_solo);
-            if evidence.memory_adaptation.is_some() || policy.checkpoint_error {
+            evidence.cohort_adaptation = cohort.finish(
+                policy,
+                complete
+                    && clean == Some(true)
+                    && peak
+                        .zip(evidence.declared_peak_mib)
+                        .is_some_and(|(b, m)| b > 0 && b <= m.saturating_mul(1024 * 1024)),
+                evidence.peak_gpu_children,
+                self.record.run_ms,
+            );
+            if evidence.memory_adaptation.is_some()
+                || evidence.cohort_adaptation.is_some()
+                || policy.checkpoint_error
+            {
                 let started = Instant::now();
                 let saved = policy.save_checkpoint();
                 if let Some(event) = &mut evidence.memory_adaptation {
+                    event.checkpoint_saved = Some(saved.is_ok());
+                    event.checkpoint_write_us = Some(started.elapsed().as_micros() as u64);
+                }
+                if let Some(event) = &mut evidence.cohort_adaptation {
                     event.checkpoint_saved = Some(saved.is_ok());
                     event.checkpoint_write_us = Some(started.elapsed().as_micros() as u64);
                 }
