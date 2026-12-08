@@ -6,11 +6,12 @@ use std::os::unix::process::ExitStatusExt;
 use std::process::ExitStatus;
 
 #[cfg(target_os = "macos")]
-pub fn run_scheduled(
+fn run_scheduled_observed(
     commands: &[Vec<OsString>],
     full_lease: bool,
     cooperative: bool,
     mut admit: impl FnMut(&[usize], &[usize]) -> Vec<usize>,
+    mut observe: Option<&mut dyn FnMut(u32)>,
 ) -> io::Result<Vec<ExitStatus>> {
     use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
     use std::process::Command;
@@ -97,6 +98,9 @@ pub fn run_scheduled(
             // Reap completed children before admitting replacements.
             let mut i = 0;
             while i < children.len() {
+                if let Some(f) = observe.as_mut() {
+                    f(children[i].1.id());
+                }
                 if let Some(status) = children[i].1.try_wait()? {
                     let (index, _) = children.swap_remove(i);
                     statuses[index] = Some(status);
@@ -168,6 +172,9 @@ pub fn run_scheduled(
                     let child = command.spawn()?;
                     children.push((index, child));
                     let child = &mut children.last_mut().unwrap().1;
+                    if let Some(f) = observe.as_mut() {
+                        f(child.id());
+                    }
                     if let Some(status) = child.try_wait()? {
                         statuses[index] = Some(status);
                         children.pop();
@@ -204,8 +211,8 @@ pub fn run_scheduled(
             // Bound recovery latency if a process/signal notification is
             // missed. Normal operation is still event-driven.
             let watchdog = libc::timespec {
-                tv_sec: 1,
-                tv_nsec: 0,
+                tv_sec: if observe.is_some() { 0 } else { 1 },
+                tv_nsec: if observe.is_some() { 250_000_000 } else { 0 },
             };
             let count = unsafe {
                 libc::kevent(
@@ -243,6 +250,33 @@ pub fn run_scheduled(
         }
     }
     result
+}
+
+#[cfg(target_os = "macos")]
+pub fn run_scheduled(
+    commands: &[Vec<OsString>],
+    full_lease: bool,
+    cooperative: bool,
+    admit: impl FnMut(&[usize], &[usize]) -> Vec<usize>,
+) -> io::Result<Vec<ExitStatus>> {
+    run_scheduled_observed(commands, full_lease, cooperative, admit, None)
+}
+
+#[cfg(target_os = "macos")]
+pub fn run_observed(
+    argv: &[OsString],
+    full_lease: bool,
+    cooperative: bool,
+    observe: &mut dyn FnMut(u32),
+) -> io::Result<ExitStatus> {
+    Ok(run_scheduled_observed(
+        &[argv.to_vec()],
+        full_lease,
+        cooperative,
+        |pending, _| pending.to_vec(),
+        Some(observe),
+    )?
+    .remove(0))
 }
 
 pub fn run_wave(

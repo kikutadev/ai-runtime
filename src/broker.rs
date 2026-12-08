@@ -450,6 +450,9 @@ impl Job {
     }
     fn reap(&mut self) -> io::Result<()> {
         if let Some(child) = &self.child {
+            if let Some(recorder) = &mut self.recorder {
+                recorder.observe_child(child.id());
+            }
             // Exactly one reaper owns these children. wait4 obtains per-child
             // usage, unlike cumulative RUSAGE_CHILDREN in a long-lived broker.
             let mut raw = 0;
@@ -573,6 +576,9 @@ fn launch(job: &mut Job, fd: i32, gpu_children: usize) -> io::Result<()> {
         .process_group(0)
         .spawn()?;
     let pid = child.id();
+    if let Some(recorder) = &mut job.recorder {
+        recorder.observe_child(pid);
+    }
     job.child = Some(child);
     job.started = Some(Instant::now());
     job.state = State::Running;
@@ -1025,9 +1031,16 @@ fn serve(dir: &Path, policy: Option<&Policy>) -> io::Result<()> {
             lease = None;
         }
         let retry = blocked || jobs.values().any(|j| j.state == State::Cancelling);
+        let active = jobs.values().any(|j| j.child.is_some());
         let timeout = libc::timespec {
-            tv_sec: if retry { 0 } else { 1 },
-            tv_nsec: if retry { 50_000_000 } else { 0 },
+            tv_sec: if retry || active { 0 } else { 1 },
+            tv_nsec: if retry {
+                50_000_000
+            } else if active {
+                250_000_000
+            } else {
+                0
+            },
         };
         let has_children = jobs.values().any(|j| j.child.is_some());
         let mut events: [libc::kevent; 32] = unsafe { std::mem::zeroed() };

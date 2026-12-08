@@ -149,6 +149,22 @@ pub fn memory_headroom() -> Option<crate::planner::MemoryHeadroom> {
         swapouts: vm.swapouts,
     })
 }
+/// Kernel lifetime maximum for a live direct child. Not the sum of its
+/// descendants, and not necessarily the final maximum if the last sample
+/// predates the child's exit.
+pub fn child_peak_footprint(pid: u32) -> Option<u64> {
+    let mut usage: libc::rusage_info_v4 = unsafe { std::mem::zeroed() };
+    let result = unsafe {
+        libc::proc_pid_rusage(
+            i32::try_from(pid).ok()?,
+            libc::RUSAGE_INFO_V4,
+            (&mut usage as *mut libc::rusage_info_v4).cast(),
+        )
+    };
+    (result == 0 && usage.ri_lifetime_max_phys_footprint > 0)
+        .then_some(usage.ri_lifetime_max_phys_footprint)
+}
+
 fn cpu_ticks() -> Option<[u32; 4]> {
     let host = unsafe { mach_host_self() };
     let mut ticks = [0u32; 4];

@@ -99,9 +99,15 @@ fn records_success_failure_signal_and_no_arguments() {
     assert!(ok["during_run"]["samples"].as_u64().unwrap() >= 3);
     assert!(ok["run_ms"].as_u64().unwrap() >= 1000);
     assert!(ok["child_peak_rss_bytes"].as_u64().unwrap() > 0);
+    assert!(ok["child_footprint_samples"].as_u64().unwrap() >= 2);
+    assert!(ok["observed_child_peak_footprint_bytes"].as_u64().unwrap() > 0);
+
     let report = s.history();
     assert_eq!(report["groups"][0]["completed"], 3);
     assert_eq!(report["groups"][0]["failed"], 2);
+    let footprint = &report["groups"][0]["successful_observed_child_peak_footprint_bytes"];
+    assert_eq!(footprint["count"], 1);
+    assert!(footprint["max"].as_u64().unwrap() > 0);
 }
 #[test]
 fn concurrent_recording_and_busy_state() {

@@ -22,6 +22,8 @@ struct Summary {
     successful_run_ms: Vec<u64>,
     successful_total_ms: Vec<u64>,
     successful_peak_rss_bytes: Vec<u64>,
+    successful_observed_child_peak_footprint_bytes: Vec<u64>,
+    successful_child_footprint_samples: u64,
     successful_pressure_samples: u64,
     successful_start_free_bytes: Vec<u64>,
     successful_min_free_bytes: Option<u64>,
@@ -143,6 +145,10 @@ pub fn report(root: &Path, since_hours: Option<u64>) -> io::Result<()> {
             }
             "succeeded" => {
                 s.succeeded += 1;
+                if let Some(peak) = r.observed_child_peak_footprint_bytes {
+                    s.successful_observed_child_peak_footprint_bytes.push(peak);
+                    s.successful_child_footprint_samples += r.child_footprint_samples;
+                }
                 if let Some(rss) = r.child_peak_rss_bytes {
                     s.successful_peak_rss_bytes.push(rss);
                 }
@@ -243,6 +249,7 @@ pub fn report(root: &Path, since_hours: Option<u64>) -> io::Result<()> {
         let (median_run, p95_run) = quantiles(&mut s.run_ms);
         let (successful_median, successful_p95) = quantiles(&mut s.successful_run_ms);
         let (rss_median, rss_p95) = quantiles(&mut s.successful_peak_rss_bytes);
+        let (footprint_median, footprint_p95) = quantiles(&mut s.successful_observed_child_peak_footprint_bytes);
         let (free_median, _) = quantiles(&mut s.successful_start_free_bytes);
         let mut row = serde_json::json!({
             "label": label, "resource": resource, "source": source, "runtime_version": runtime_version, "runtime_revision": runtime_revision,
@@ -305,6 +312,12 @@ pub fn report(root: &Path, since_hours: Option<u64>) -> io::Result<()> {
             "successful_run_by_peak_gpu_children": s.successful_by_peak_gpu_children_ms.iter_mut().map(|(n,ms)| (n.to_string(), distribution(ms))).collect::<BTreeMap<_,_>>(),
         });
         row["broker_evidence"] = broker;
+        row["successful_observed_child_peak_footprint_bytes"] = serde_json::json!({
+            "count": s.successful_observed_child_peak_footprint_bytes.len(),
+            "samples": s.successful_child_footprint_samples,
+            "median": footprint_median, "p95": footprint_p95,
+            "max": s.successful_observed_child_peak_footprint_bytes.last()
+        });
         if let (Some(row), serde_json::Value::Object(evidence)) = (row.as_object_mut(), evidence) {
             row.extend(evidence);
         }

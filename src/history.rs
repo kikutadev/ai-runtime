@@ -128,6 +128,10 @@ struct Record {
     exit_code: Option<i32>,
     signal: Option<i32>,
     child_peak_rss_bytes: Option<u64>,
+    #[serde(default)]
+    observed_child_peak_footprint_bytes: Option<u64>,
+    #[serde(default)]
+    child_footprint_samples: u64,
     before_queue: SnapshotRecord,
     #[serde(default)]
     at_start: Option<SnapshotRecord>,
@@ -234,6 +238,7 @@ pub struct Recorder {
     running: Option<Instant>,
     stop: Option<mpsc::Sender<()>>,
     sampler: Option<std::thread::JoinHandle<Aggregate>>,
+    last_footprint_sample: Option<Instant>,
 }
 impl Recorder {
     pub fn new(root: &Path, label: &str, resource: &str) -> io::Result<Self> {
@@ -274,6 +279,8 @@ impl Recorder {
                 exit_code: None,
                 signal: None,
                 child_peak_rss_bytes: None,
+                observed_child_peak_footprint_bytes: None,
+                child_footprint_samples: 0,
                 before_queue: Sampler::new().sample().into(),
                 at_start: None,
                 during_run: None,
@@ -283,12 +290,30 @@ impl Recorder {
             running: None,
             stop: None,
             sampler: None,
+            last_footprint_sample: None,
         };
         recorder.persist()?;
         Ok(recorder)
     }
     fn persist(&mut self) -> io::Result<()> {
         persist_record(&self.path, &self.record)
+    }
+    pub(crate) fn observe_child(&mut self, pid: u32) {
+        let now = Instant::now();
+        if self
+            .last_footprint_sample
+            .is_some_and(|t| now.duration_since(t) < Duration::from_millis(200))
+        {
+            return;
+        }
+        self.last_footprint_sample = Some(now);
+        if let Some(peak) = crate::telemetry::child_peak_footprint(pid) {
+            self.record.child_footprint_samples += 1;
+            self.record.observed_child_peak_footprint_bytes = self
+                .record
+                .observed_child_peak_footprint_bytes
+                .max(Some(peak));
+        }
     }
     pub(crate) fn set_broker_evidence(&mut self, evidence: BrokerEvidence) {
         self.record.broker_evidence = Some(evidence);

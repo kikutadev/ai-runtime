@@ -113,3 +113,7 @@ OSS として再現可能なベンチマーク、サンプル設定、アダプ�
 ### 受付判断の履歴
 
 新しい broker の job/jobs/wait は wait_reason（現在の待機理由、待機終了後は null）と broker_evidence を返します。queue_reason_us は broker が観測した理由区間の累積マイクロ秒です。slot_limit、memory_pressure_or_missing、unknown_class、memory_budget、measured_policy、memory_telemetry_missing、swap_growth、cohort_headroom、live_headroom、external_lease、behind_head、scheduling を区別します。最初に該当した理由であり、同時に成立する全制約や因果関係ではありません。キュー順の後続は behind_head とします。進行中の区間は理由変更・起動・取消時に閉じます。受付から起動処理開始までの計測であり、既存の queue_ms と厳密には一致しません。gpu_children_at_start と peak_gpu_children は broker が観測した GPU 子の稼働数（自身を含む）で、GPU カーネルの同時実行数ではありません。終端時に履歴へ保存し、古い記録は欠測です。history の groups[].broker_evidence と insights に理由別時間、成功時の最大同時稼働数別実行時間、長い待機の上位5グループ、成功しても圧力・swap の悪化を観測したグループを出力します。推論の因果比較や自動予算変更には使用しません。
+
+### プロセス物理メモリの観測
+
+記録付き foreground と broker は直接子プロセスに対し macOS の proc_pid_rusage / RUSAGE_INFO_V4 を呼び、ri_lifetime_max_phys_footprint を取得します。稼働中の watchdog は250ms、イベント時にも確認し、各子への照会は200ms間隔以上に抑えます。終端時に observed_child_peak_footprint_bytes（取得できた lifetime max の最大値）と child_footprint_samples を保存します。終了直前のピークを逃すこと、照会できないこと、wrapper や子孫プロセスの使用量を含まないことがあります。GPUを含むホスト全体の消費量や必要メモリの保証ではありません。history の successful_observed_child_peak_footprint_bytes は成功時の count / samples / median / p95 / max を集計します。旧記録と欠測はゼロと扱いません。申告予算の検討材料であり、自動的な並列許可や予算引き下げには使いません。

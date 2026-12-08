@@ -271,3 +271,5 @@ ai-runtime run --try -- python3 benchmarks/stage_latency.py --runtime target/rel
 実エンジンの比較（benchmarks/engine.py）では、各 manifest job に任意の arrival_ms（既定0）を指定できます。長時間ジョブを起動した後で短時間ジョブを投入し、予定受付から完了までの response_ms と、全ジョブ完了の makespan_ms を比較します。出力ハッシュは全ジョブ完了後に取得し、計測時間に混ぜません。固定時刻の投入であり、GPU の実際の開始通知とは異なります。
 
 受付制御の調査には `ai-runtime history --since-hours 24` の insights を利用します。top_wait_groups は待ち時間の大きいグループ、broker_queue_reason_us は新しい broker の理由別累積時間、successful_memory_risk_groups は成功してもホストのメモリ悪化が観測されたグループです。個別ジョブは `ai-runtime jobs` / `ai-runtime job ID` の wait_reason と broker_evidence で確認できます。古い履歴の理由は推定せず、observed_runs で観測範囲を確認します。
+
+メモリ予算の評価には history の successful_observed_child_peak_footprint_bytes を利用します。GPU を使うエンジンを直接起動した場合の物理 footprint と RSS を別々に比較できます。/usr/bin/time 等でエンジンを包むと直接子は wrapper になるため、この測定ではエンジンを直接指定してください。短時間で終了した子のピークは欠測または過小観測の可能性があります。独立した外部計測、反復、圧力・swap 観測と合わせて予算を決めます。

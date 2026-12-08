@@ -383,10 +383,11 @@ fn recorded_run(
             lease = Some(l);
         }
         record.start()?;
-        supervisor::run(
+        supervisor::run_observed(
             argv,
             resource == Resource::Gpu,
             resource == Resource::Cooperative,
+            &mut |pid| record.observe_child(pid),
         )
     })();
     drop(lease);
