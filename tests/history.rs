@@ -360,3 +360,46 @@ fn workload_evidence_preserves_missing_values_and_excludes_failures() {
     assert_eq!(r["successful_max_swap_growth_bytes"], 300);
     assert_eq!(r["max_child_peak_rss_bytes"], 9999);
 }
+
+#[test]
+fn records_nested_process_tree_footprint() {
+    let s = Scratch::new();
+    let status = s
+        .cmd()
+        .args([
+            "run",
+            "--resource",
+            "cpu",
+            "--record",
+            "tree",
+            "--",
+            "/bin/sh",
+            "-c",
+            "/bin/sh -c '/bin/sleep 1 & /bin/sleep 1 & wait' & wait",
+        ])
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let rows = s.records();
+    let tree = &rows[0]["tree_footprint"];
+    assert!(tree["samples"].as_u64().unwrap() >= 2);
+    assert!(tree["max_processes"].as_u64().unwrap() >= 4, "{tree}");
+    assert!(tree["peak_sampled_sum_bytes"].as_u64().unwrap() > 0);
+    assert!(
+        tree["largest_observed_lifetime_peak_bytes"]
+            .as_u64()
+            .unwrap()
+            > 0
+    );
+    let report = s.history();
+    assert_eq!(
+        report["groups"][0]["successful_tree_footprint"]["observed_runs"],
+        1
+    );
+    assert!(
+        report["groups"][0]["successful_tree_footprint"]["max_processes"]
+            .as_u64()
+            .unwrap()
+            >= 4
+    );
+}

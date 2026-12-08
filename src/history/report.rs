@@ -24,6 +24,14 @@ struct Summary {
     successful_peak_rss_bytes: Vec<u64>,
     successful_observed_child_peak_footprint_bytes: Vec<u64>,
     successful_child_footprint_samples: u64,
+    tree_observed_runs: u64,
+    tree_samples: u64,
+    tree_incomplete_samples: u64,
+    tree_max_processes: u64,
+    tree_total_sample_us: u64,
+    tree_max_sample_us: u64,
+    tree_peak_sums: Vec<u64>,
+    tree_largest_peaks: Vec<u64>,
     successful_pressure_samples: u64,
     successful_start_free_bytes: Vec<u64>,
     successful_min_free_bytes: Option<u64>,
@@ -145,6 +153,21 @@ pub fn report(root: &Path, since_hours: Option<u64>) -> io::Result<()> {
             }
             "succeeded" => {
                 s.succeeded += 1;
+                if let Some(t) = &r.tree_footprint {
+                    s.tree_observed_runs += 1;
+                    s.tree_samples += t.samples;
+                    s.tree_incomplete_samples += t.incomplete_samples;
+                    s.tree_max_processes = s.tree_max_processes.max(t.max_processes);
+                    s.tree_total_sample_us =
+                        s.tree_total_sample_us.saturating_add(t.total_sample_us);
+                    s.tree_max_sample_us = s.tree_max_sample_us.max(t.max_sample_us);
+                    if let Some(v) = t.peak_sampled_sum_bytes {
+                        s.tree_peak_sums.push(v);
+                    }
+                    if let Some(v) = t.largest_observed_lifetime_peak_bytes {
+                        s.tree_largest_peaks.push(v);
+                    }
+                }
                 if let Some(peak) = r.observed_child_peak_footprint_bytes {
                     s.successful_observed_child_peak_footprint_bytes.push(peak);
                     s.successful_child_footprint_samples += r.child_footprint_samples;
@@ -312,6 +335,16 @@ pub fn report(root: &Path, since_hours: Option<u64>) -> io::Result<()> {
             "successful_run_by_peak_gpu_children": s.successful_by_peak_gpu_children_ms.iter_mut().map(|(n,ms)| (n.to_string(), distribution(ms))).collect::<BTreeMap<_,_>>(),
         });
         row["broker_evidence"] = broker;
+        let (tree_median, tree_p95) = quantiles(&mut s.tree_peak_sums);
+        let (largest_median, largest_p95) = quantiles(&mut s.tree_largest_peaks);
+        row["successful_tree_footprint"] = serde_json::json!({
+            "observed_runs": s.tree_observed_runs, "samples": s.tree_samples,
+            "incomplete_samples": s.tree_incomplete_samples, "max_processes": s.tree_max_processes,
+            "mean_sample_us": (s.tree_samples > 0).then(|| s.tree_total_sample_us as f64 / s.tree_samples as f64),
+            "max_sample_us": s.tree_max_sample_us,
+            "peak_sampled_sum_bytes": {"count":s.tree_peak_sums.len(),"median":tree_median,"p95":tree_p95,"max":s.tree_peak_sums.last()},
+            "largest_observed_lifetime_peak_bytes": {"count":s.tree_largest_peaks.len(),"median":largest_median,"p95":largest_p95,"max":s.tree_largest_peaks.last()}
+        });
         row["successful_observed_child_peak_footprint_bytes"] = serde_json::json!({
             "count": s.successful_observed_child_peak_footprint_bytes.len(),
             "samples": s.successful_child_footprint_samples,

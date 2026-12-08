@@ -149,20 +149,101 @@ pub fn memory_headroom() -> Option<crate::planner::MemoryHeadroom> {
         swapouts: vm.swapouts,
     })
 }
-/// Kernel lifetime maximum for a live direct child. Not the sum of its
-/// descendants, and not necessarily the final maximum if the last sample
-/// predates the child's exit.
-pub fn child_peak_footprint(pid: u32) -> Option<u64> {
+/// A bounded observation of the live process tree rooted at the direct child.
+#[derive(Default)]
+pub struct TreeFootprint {
+    pub root_lifetime_peak: Option<u64>,
+    pub current_sum: Option<u64>,
+    pub largest_lifetime_peak: Option<u64>,
+    pub processes: u64,
+    pub incomplete: bool,
+    pub sample_us: u64,
+}
+fn process_usage(pid: i32) -> Option<libc::rusage_info_v4> {
     let mut usage: libc::rusage_info_v4 = unsafe { std::mem::zeroed() };
     let result = unsafe {
         libc::proc_pid_rusage(
-            i32::try_from(pid).ok()?,
+            pid,
             libc::RUSAGE_INFO_V4,
             (&mut usage as *mut libc::rusage_info_v4).cast(),
         )
     };
-    (result == 0 && usage.ri_lifetime_max_phys_footprint > 0)
-        .then_some(usage.ri_lifetime_max_phys_footprint)
+    (result == 0 && usage.ri_lifetime_max_phys_footprint > 0).then_some(usage)
+}
+fn parent_pid(pid: i32) -> Option<i32> {
+    let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+    let size = std::mem::size_of::<libc::proc_bsdinfo>() as i32;
+    let n = unsafe {
+        libc::proc_pidinfo(
+            pid,
+            libc::PROC_PIDTBSDINFO,
+            0,
+            (&mut info as *mut libc::proc_bsdinfo).cast(),
+            size,
+        )
+    };
+    (n == size && info.pbi_pid == pid as u32).then_some(info.pbi_ppid as i32)
+}
+pub fn tree_footprint(root: u32) -> TreeFootprint {
+    const LIMIT: usize = 64;
+    let start = std::time::Instant::now();
+    let mut result = TreeFootprint::default();
+    let Ok(root) = i32::try_from(root) else {
+        return result;
+    };
+    let mut pending = [(0i32, 0i32); LIMIT];
+    pending[0] = (root, 0);
+    let (mut pos, mut len) = (0, 1);
+    while pos < len {
+        let (pid, parent) = pending[pos];
+        pos += 1;
+        let Some(usage) = process_usage(pid) else {
+            result.incomplete = true;
+            continue;
+        };
+        // Reject a PID whose parent changed between enumeration and sampling.
+        if parent != 0 && parent_pid(pid) != Some(parent) {
+            result.incomplete = true;
+            continue;
+        }
+        if pid == root {
+            result.root_lifetime_peak = Some(usage.ri_lifetime_max_phys_footprint);
+        }
+        result.processes += 1;
+        result.current_sum = Some(
+            result
+                .current_sum
+                .unwrap_or(0)
+                .saturating_add(usage.ri_phys_footprint),
+        );
+        result.largest_lifetime_peak = result
+            .largest_lifetime_peak
+            .max(Some(usage.ri_lifetime_max_phys_footprint));
+        let mut children = [0i32; LIMIT];
+        let n = unsafe {
+            libc::proc_listchildpids(
+                pid,
+                children.as_mut_ptr().cast(),
+                std::mem::size_of_val(&children) as i32,
+            )
+        };
+        if n < 0 || n as usize >= LIMIT {
+            result.incomplete = true;
+        }
+        for &child in children.iter().take(n.max(0) as usize) {
+            if child <= 0 || pending[..len].iter().any(|&(p, _)| p == child) {
+                continue;
+            }
+            if len == LIMIT {
+                result.incomplete = true;
+                break;
+            }
+            pending[len] = (child, pid);
+            len += 1;
+        }
+    }
+    result.sample_us = start.elapsed().as_micros().min(u64::MAX as u128) as u64;
+    result
 }
 
 fn cpu_ticks() -> Option<[u32; 4]> {

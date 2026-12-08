@@ -614,3 +614,25 @@ fn dispatch_uses_one_completion_wait() {
     assert!(out.status.success(), "{:?}", out);
     assert_eq!(ops, ["submit", "wait"]);
 }
+
+#[test]
+fn broker_records_wrapped_child_tree() {
+    let mut b = Broker::new(None);
+    let id = b.submit(&[
+        "--resource",
+        "cpu",
+        "--record",
+        "tree",
+        "--",
+        "/bin/sh",
+        "-c",
+        "/bin/sleep .8 & /bin/sleep .8 & wait",
+    ]);
+    assert_eq!(b.get(&["wait", &id])["state"], "succeeded");
+    let history = b.get(&["history"]);
+    let tree = &history["groups"][0]["successful_tree_footprint"];
+    assert_eq!(tree["observed_runs"], 1);
+    assert!(tree["max_processes"].as_u64().unwrap() >= 3, "{tree}");
+    assert!(tree["peak_sampled_sum_bytes"]["max"].as_u64().unwrap() > 0);
+    b.shutdown();
+}

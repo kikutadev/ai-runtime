@@ -105,6 +105,16 @@ pub(crate) struct BrokerEvidence {
     pub peak_gpu_children: Option<usize>,
 }
 
+#[derive(Clone, Default, Serialize, Deserialize)]
+struct TreeEvidence {
+    peak_sampled_sum_bytes: Option<u64>,
+    largest_observed_lifetime_peak_bytes: Option<u64>,
+    max_processes: u64,
+    samples: u64,
+    incomplete_samples: u64,
+    total_sample_us: u64,
+    max_sample_us: u64,
+}
 #[derive(Clone, Serialize, Deserialize)]
 struct Record {
     schema: u32,
@@ -132,6 +142,8 @@ struct Record {
     observed_child_peak_footprint_bytes: Option<u64>,
     #[serde(default)]
     child_footprint_samples: u64,
+    #[serde(default)]
+    tree_footprint: Option<TreeEvidence>,
     before_queue: SnapshotRecord,
     #[serde(default)]
     at_start: Option<SnapshotRecord>,
@@ -281,6 +293,7 @@ impl Recorder {
                 child_peak_rss_bytes: None,
                 observed_child_peak_footprint_bytes: None,
                 child_footprint_samples: 0,
+                tree_footprint: None,
                 before_queue: Sampler::new().sample().into(),
                 at_start: None,
                 during_run: None,
@@ -307,13 +320,27 @@ impl Recorder {
             return;
         }
         self.last_footprint_sample = Some(now);
-        if let Some(peak) = crate::telemetry::child_peak_footprint(pid) {
+        let sample = crate::telemetry::tree_footprint(pid);
+        if let Some(peak) = sample.root_lifetime_peak {
             self.record.child_footprint_samples += 1;
             self.record.observed_child_peak_footprint_bytes = self
                 .record
                 .observed_child_peak_footprint_bytes
                 .max(Some(peak));
         }
+        let tree = self
+            .record
+            .tree_footprint
+            .get_or_insert_with(TreeEvidence::default);
+        tree.samples += 1;
+        tree.incomplete_samples += u64::from(sample.incomplete);
+        tree.peak_sampled_sum_bytes = tree.peak_sampled_sum_bytes.max(sample.current_sum);
+        tree.largest_observed_lifetime_peak_bytes = tree
+            .largest_observed_lifetime_peak_bytes
+            .max(sample.largest_lifetime_peak);
+        tree.max_processes = tree.max_processes.max(sample.processes);
+        tree.total_sample_us = tree.total_sample_us.saturating_add(sample.sample_us);
+        tree.max_sample_us = tree.max_sample_us.max(sample.sample_us);
     }
     pub(crate) fn set_broker_evidence(&mut self, evidence: BrokerEvidence) {
         self.record.broker_evidence = Some(evidence);

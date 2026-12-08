@@ -117,3 +117,7 @@ OSS として再現可能なベンチマーク、サンプル設定、アダプ�
 ### プロセス物理メモリの観測
 
 記録付き foreground と broker は直接子プロセスに対し macOS の proc_pid_rusage / RUSAGE_INFO_V4 を呼び、ri_lifetime_max_phys_footprint を取得します。稼働中の watchdog は250ms、イベント時にも確認し、各子への照会は200ms間隔以上に抑えます。終端時に observed_child_peak_footprint_bytes（取得できた lifetime max の最大値）と child_footprint_samples を保存します。終了直前のピークを逃すこと、照会できないこと、wrapper や子孫プロセスの使用量を含まないことがあります。GPUを含むホスト全体の消費量や必要メモリの保証ではありません。history の successful_observed_child_peak_footprint_bytes は成功時の count / samples / median / p95 / max を集計します。旧記録と欠測はゼロと扱いません。申告予算の検討材料であり、自動的な並列許可や予算引き下げには使いません。
+
+### 子孫プロセスの物理メモリ
+
+記録付き実行は直接子の観測に加え、proc_listchildpids で生存する子孫を最大64プロセスまで探索します。各サンプルで親PIDを照合し、全ホストのプロセス一覧は走査しません。tree_footprint の peak_sampled_sum_bytes は各観測時点の ri_phys_footprint の合計の最大値、largest_observed_lifetime_peak_bytes は個別 lifetime max の最大値です。個別ピークを足し合わせません。max_processes、samples、検出可能な失敗・探索上限を示す incomplete_samples、total_sample_us、max_sample_us も終端記録に保存します。history の successful_tree_footprint は成功記録を集計し、旧履歴の未観測は observed_runs=0 です。親子の生成・終了競合、再親子化、短命な子、カーネルの照会失敗などで見落とす可能性があり、合計は原子的なスナップショットでも物理RAMの重複なしの総量でもありません。incomplete_samples=0 は完全な捕捉を保証しません。予算自動変更には使用しません。
