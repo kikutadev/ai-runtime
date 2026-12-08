@@ -28,6 +28,8 @@ struct Summary {
     successful_free_observed_runs: u64,
     successful_pressure_events: u64,
     successful_swap_samples: u64,
+    successful_swapout_observed_runs: u64,
+    successful_max_swapout_growth_pages: Option<u64>,
     successful_max_swap_growth_bytes: Option<u64>,
     cancelled_queue_ms: Vec<u64>,
     busy_queue_ms: Vec<u64>,
@@ -138,6 +140,12 @@ pub fn report(root: &Path, since_hours: Option<u64>) -> io::Result<()> {
                         if p > 1 {
                             s.successful_pressure_events += 1;
                         }
+                    }
+                    if let Some((first, max)) = a.first_swapout_pages.zip(a.max_swapout_pages) {
+                        s.successful_swapout_observed_runs += 1;
+                        s.successful_max_swapout_growth_pages = s
+                            .successful_max_swapout_growth_pages
+                            .max(Some(max.saturating_sub(first)));
                     }
                     if let Some((first, max)) = a.first_swap_bytes.zip(a.max_swap_bytes) {
                         s.successful_swap_samples += 1;
@@ -267,6 +275,8 @@ pub fn report(root: &Path, since_hours: Option<u64>) -> io::Result<()> {
             "successful_pressure_observed_runs": s.successful_pressure_samples,
             "successful_pressure_events": s.successful_pressure_events,
             "successful_swap_observed_runs": s.successful_swap_samples,
+            "successful_swapout_observed_runs": s.successful_swapout_observed_runs,
+            "successful_max_swapout_growth_pages": s.successful_max_swapout_growth_pages,
             "successful_max_swap_growth_bytes": s.successful_max_swap_growth_bytes,
         });
         if let (Some(row), serde_json::Value::Object(evidence)) = (row.as_object_mut(), evidence) {

@@ -105,8 +105,16 @@ fn sysctl<T: Copy>(name: &std::ffi::CStr) -> Option<T> {
         None
     }
 }
-/// Strictly free pages, not reclaimable caches or compressed memory.
-pub fn free_memory_bytes() -> Option<u64> {
+#[derive(Clone, Copy)]
+struct VmMemory {
+    free_bytes: u64,
+    file_backed_bytes: u64,
+    inactive_bytes: u64,
+    swapouts: u64,
+}
+/// One Mach sample for all VM page counters. free_count already includes
+/// speculative pages (XNU mach/vm_statistics.h); do not add them again.
+fn vm_memory() -> Option<VmMemory> {
     let host = unsafe { mach_host_self() };
     let mut stats: libc::vm_statistics64 = unsafe { std::mem::zeroed() };
     let mut count = libc::HOST_VM_INFO64_COUNT;
@@ -125,12 +133,20 @@ pub fn free_memory_bytes() -> Option<u64> {
     }
     let page_size = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
     let page_size = u64::try_from(page_size).ok().filter(|size| *size > 0)?;
-    u64::from(stats.free_count).checked_mul(page_size)
+    Some(VmMemory {
+        free_bytes: u64::from(stats.free_count).checked_mul(page_size)?,
+        file_backed_bytes: u64::from(stats.external_page_count).checked_mul(page_size)?,
+        inactive_bytes: u64::from(stats.inactive_count).checked_mul(page_size)?,
+        swapouts: stats.swapouts,
+    })
 }
 pub fn memory_headroom() -> Option<crate::planner::MemoryHeadroom> {
+    let vm = vm_memory()?;
     Some(crate::planner::MemoryHeadroom {
-        free_mib: free_memory_bytes()? / (1024 * 1024),
+        free_mib: vm.free_bytes / (1024 * 1024),
+        cache_proxy_mib: vm.file_backed_bytes.min(vm.inactive_bytes) / (1024 * 1024),
         swap_bytes: sysctl::<libc::xsw_usage>(c"vm.swapusage")?.xsu_used,
+        swapouts: vm.swapouts,
     })
 }
 fn cpu_ticks() -> Option<[u32; 4]> {
@@ -163,6 +179,9 @@ pub struct Snapshot {
     pub cpu_busy_pct: Option<f64>,
     pub memory_total_bytes: Option<u64>,
     pub memory_free_bytes: Option<u64>,
+    pub memory_file_backed_bytes: Option<u64>,
+    pub memory_inactive_bytes: Option<u64>,
+    pub swapout_pages: Option<u64>,
     pub memory_pressure_raw: Option<u32>,
     pub swap_used_bytes: Option<u64>,
     pub sample_us: u128,
@@ -189,6 +208,7 @@ impl Sampler {
         let ticks = cpu_ticks();
         let cpu = self.previous.zip(ticks).and_then(|(a, b)| cpu_busy(a, b));
         self.previous = ticks;
+        let vm = vm_memory();
         Snapshot {
             elapsed_ms: self.start.elapsed().as_millis(),
             gpu_busy_pct: busy,
@@ -196,7 +216,10 @@ impl Sampler {
             gpu_in_use_bytes: used,
             cpu_busy_pct: cpu,
             memory_total_bytes: self.mem,
-            memory_free_bytes: free_memory_bytes(),
+            memory_free_bytes: vm.map(|m| m.free_bytes),
+            memory_file_backed_bytes: vm.map(|m| m.file_backed_bytes),
+            memory_inactive_bytes: vm.map(|m| m.inactive_bytes),
+            swapout_pages: vm.map(|m| m.swapouts),
             memory_pressure_raw: sysctl(c"kern.memorystatus_vm_pressure_level"),
             swap_used_bytes: sysctl::<libc::xsw_usage>(c"vm.swapusage").map(|v| v.xsu_used),
             sample_us: start.elapsed().as_micros(),

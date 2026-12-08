@@ -90,7 +90,9 @@ fn default_reserve_mib() -> u64 {
 #[derive(Clone, Copy)]
 pub struct MemoryHeadroom {
     pub free_mib: u64,
+    pub cache_proxy_mib: u64,
     pub swap_bytes: u64,
+    pub swapouts: u64,
 }
 
 #[derive(Deserialize)]
@@ -102,6 +104,8 @@ pub struct Policy {
     pub max_gpu_jobs: usize,
     #[serde(default = "default_reserve_mib")]
     pub reserve_free_mib: u64,
+    #[serde(default)]
+    pub cache_credit_pct: u8,
     #[serde(default)]
     pub queue_order: QueueOrder,
     pub memory_budget_mib: u64,
@@ -121,6 +125,9 @@ impl Policy {
         };
         if !(1..=max).contains(&policy.max_gpu_jobs) {
             return Err(invalid("invalid max_gpu_jobs for admission mode"));
+        }
+        if policy.cache_credit_pct > 50 {
+            return Err(invalid("cache_credit_pct must be 0..50"));
         }
         for (name, p) in &policy.profiles {
             if name.is_empty()
@@ -191,7 +198,17 @@ impl Policy {
         // repeatedly treating the same unallocated pages as free.
         // If more memory has since become free, allow expansion only when
         // the current observation can cover the entire concurrent group.
-        let cohort_free = initial.free_mib.max(current.free_mib);
+        // The smaller of inactive/file-backed totals is only a proxy, not
+        // their intersection. Discount it; never count compressed memory.
+        let headroom = |m: MemoryHeadroom| {
+            m.free_mib.saturating_add(
+                m.cache_proxy_mib
+                    .saturating_mul(u64::from(self.cache_credit_pct))
+                    / 100,
+            )
+        };
+        let current_free = headroom(current);
+        let cohort_free = headroom(initial).max(current_free);
         let Some(total_with_reserve) = total.checked_add(self.reserve_free_mib) else {
             return false;
         };
@@ -200,8 +217,9 @@ impl Policy {
         };
         total <= self.memory_budget_mib
             && total_with_reserve <= cohort_free
-            && candidate_with_reserve <= current.free_mib
+            && candidate_with_reserve <= current_free
             && current.swap_bytes <= initial.swap_bytes
+            && current.swapouts <= initial.swapouts
     }
 }
 fn eligible_classes(
@@ -436,7 +454,9 @@ mod tests {
         let sample = |free_mib, swap_bytes| {
             Some(MemoryHeadroom {
                 free_mib,
+                cache_proxy_mib: 0,
                 swap_bytes,
+                swapouts: 0,
             })
         };
         assert!(p.allows(&["a", "a", "a", "a"], sample(450, 10), sample(150, 10)));
@@ -461,6 +481,39 @@ mod tests {
         assert!(!p.allows(&["a", "a", "a", "a"], sample(1000, 10), sample(1000, 10)));
         p.admission = Admission::Measured;
         assert!(!p.allows(&["a", "a"], None, None));
+    }
+
+    #[test]
+    fn cache_credit_is_discounted_and_swapout_growth_blocks_additions() {
+        let mut p: Policy = serde_json::from_str(
+            r#"{
+            "admission":"memory_first", "max_gpu_jobs":4, "reserve_free_mib":50,
+            "memory_budget_mib":400,
+            "profiles":{"a":{"solo_ms":100,"peak_mib":100}}, "groups":[]
+        }"#,
+        )
+        .unwrap();
+        let sample = MemoryHeadroom {
+            free_mib: 150,
+            cache_proxy_mib: 800,
+            swap_bytes: 10,
+            swapouts: 100,
+        };
+        assert!(!p.allows(&["a", "a", "a"], Some(sample), Some(sample)));
+        p.cache_credit_pct = 25;
+        assert!(p.allows(&["a", "a", "a"], Some(sample), Some(sample)));
+        assert!(!p.allows(&["a", "a", "a", "a"], Some(sample), Some(sample)));
+        let swapped = MemoryHeadroom {
+            swapouts: 101,
+            ..sample
+        };
+        assert!(!p.allows(&["a", "a"], Some(sample), Some(swapped)));
+        let depleted = MemoryHeadroom {
+            free_mib: 20,
+            cache_proxy_mib: 100,
+            ..sample
+        };
+        assert!(!p.allows(&["a", "a"], Some(sample), Some(depleted)));
     }
 
     #[test]

@@ -144,7 +144,7 @@ python3 benchmarks/broker.py --runtime target/release/ai-runtime --repeats 5
 python3 benchmarks/broker.py --runtime target/release/ai-runtime --probe target/benchmarks/metal-probe --repeats 5
 ```
 
-前者は sleep による制御試験、後者は実 Metal カーネルによる試験です。AI 推論性能の測定ではありません。 最大8件を比較する場合は `--jobs 8 --memory-first-budget-mib 2048 --reserve-free-mib 512` を追加できます（小さな合成負荷向けの例）。peak_parallel は broker の共通 monotonic 時刻から計算した子プロセスの最大重複数で、GPU 同時演算数ではありません。
+前者は sleep による制御試験、後者は実 Metal カーネルによる試験です。AI 推論性能の測定ではありません。 最大8件を比較する場合は `--jobs 8 --memory-first-budget-mib 2048 --reserve-free-mib 512` を追加できます（小さな合成負荷向けの例）。peak_parallel は broker の共通 monotonic 時刻から計算した子プロセスの最大重複数で、GPU 同時演算数ではありません。 キャッシュ活用の比較には `--cache-credit-pct 25` を追加します。同じ試行内で空きページのみの方式と交互比較できます。policy の `cache_credit_pct` は0〜50（既定0）で、file-backed と inactive の小さい方の割合を容量見積に加えます。回収を保証する値ではなく、実モデルで検証するまで既定を変えません。累積 swapout の増加でも並列追加を抑えます。履歴の successful_swapout_observed_runs と successful_max_swapout_growth_pages はホスト全体の観測値です。
 
 ## GPU工程単位の協調（実験機能）
 

@@ -58,6 +58,10 @@ struct Aggregate {
     max_pressure_raw: Option<u32>,
     #[serde(default)]
     min_free_memory_bytes: Option<u64>,
+    #[serde(default)]
+    first_swapout_pages: Option<u64>,
+    #[serde(default)]
+    max_swapout_pages: Option<u64>,
     first_swap_bytes: Option<u64>,
     last_swap_bytes: Option<u64>,
     max_swap_bytes: Option<u64>,
@@ -88,6 +92,10 @@ impl Aggregate {
             self.last_swap_bytes = s.swap_used_bytes;
         }
         self.max_swap_bytes = self.max_swap_bytes.max(s.swap_used_bytes);
+        if self.first_swapout_pages.is_none() {
+            self.first_swapout_pages = s.swapout_pages;
+        }
+        self.max_swapout_pages = self.max_swapout_pages.max(s.swapout_pages);
     }
 }
 #[derive(Clone, Serialize, Deserialize)]
@@ -122,6 +130,10 @@ struct Record {
 struct SnapshotRecord {
     gpu_busy_pct: Option<u64>,
     #[serde(default)]
+    memory_file_backed_bytes: Option<u64>,
+    #[serde(default)]
+    memory_inactive_bytes: Option<u64>,
+    #[serde(default)]
     memory_free_bytes: Option<u64>,
     memory_pressure_raw: Option<u32>,
     swap_used_bytes: Option<u64>,
@@ -130,6 +142,8 @@ impl From<Snapshot> for SnapshotRecord {
     fn from(s: Snapshot) -> Self {
         Self {
             gpu_busy_pct: s.gpu_busy_pct,
+            memory_file_backed_bytes: s.memory_file_backed_bytes,
+            memory_inactive_bytes: s.memory_inactive_bytes,
             memory_free_bytes: s.memory_free_bytes,
             memory_pressure_raw: s.memory_pressure_raw,
             swap_used_bytes: s.swap_used_bytes,
