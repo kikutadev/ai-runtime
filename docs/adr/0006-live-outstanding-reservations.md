@@ -54,3 +54,7 @@ footprint は正確な現在の物理占有量ではない。共有・圧縮・�
 ## 追補: I/OとCPU時間を切り分ける
 
 [Apple rusage_info_v4](https://developer.apple.com/documentation/kernel/rusage_info_v4) の既存プロセス観測を拡張し、ディスクI/O、ページイン、CPU時間を同時に記録します。追加ポーリングを避け、CPU時間はMach timebaseを使って換算します。GPU使用率やホスト全体のキャッシュ容量だけでは個別ジョブの遅延原因を判断できません。生存ツリーの観測下限を診断に使い、同一負荷帯・同一構成の反復で確認するまでは性能基準を自動更新しません。
+
+## 追補: 条件別の基準候補
+
+[NVIDIA Perf Analyzer](https://docs.nvidia.com/deeplearning/triton-inference-server/user-guide/docs/perf_analyzer/docs/benchmarking.html) の並列度別の処理能力・応答時間計測と、[Netflix Gradient2](https://github.com/Netflix/concurrency-limits/blob/main/README.md) の短期・長期傾向比較を参考にします。実GPUで約7GiB読み込みの有無による速度差を確認したため、同一開始GPU負荷帯と事後読み込み区分で直近の正常な反復を比較します。条件別基準は候補として出し、事後I/Oを事前の受付条件と混同せず、証拠不足の構成のpolicyを自動更新しません。

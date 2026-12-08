@@ -1,0 +1,2857 @@
+{
+  "date": "2026-12-08",
+  "runtime_revision": "3118e64",
+  "engine_binary_sha256": "2043493a058d70ae3c34a2a390d551f65a2ff8b752843b65699320a78180d7bc",
+  "workload": "P-Image condition fixed input",
+  "external_gpu_load_controlled": false,
+  "trials": [
+    {
+      "wall_ms_including_hash": 3490.01775,
+      "makespan_ms": 3489.570417,
+      "jobs": [
+        {
+          "wall_ms": 3488.920792,
+          "peak_rss_bytes": 597213184,
+          "peak_footprint_bytes": 515572888,
+          "id": "0",
+          "arrival_ms": 0,
+          "launch_ms": 0.19325000000000592,
+          "response_ms": 3489.570417,
+          "completed_ms": 3489.570417,
+          "artifact_bytes": 81920,
+          "sha256": "b6444a081d97287fbbcc30663b2b68ad6f501326dfc0bbf5559d42bcb4a990a5"
+        }
+      ],
+      "requested_jobs": 1,
+      "metrics_before": {
+        "elapsed_ms": 0,
+        "gpu_busy_pct": 33,
+        "gpu_allocated_bytes": 3901538304,
+        "gpu_in_use_bytes": 1910915072,
+        "cpu_busy_pct": null,
+        "memory_total_bytes": 34359738368,
+        "memory_free_bytes": 72712192,
+        "memory_file_backed_bytes": 9208250368,
+        "memory_inactive_bytes": 11267063808,
+        "swapout_pages": 151491202,
+        "memory_pressure_raw": 1,
+        "swap_used_bytes": 1265893376,
+        "sample_us": 87
+      },
+      "metrics_after": {
+        "elapsed_ms": 0,
+        "gpu_busy_pct": 0,
+        "gpu_allocated_bytes": 3806625792,
+        "gpu_in_use_bytes": 1936375808,
+        "cpu_busy_pct": null,
+        "memory_total_bytes": 34359738368,
+        "memory_free_bytes": 673480704,
+        "memory_file_backed_bytes": 11006361600,
+        "memory_inactive_bytes": 9437511680,
+        "swapout_pages": 151491202,
+        "memory_pressure_raw": 1,
+        "swap_used_bytes": 1265893376,
+        "sample_us": 79
+      },
+      "broker_jobs": [
+        {
+          "state": "succeeded",
+          "queue_ms": 36,
+          "run_ms": 3421,
+          "started_us": 18686355,
+          "ended_us": 22108263,
+          "broker_evidence": {
+            "class": "p-image-condition-short",
+            "declared_peak_mib": 1152,
+            "gpu_children_at_start": 1,
+            "live_reservation_credit_mib": null,
+            "peak_gpu_children": 1,
+            "policy_generation": 1,
+            "queue_reason_us": {
+              "scheduling": 273
+            }
+          }
+        }
+      ],
+      "work_records": [
+        {
+          "run_ms": 3458,
+          "tree_footprint": {
+            "peak_sampled_sum_bytes": 495895944,
+            "largest_observed_lifetime_peak_bytes": 515572888,
+            "max_processes": 2,
+            "samples": 14,
+            "incomplete_samples": 0,
+            "total_sample_us": 2888,
+            "max_sample_us": 1765,
+            "sampled_work": {
+              "disk_read_bytes": 7489581056,
+              "disk_write_bytes": 0,
+              "pageins": 12797,
+              "cpu_ns": 2275926166
+            },
+            "work_samples": 14,
+            "last_work_sample_run_ms": 3306
+          },
+          "at_start": {
+            "gpu_busy_pct": 0,
+            "memory_file_backed_bytes": 9208676352,
+            "memory_inactive_bytes": 11270471680,
+            "memory_free_bytes": 70942720,
+            "memory_pressure_raw": 1,
+            "swap_used_bytes": 1265893376,
+            "swapout_pages": 151491202
+          },
+          "during_run": {
+            "samples": 5,
+            "gpu_samples": 5,
+            "gpu_busy_sum": 174,
+            "cpu_samples": 5,
+            "cpu_busy_sum_pct": 206.03963309334938,
+            "max_cpu_busy_pct": 57.47241725175527,
+            "max_gpu_busy_pct": 48,
+            "max_gpu_allocated_bytes": 4471439360,
+            "max_gpu_in_use_bytes": 2329296896,
+            "max_pressure_raw": 1,
+            "min_free_memory_bytes": 70942720,
+            "first_swapout_pages": 151491202,
+            "max_swapout_pages": 151491202,
+            "first_swap_bytes": 1265893376,
+            "last_swap_bytes": 1265893376,
+            "max_swap_bytes": 1265893376
+          }
+        }
+      ]
+    },
+    {
+      "wall_ms_including_hash": 1704.612917,
+      "makespan_ms": 1704.11725,
+      "jobs": [
+        {
+          "wall_ms": 1703.8595840000003,
+          "peak_rss_bytes": 805634048,
+          "peak_footprint_bytes": 560973120,
+          "id": "0",
+          "arrival_ms": 0,
+          "launch_ms": 0.17391699999969035,
+          "response_ms": 1704.11725,
+          "completed_ms": 1704.11725,
+          "artifact_bytes": 81920,
+          "sha256": "b6444a081d97287fbbcc30663b2b68ad6f501326dfc0bbf5559d42bcb4a990a5"
+        }
+      ],
+      "requested_jobs": 1,
+      "metrics_before": {
+        "elapsed_ms": 0,
+        "gpu_busy_pct": 23,
+        "gpu_allocated_bytes": 3806625792,
+        "gpu_in_use_bytes": 1936375808,
+        "cpu_busy_pct": null,
+        "memory_total_bytes": 34359738368,
+        "memory_free_bytes": 659800064,
+        "memory_file_backed_bytes": 11010867200,
+        "memory_inactive_bytes": 9438248960,
+        "swapout_pages": 151491202,
+        "memory_pressure_raw": 1,
+        "swap_used_bytes": 1265893376,
+        "sample_us": 91
+      },
+      "metrics_after": {
+        "elapsed_ms": 0,
+        "gpu_busy_pct": 58,
+        "gpu_allocated_bytes": 3621666816,
+        "gpu_in_use_bytes": 1952645120,
+        "cpu_busy_pct": null,
+        "memory_total_bytes": 34359738368,
+        "memory_free_bytes": 4825366528,
+        "memory_file_backed_bytes": 10834673664,
+        "memory_inactive_bytes": 9150676992,
+        "swapout_pages": 151491202,
+        "memory_pressure_raw": 1,
+        "swap_used_bytes": 1265893376,
+        "sample_us": 76
+      },
+      "broker_jobs": [
+        {
+          "state": "succeeded",
+          "queue_ms": 5,
+          "run_ms": 1677,
+          "started_us": 22177249,
+          "ended_us": 23854252,
+          "broker_evidence": {
+            "class": "p-image-condition-short",
+            "declared_peak_mib": 1152,
+            "gpu_children_at_start": 1,
+            "live_reservation_credit_mib": null,
+            "peak_gpu_children": 1,
+            "policy_generation": 1,
+            "queue_reason_us": {
+              "scheduling": 103
+            }
+          }
+        }
+      ],
+      "work_records": [
+        {
+          "run_ms": 1682,
+          "tree_footprint": {
+            "peak_sampled_sum_bytes": 520062344,
+            "largest_observed_lifetime_peak_bytes": 530384000,
+            "max_processes": 2,
+            "samples": 7,
+            "incomplete_samples": 0,
+            "total_sample_us": 856,
+            "max_sample_us": 409,
+            "sampled_work": {
+              "disk_read_bytes": 0,
+              "disk_write_bytes": 0,
+              "pageins": 1,
+              "cpu_ns": 1576548708
+            },
+            "work_samples": 7,
+            "last_work_sample_run_ms": 1518
+          },
+          "at_start": {
+            "gpu_busy_pct": 0,
+            "memory_file_backed_bytes": 11010867200,
+            "memory_inactive_bytes": 9438248960,
+            "memory_free_bytes": 659800064,
+            "memory_pressure_raw": 1,
+            "swap_used_bytes": 1265893376,
+            "swapout_pages": 151491202
+          },
+          "during_run": {
+            "samples": 3,
+            "gpu_samples": 3,
+            "gpu_busy_sum": 112,
+            "cpu_samples": 2,
+            "cpu_busy_sum_pct": 124.04586218640027,
+            "max_cpu_busy_pct": 71.30434782608695,
+            "max_gpu_busy_pct": 56,
+            "max_gpu_allocated_bytes": 4369989632,
+            "max_gpu_in_use_bytes": 2357133312,
+            "max_pressure_raw": 1,
+            "min_free_memory_bytes": 221822976,
+            "first_swapout_pages": 151491202,
+            "max_swapout_pages": 151491202,
+            "first_swap_bytes": 1265893376,
+            "last_swap_bytes": 1265893376,
+            "max_swap_bytes": 1265893376
+          }
+        }
+      ]
+    },
+    {
+      "wall_ms_including_hash": 1616.234542,
+      "makespan_ms": 1615.6953339999998,
+      "jobs": [
+        {
+          "wall_ms": 1615.4702080000004,
+          "peak_rss_bytes": 788021248,
+          "peak_footprint_bytes": 527991984,
+          "id": "0",
+          "arrival_ms": 0,
+          "launch_ms": 0.17037499999972283,
+          "response_ms": 1615.6953339999998,
+          "completed_ms": 1615.6953339999998,
+          "artifact_bytes": 81920,
+          "sha256": "b6444a081d97287fbbcc30663b2b68ad6f501326dfc0bbf5559d42bcb4a990a5"
+        },
+        {
+          "wall_ms": 1587.053666,
+          "peak_rss_bytes": 683294720,
+          "peak_footprint_bytes": 524977304,
+          "id": "1",
+          "arrival_ms": 0,
+          "launch_ms": 0.2717089999997313,
+          "response_ms": 1587.4407919999999,
+          "completed_ms": 1587.4407919999999,
+          "artifact_bytes": 81920,
+          "sha256": "b6444a081d97287fbbcc30663b2b68ad6f501326dfc0bbf5559d42bcb4a990a5"
+        }
+      ],
+      "requested_jobs": 2,
+      "metrics_before": {
+        "elapsed_ms": 0,
+        "gpu_busy_pct": 0,
+        "gpu_allocated_bytes": 3621666816,
+        "gpu_in_use_bytes": 1952645120,
+        "cpu_busy_pct": null,
+        "memory_total_bytes": 34359738368,
+        "memory_free_bytes": 4825366528,
+        "memory_file_backed_bytes": 10834673664,
+        "memory_inactive_bytes": 9150676992,
+        "swapout_pages": 151491202,
+        "memory_pressure_raw": 1,
+        "swap_used_bytes": 1265893376,
+        "sample_us": 88
+      },
+      "metrics_after": {
+        "elapsed_ms": 0,
+        "gpu_busy_pct": 0,
+        "gpu_allocated_bytes": 3622371328,
+        "gpu_in_use_bytes": 1860698112,
+        "cpu_busy_pct": null,
+        "memory_total_bytes": 34359738368,
+        "memory_free_bytes": 4613718016,
+        "memory_file_backed_bytes": 11075174400,
+        "memory_inactive_bytes": 9393913856,
+        "swapout_pages": 151491202,
+        "memory_pressure_raw": 1,
+        "swap_used_bytes": 1265893376,
+        "sample_us": 77
+      },
+      "broker_jobs": [
+        {
+          "state": "succeeded",
+          "queue_ms": 5,
+          "run_ms": 1562,
+          "started_us": 23913998,
+          "ended_us": 25476129,
+          "broker_evidence": {
+            "class": "p-image-condition-short",
+            "declared_peak_mib": 1152,
+            "gpu_children_at_start": 1,
+            "live_reservation_credit_mib": null,
+            "peak_gpu_children": 2,
+            "policy_generation": 1,
+            "queue_reason_us": {
+              "scheduling": 63
+            }
+          }
+        },
+        {
+          "state": "succeeded",
+          "queue_ms": 4,
+          "run_ms": 1580,
+          "started_us": 23923799,
+          "ended_us": 25504239,
+          "broker_evidence": {
+            "class": "p-image-condition-short",
+            "declared_peak_mib": 1152,
+            "gpu_children_at_start": 2,
+            "live_reservation_credit_mib": null,
+            "peak_gpu_children": 2,
+            "policy_generation": 1,
+            "queue_reason_us": {
+              "scheduling": 32
+            }
+          }
+        }
+      ],
+      "work_records": [
+        {
+          "run_ms": 1567,
+          "tree_footprint": {
+            "peak_sampled_sum_bytes": 447432048,
+            "largest_observed_lifetime_peak_bytes": 524977304,
+            "max_processes": 2,
+            "samples": 7,
+            "incomplete_samples": 0,
+            "total_sample_us": 664,
+            "max_sample_us": 182,
+            "sampled_work": {
+              "disk_read_bytes": 0,
+              "disk_write_bytes": 0,
+              "pageins": 1,
+              "cpu_ns": 1625574957
+            },
+            "work_samples": 7,
+            "last_work_sample_run_ms": 1526
+          },
+          "at_start": {
+            "gpu_busy_pct": 0,
+            "memory_file_backed_bytes": 10834673664,
+            "memory_inactive_bytes": 9150676992,
+            "memory_free_bytes": 4825366528,
+            "memory_pressure_raw": 1,
+            "swap_used_bytes": 1265893376,
+            "swapout_pages": 151491202
+          },
+          "during_run": {
+            "samples": 3,
+            "gpu_samples": 3,
+            "gpu_busy_sum": 135,
+            "cpu_samples": 3,
+            "cpu_busy_sum_pct": 165.09647229130636,
+            "max_cpu_busy_pct": 67.22488038277513,
+            "max_gpu_busy_pct": 68,
+            "max_gpu_allocated_bytes": 4762173440,
+            "max_gpu_in_use_bytes": 2699657216,
+            "max_pressure_raw": 1,
+            "min_free_memory_bytes": 3436953600,
+            "first_swapout_pages": 151491202,
+            "max_swapout_pages": 151491202,
+            "first_swap_bytes": 1265893376,
+            "last_swap_bytes": 1265893376,
+            "max_swap_bytes": 1265893376
+          }
+        },
+        {
+          "run_ms": 1584,
+          "tree_footprint": {
+            "peak_sampled_sum_bytes": 408405360,
+            "largest_observed_lifetime_peak_bytes": 527991984,
+            "max_processes": 2,
+            "samples": 7,
+            "incomplete_samples": 0,
+            "total_sample_us": 277,
+            "max_sample_us": 150,
+            "sampled_work": {
+              "disk_read_bytes": 2605056,
+              "disk_write_bytes": 0,
+              "pageins": 75,
+              "cpu_ns": 1599142791
+            },
+            "work_samples": 7,
+            "last_work_sample_run_ms": 1516
+          },
+          "at_start": {
+            "gpu_busy_pct": 0,
+            "memory_file_backed_bytes": 10834673664,
+            "memory_inactive_bytes": 9150676992,
+            "memory_free_bytes": 4825366528,
+            "memory_pressure_raw": 1,
+            "swap_used_bytes": 1265893376,
+            "swapout_pages": 151491202
+          },
+          "during_run": {
+            "samples": 3,
+            "gpu_samples": 3,
+            "gpu_busy_sum": 108,
+            "cpu_samples": 3,
+            "cpu_busy_sum_pct": 148.05563206782045,
+            "max_cpu_busy_pct": 64.57023060796645,
+            "max_gpu_busy_pct": 56,
+            "max_gpu_allocated_bytes": 4762173440,
+            "max_gpu_in_use_bytes": 2699657216,
+            "max_pressure_raw": 1,
+            "min_free_memory_bytes": 3436904448,
+            "first_swapout_pages": 151491202,
+            "max_swapout_pages": 151491202,
+            "first_swap_bytes": 1265893376,
+            "last_swap_bytes": 1265893376,
+            "max_swap_bytes": 1265893376
+          }
+        }
+      ]
+    },
+    {
+      "wall_ms_including_hash": 1461.3130410000003,
+      "makespan_ms": 1460.6840830000003,
+      "jobs": [
+        {
+          "wall_ms": 1460.3709169999997,
+          "peak_rss_bytes": 685260800,
+          "peak_footprint_bytes": 511247488,
+          "id": "0",
+          "arrival_ms": 0,
+          "launch_ms": 0.16941600000031087,
+          "response_ms": 1460.6840830000003,
+          "completed_ms": 1460.6840830000003,
+          "artifact_bytes": 81920,
+          "sha256": "b6444a081d97287fbbcc30663b2b68ad6f501326dfc0bbf5559d42bcb4a990a5"
+        }
+      ],
+      "requested_jobs": 1,
+      "metrics_before": {
+        "elapsed_ms": 0,
+        "gpu_busy_pct": 29,
+        "gpu_allocated_bytes": 3622371328,
+        "gpu_in_use_bytes": 1860698112,
+        "cpu_busy_pct": null,
+        "memory_total_bytes": 34359738368,
+        "memory_free_bytes": 4611702784,
+        "memory_file_backed_bytes": 11075174400,
+        "memory_inactive_bytes": 9393913856,
+        "swapout_pages": 151491202,
+        "memory_pressure_raw": 1,
+        "swap_used_bytes": 1265893376,
+        "sample_us": 78
+      },
+      "metrics_after": {
+        "elapsed_ms": 0,
+        "gpu_busy_pct": 64,
+        "gpu_allocated_bytes": 3734454272,
+        "gpu_in_use_bytes": 2248196096,
+        "cpu_busy_pct": null,
+        "memory_total_bytes": 34359738368,
+        "memory_free_bytes": 4110204928,
+        "memory_file_backed_bytes": 11113988096,
+        "memory_inactive_bytes": 9422077952,
+        "swapout_pages": 151491202,
+        "memory_pressure_raw": 1,
+        "swap_used_bytes": 1265893376,
+        "sample_us": 101
+      },
+      "broker_jobs": [
+        {
+          "state": "succeeded",
+          "queue_ms": 5,
+          "run_ms": 1431,
+          "started_us": 25564435,
+          "ended_us": 26996249,
+          "broker_evidence": {
+            "class": "p-image-condition-short",
+            "declared_peak_mib": 1152,
+            "gpu_children_at_start": 1,
+            "live_reservation_credit_mib": null,
+            "peak_gpu_children": 1,
+            "policy_generation": 1,
+            "queue_reason_us": {
+              "scheduling": 51
+            }
+          }
+        }
+      ],
+      "work_records": [
+        {
+          "run_ms": 1437,
+          "tree_footprint": {
+            "peak_sampled_sum_bytes": 510789000,
+            "largest_observed_lifetime_peak_bytes": 511247488,
+            "max_processes": 2,
+            "samples": 6,
+            "incomplete_samples": 0,
+            "total_sample_us": 478,
+            "max_sample_us": 125,
+            "sampled_work": {
+              "disk_read_bytes": 0,
+              "disk_write_bytes": 0,
+              "pageins": 1,
+              "cpu_ns": 1376254499
+            },
+            "work_samples": 6,
+            "last_work_sample_run_ms": 1263
+          },
+          "at_start": {
+            "gpu_busy_pct": 0,
+            "memory_file_backed_bytes": 11075190784,
+            "memory_inactive_bytes": 9393930240,
+            "memory_free_bytes": 4610965504,
+            "memory_pressure_raw": 1,
+            "swap_used_bytes": 1265893376,
+            "swapout_pages": 151491202
+          },
+          "during_run": {
+            "samples": 3,
+            "gpu_samples": 3,
+            "gpu_busy_sum": 122,
+            "cpu_samples": 2,
+            "cpu_busy_sum_pct": 126.04032100215306,
+            "max_cpu_busy_pct": 77.94871794871794,
+            "max_gpu_busy_pct": 65,
+            "max_gpu_allocated_bytes": 4234313728,
+            "max_gpu_in_use_bytes": 2328133632,
+            "max_pressure_raw": 1,
+            "min_free_memory_bytes": 3776970752,
+            "first_swapout_pages": 151491202,
+            "max_swapout_pages": 151491202,
+            "first_swap_bytes": 1265893376,
+            "last_swap_bytes": 1265893376,
+            "max_swap_bytes": 1265893376
+          }
+        }
+      ]
+    },
+    {
+      "wall_ms_including_hash": 1752.9125000000008,
+      "makespan_ms": 1752.300625,
+      "jobs": [
+        {
+          "wall_ms": 1751.8322079999998,
+          "peak_rss_bytes": 888160256,
+          "peak_footprint_bytes": 560235792,
+          "id": "0",
+          "arrival_ms": 0,
+          "launch_ms": 0.4279580000012828,
+          "response_ms": 1752.300625,
+          "completed_ms": 1752.300625,
+          "artifact_bytes": 81920,
+          "sha256": "b6444a081d97287fbbcc30663b2b68ad6f501326dfc0bbf5559d42bcb4a990a5"
+        },
+        {
+          "wall_ms": 1747.124249999999,
+          "peak_rss_bytes": 885522432,
+          "peak_footprint_bytes": 558466368,
+          "id": "1",
+          "arrival_ms": 0,
+          "launch_ms": 0.36979100000067433,
+          "response_ms": 1747.5981660000014,
+          "completed_ms": 1747.5981660000014,
+          "artifact_bytes": 81920,
+          "sha256": "b6444a081d97287fbbcc30663b2b68ad6f501326dfc0bbf5559d42bcb4a990a5"
+        }
+      ],
+      "requested_jobs": 2,
+      "metrics_before": {
+        "elapsed_ms": 0,
+        "gpu_busy_pct": 73,
+        "gpu_allocated_bytes": 3734454272,
+        "gpu_in_use_bytes": 2248196096,
+        "cpu_busy_pct": null,
+        "memory_total_bytes": 34359738368,
+        "memory_free_bytes": 4110204928,
+        "memory_file_backed_bytes": 11113988096,
+        "memory_inactive_bytes": 9422077952,
+        "swapout_pages": 151491202,
+        "memory_pressure_raw": 1,
+        "swap_used_bytes": 1265893376,
+        "sample_us": 117
+      },
+      "metrics_after": {
+        "elapsed_ms": 0,
+        "gpu_busy_pct": 0,
+        "gpu_allocated_bytes": 3733962752,
+        "gpu_in_use_bytes": 1913520128,
+        "cpu_busy_pct": null,
+        "memory_total_bytes": 34359738368,
+        "memory_free_bytes": 3118301184,
+        "memory_file_backed_bytes": 11328716800,
+        "memory_inactive_bytes": 9836855296,
+        "swapout_pages": 151491202,
+        "memory_pressure_raw": 1,
+        "swap_used_bytes": 1265893376,
+        "sample_us": 83
+      },
+      "broker_jobs": [
+        {
+          "state": "succeeded",
+          "queue_ms": 5,
+          "run_ms": 1728,
+          "started_us": 27133910,
+          "ended_us": 28862000,
+          "broker_evidence": {
+            "class": "p-image-condition-short",
+            "declared_peak_mib": 1152,
+            "gpu_children_at_start": 1,
+            "live_reservation_credit_mib": null,
+            "peak_gpu_children": 2,
+            "policy_generation": 1,
+            "queue_reason_us": {
+              "scheduling": 96
+            }
+          }
+        },
+        {
+          "state": "succeeded",
+          "queue_ms": 5,
+          "run_ms": 1700,
+          "started_us": 27153448,
+          "ended_us": 28853907,
+          "broker_evidence": {
+            "class": "p-image-condition-short",
+            "declared_peak_mib": 1152,
+            "gpu_children_at_start": 2,
+            "live_reservation_credit_mib": null,
+            "peak_gpu_children": 2,
+            "policy_generation": 1,
+            "queue_reason_us": {
+              "scheduling": 236
+            }
+          }
+        }
+      ],
+      "work_records": [
+        {
+          "run_ms": 1705,
+          "tree_footprint": {
+            "peak_sampled_sum_bytes": 497173896,
+            "largest_observed_lifetime_peak_bytes": 518816920,
+            "max_processes": 2,
+            "samples": 7,
+            "incomplete_samples": 0,
+            "total_sample_us": 270,
+            "max_sample_us": 60,
+            "sampled_work": {
+              "disk_read_bytes": 0,
+              "disk_write_bytes": 0,
+              "pageins": 1,
+              "cpu_ns": 1607560958
+            },
+            "work_samples": 7,
+            "last_work_sample_run_ms": 1515
+          },
+          "at_start": {
+            "gpu_busy_pct": 32,
+            "memory_file_backed_bytes": 11113988096,
+            "memory_inactive_bytes": 9422077952,
+            "memory_free_bytes": 4110204928,
+            "memory_pressure_raw": 1,
+            "swap_used_bytes": 1265893376,
+            "swapout_pages": 151491202
+          },
+          "during_run": {
+            "samples": 3,
+            "gpu_samples": 3,
+            "gpu_busy_sum": 115,
+            "cpu_samples": 2,
+            "cpu_busy_sum_pct": 125.56254893102374,
+            "max_cpu_busy_pct": 65.04381694255112,
+            "max_gpu_busy_pct": 59,
+            "max_gpu_allocated_bytes": 4792991744,
+            "max_gpu_in_use_bytes": 2681683968,
+            "max_pressure_raw": 1,
+            "min_free_memory_bytes": 1967521792,
+            "first_swapout_pages": 151491202,
+            "max_swapout_pages": 151491202,
+            "first_swap_bytes": 1265893376,
+            "last_swap_bytes": 1265893376,
+            "max_swap_bytes": 1265893376
+          }
+        },
+        {
+          "run_ms": 1733,
+          "tree_footprint": {
+            "peak_sampled_sum_bytes": 420906304,
+            "largest_observed_lifetime_peak_bytes": 531088512,
+            "max_processes": 2,
+            "samples": 7,
+            "incomplete_samples": 0,
+            "total_sample_us": 847,
+            "max_sample_us": 366,
+            "sampled_work": {
+              "disk_read_bytes": 0,
+              "disk_write_bytes": 0,
+              "pageins": 1,
+              "cpu_ns": 1630074750
+            },
+            "work_samples": 7,
+            "last_work_sample_run_ms": 1534
+          },
+          "at_start": {
+            "gpu_busy_pct": 0,
+            "memory_file_backed_bytes": 11113988096,
+            "memory_inactive_bytes": 9422077952,
+            "memory_free_bytes": 4110204928,
+            "memory_pressure_raw": 1,
+            "swap_used_bytes": 1265893376,
+            "swapout_pages": 151491202
+          },
+          "during_run": {
+            "samples": 3,
+            "gpu_samples": 3,
+            "gpu_busy_sum": 65,
+            "cpu_samples": 2,
+            "cpu_busy_sum_pct": 124.90202066473253,
+            "max_cpu_busy_pct": 65.44256120527307,
+            "max_gpu_busy_pct": 65,
+            "max_gpu_allocated_bytes": 4973871104,
+            "max_gpu_in_use_bytes": 2833727488,
+            "max_pressure_raw": 1,
+            "min_free_memory_bytes": 1982234624,
+            "first_swapout_pages": 151491202,
+            "max_swapout_pages": 151491202,
+            "first_swap_bytes": 1265893376,
+            "last_swap_bytes": 1265893376,
+            "max_swap_bytes": 1265893376
+          }
+        }
+      ]
+    },
+    {
+      "wall_ms_including_hash": 1865.16325,
+      "makespan_ms": 1864.5315,
+      "jobs": [
+        {
+          "wall_ms": 1864.3033750000004,
+          "peak_rss_bytes": 707362816,
+          "peak_footprint_bytes": 520717440,
+          "id": "0",
+          "arrival_ms": 0,
+          "launch_ms": 0.16166700000042056,
+          "response_ms": 1864.5315,
+          "completed_ms": 1864.5315,
+          "artifact_bytes": 81920,
+          "sha256": "b6444a081d97287fbbcc30663b2b68ad6f501326dfc0bbf5559d42bcb4a990a5"
+        },
+        {
+          "wall_ms": 1847.683,
+          "peak_rss_bytes": 885243904,
+          "peak_footprint_bytes": 559039784,
+          "id": "1",
+          "arrival_ms": 0,
+          "launch_ms": 0.25583300000064924,
+          "response_ms": 1848.0434169999994,
+          "completed_ms": 1848.0434169999994,
+          "artifact_bytes": 81920,
+          "sha256": "b6444a081d97287fbbcc30663b2b68ad6f501326dfc0bbf5559d42bcb4a990a5"
+        }
+      ],
+      "requested_jobs": 2,
+      "metrics_before": {
+        "elapsed_ms": 0,
+        "gpu_busy_pct": 29,
+        "gpu_allocated_bytes": 3733962752,
+        "gpu_in_use_bytes": 1913520128,
+        "cpu_busy_pct": null,
+        "memory_total_bytes": 34359738368,
+        "memory_free_bytes": 3087564800,
+        "memory_file_backed_bytes": 11334959104,
+        "memory_inactive_bytes": 9837314048,
+        "swapout_pages": 151491202,
+        "memory_pressure_raw": 1,
+        "swap_used_bytes": 1265893376,
+        "sample_us": 84
+      },
+      "metrics_after": {
+        "elapsed_ms": 0,
+        "gpu_busy_pct": 28,
+        "gpu_allocated_bytes": 3743072256,
+        "gpu_in_use_bytes": 1867579392,
+        "cpu_busy_pct": null,
+        "memory_total_bytes": 34359738368,
+        "memory_free_bytes": 2839822336,
+        "memory_file_backed_bytes": 11440160768,
+        "memory_inactive_bytes": 9961390080,
+        "swapout_pages": 151491202,
+        "memory_pressure_raw": 1,
+        "swap_used_bytes": 1265893376,
+        "sample_us": 89
+      },
+      "broker_jobs": [
+        {
+          "state": "succeeded",
+          "queue_ms": 7,
+          "run_ms": 1816,
+          "started_us": 28926254,
+          "ended_us": 30742480,
+          "broker_evidence": {
+            "class": "p-image-condition-short",
+            "declared_peak_mib": 1152,
+            "gpu_children_at_start": 1,
+            "live_reservation_credit_mib": null,
+            "peak_gpu_children": 2,
+            "policy_generation": 1,
+            "queue_reason_us": {
+              "scheduling": 138
+            }
+          }
+        },
+        {
+          "state": "succeeded",
+          "queue_ms": 6,
+          "run_ms": 1824,
+          "started_us": 28938429,
+          "ended_us": 30762971,
+          "broker_evidence": {
+            "class": "p-image-condition-short",
+            "declared_peak_mib": 1152,
+            "gpu_children_at_start": 2,
+            "live_reservation_credit_mib": null,
+            "peak_gpu_children": 2,
+            "policy_generation": 1,
+            "queue_reason_us": {
+              "scheduling": 75
+            }
+          }
+        }
+      ],
+      "work_records": [
+        {
+          "run_ms": 1830,
+          "tree_footprint": {
+            "peak_sampled_sum_bytes": 476284272,
+            "largest_observed_lifetime_peak_bytes": 520717440,
+            "max_processes": 2,
+            "samples": 8,
+            "incomplete_samples": 0,
+            "total_sample_us": 411,
+            "max_sample_us": 218,
+            "sampled_work": {
+              "disk_read_bytes": 0,
+              "disk_write_bytes": 0,
+              "pageins": 1,
+              "cpu_ns": 1838057916
+            },
+            "work_samples": 8,
+            "last_work_sample_run_ms": 1770
+          },
+          "at_start": {
+            "gpu_busy_pct": 0,
+            "memory_file_backed_bytes": 11340627968,
+            "memory_inactive_bytes": 9838182400,
+            "memory_free_bytes": 3063267328,
+            "memory_pressure_raw": 1,
+            "swap_used_bytes": 1265893376,
+            "swapout_pages": 151491202
+          },
+          "during_run": {
+            "samples": 3,
+            "gpu_samples": 3,
+            "gpu_busy_sum": 0,
+            "cpu_samples": 2,
+            "cpu_busy_sum_pct": 135.12463389990918,
+            "max_cpu_busy_pct": 69.75149957155098,
+            "max_gpu_busy_pct": 0,
+            "max_gpu_allocated_bytes": 4801609728,
+            "max_gpu_in_use_bytes": 2690727936,
+            "max_pressure_raw": 1,
+            "min_free_memory_bytes": 1404141568,
+            "first_swapout_pages": 151491202,
+            "max_swapout_pages": 151491202,
+            "first_swap_bytes": 1265893376,
+            "last_swap_bytes": 1265893376,
+            "max_swap_bytes": 1265893376
+          }
+        },
+        {
+          "run_ms": 1822,
+          "tree_footprint": {
+            "peak_sampled_sum_bytes": 509347232,
+            "largest_observed_lifetime_peak_bytes": 526058672,
+            "max_processes": 2,
+            "samples": 8,
+            "incomplete_samples": 0,
+            "total_sample_us": 938,
+            "max_sample_us": 226,
+            "sampled_work": {
+              "disk_read_bytes": 0,
+              "disk_write_bytes": 0,
+              "pageins": 1,
+              "cpu_ns": 1878649207
+            },
+            "work_samples": 8,
+            "last_work_sample_run_ms": 1782
+          },
+          "at_start": {
+            "gpu_busy_pct": 30,
+            "memory_file_backed_bytes": 11340627968,
+            "memory_inactive_bytes": 9838182400,
+            "memory_free_bytes": 3063267328,
+            "memory_pressure_raw": 1,
+            "swap_used_bytes": 1265893376,
+            "swapout_pages": 151491202
+          },
+          "during_run": {
+            "samples": 3,
+            "gpu_samples": 3,
+            "gpu_busy_sum": 120,
+            "cpu_samples": 2,
+            "cpu_busy_sum_pct": 135.39746428113392,
+            "max_cpu_busy_pct": 69.57279860505668,
+            "max_gpu_busy_pct": 65,
+            "max_gpu_allocated_bytes": 4882874368,
+            "max_gpu_in_use_bytes": 2842771456,
+            "max_pressure_raw": 1,
+            "min_free_memory_bytes": 1679851520,
+            "first_swapout_pages": 151491202,
+            "max_swapout_pages": 151491202,
+            "first_swap_bytes": 1265893376,
+            "last_swap_bytes": 1265893376,
+            "max_swap_bytes": 1265893376
+          }
+        }
+      ]
+    },
+    {
+      "wall_ms_including_hash": 3184.4370409999997,
+      "makespan_ms": 3183.735166,
+      "jobs": [
+        {
+          "wall_ms": 3182.777041,
+          "peak_rss_bytes": 685965312,
+          "peak_footprint_bytes": 514835608,
+          "id": "0",
+          "arrival_ms": 0,
+          "launch_ms": 0.16016599999998937,
+          "response_ms": 3183.735166,
+          "completed_ms": 3183.735166,
+          "artifact_bytes": 81920,
+          "sha256": "b6444a081d97287fbbcc30663b2b68ad6f501326dfc0bbf5559d42bcb4a990a5"
+        }
+      ],
+      "requested_jobs": 1,
+      "metrics_before": {
+        "elapsed_ms": 0,
+        "gpu_busy_pct": 60,
+        "gpu_allocated_bytes": 3757293568,
+        "gpu_in_use_bytes": 2436694016,
+        "cpu_busy_pct": null,
+        "memory_total_bytes": 34359738368,
+        "memory_free_bytes": 3930357760,
+        "memory_file_backed_bytes": 13505396736,
+        "memory_inactive_bytes": 13729972224,
+        "swapout_pages": 151491202,
+        "memory_pressure_raw": 1,
+        "swap_used_bytes": 1190395904,
+        "sample_us": 81
+      },
+      "metrics_after": {
+        "elapsed_ms": 0,
+        "gpu_busy_pct": 50,
+        "gpu_allocated_bytes": 3795861504,
+        "gpu_in_use_bytes": 2351497216,
+        "cpu_busy_pct": null,
+        "memory_total_bytes": 34359738368,
+        "memory_free_bytes": 716275712,
+        "memory_file_backed_bytes": 16939646976,
+        "memory_inactive_bytes": 14549843968,
+        "swapout_pages": 151491202,
+        "memory_pressure_raw": 1,
+        "swap_used_bytes": 1190395904,
+        "sample_us": 171
+      },
+      "broker_jobs": [
+        {
+          "state": "succeeded",
+          "queue_ms": 11,
+          "run_ms": 3141,
+          "started_us": 135298690,
+          "ended_us": 138440663,
+          "broker_evidence": {
+            "class": "p-image-condition-short",
+            "declared_peak_mib": 1152,
+            "gpu_children_at_start": 1,
+            "live_reservation_credit_mib": null,
+            "peak_gpu_children": 1,
+            "policy_generation": 1,
+            "queue_reason_us": {
+              "scheduling": 168
+            }
+          }
+        }
+      ],
+      "work_records": [
+        {
+          "run_ms": 3153,
+          "tree_footprint": {
+            "peak_sampled_sum_bytes": 503711088,
+            "largest_observed_lifetime_peak_bytes": 514835608,
+            "max_processes": 2,
+            "samples": 13,
+            "incomplete_samples": 0,
+            "total_sample_us": 2727,
+            "max_sample_us": 621,
+            "sampled_work": {
+              "disk_read_bytes": 7515525120,
+              "disk_write_bytes": 0,
+              "pageins": 14263,
+              "cpu_ns": 2271765291
+            },
+            "work_samples": 13,
+            "last_work_sample_run_ms": 3029
+          },
+          "at_start": {
+            "gpu_busy_pct": 0,
+            "memory_file_backed_bytes": 13505773568,
+            "memory_inactive_bytes": 13729939456,
+            "memory_free_bytes": 3928686592,
+            "memory_pressure_raw": 1,
+            "swap_used_bytes": 1190395904,
+            "swapout_pages": 151491202
+          },
+          "during_run": {
+            "samples": 5,
+            "gpu_samples": 5,
+            "gpu_busy_sum": 303,
+            "cpu_samples": 5,
+            "cpu_busy_sum_pct": 387.82121287228534,
+            "max_cpu_busy_pct": 90.48582995951416,
+            "max_gpu_busy_pct": 70,
+            "max_gpu_allocated_bytes": 4311662592,
+            "max_gpu_in_use_bytes": 2874605568,
+            "max_pressure_raw": 1,
+            "min_free_memory_bytes": 90652672,
+            "first_swapout_pages": 151491202,
+            "max_swapout_pages": 151491202,
+            "first_swap_bytes": 1190395904,
+            "last_swap_bytes": 1190395904,
+            "max_swap_bytes": 1190395904
+          }
+        }
+      ]
+    },
+    {
+      "wall_ms_including_hash": 1969.9298330000001,
+      "makespan_ms": 1968.7396660000002,
+      "jobs": [
+        {
+          "wall_ms": 1931.617458,
+          "peak_rss_bytes": 887832576,
+          "peak_footprint_bytes": 560416064,
+          "id": "0",
+          "arrival_ms": 0,
+          "launch_ms": 0.4143330000001555,
+          "response_ms": 1932.2355829999997,
+          "completed_ms": 1932.2355829999997,
+          "artifact_bytes": 81920,
+          "sha256": "b6444a081d97287fbbcc30663b2b68ad6f501326dfc0bbf5559d42bcb4a990a5"
+        },
+        {
+          "wall_ms": 1967.9745000000005,
+          "peak_rss_bytes": 692600832,
+          "peak_footprint_bytes": 519521432,
+          "id": "1",
+          "arrival_ms": 0,
+          "launch_ms": 0.6387499999997992,
+          "response_ms": 1968.7396660000002,
+          "completed_ms": 1968.7396660000002,
+          "artifact_bytes": 81920,
+          "sha256": "b6444a081d97287fbbcc30663b2b68ad6f501326dfc0bbf5559d42bcb4a990a5"
+        }
+      ],
+      "requested_jobs": 2,
+      "metrics_before": {
+        "elapsed_ms": 0,
+        "gpu_busy_pct": 49,
+        "gpu_allocated_bytes": 3795861504,
+        "gpu_in_use_bytes": 2347253760,
+        "cpu_busy_pct": null,
+        "memory_total_bytes": 34359738368,
+        "memory_free_bytes": 715882496,
+        "memory_file_backed_bytes": 16939679744,
+        "memory_inactive_bytes": 14549876736,
+        "swapout_pages": 151491202,
+        "memory_pressure_raw": 1,
+        "swap_used_bytes": 1190395904,
+        "sample_us": 230
+      },
+      "metrics_after": {
+        "elapsed_ms": 0,
+        "gpu_busy_pct": 43,
+        "gpu_allocated_bytes": 3906863104,
+        "gpu_in_use_bytes": 2197307392,
+        "cpu_busy_pct": null,
+        "memory_total_bytes": 34359738368,
+        "memory_free_bytes": 1640644608,
+        "memory_file_backed_bytes": 15907848192,
+        "memory_inactive_bytes": 13499957248,
+        "swapout_pages": 151491202,
+        "memory_pressure_raw": 1,
+        "swap_used_bytes": 1190395904,
+        "sample_us": 171
+      },
+      "broker_jobs": [
+        {
+          "state": "succeeded",
+          "queue_ms": 10,
+          "run_ms": 1891,
+          "started_us": 138557386,
+          "ended_us": 140449048,
+          "broker_evidence": {
+            "class": "p-image-condition-short",
+            "declared_peak_mib": 1152,
+            "gpu_children_at_start": 1,
+            "live_reservation_credit_mib": null,
+            "peak_gpu_children": 2,
+            "policy_generation": 1,
+            "queue_reason_us": {
+              "scheduling": 5093
+            }
+          }
+        },
+        {
+          "state": "succeeded",
+          "queue_ms": 11,
+          "run_ms": 1922,
+          "started_us": 138563428,
+          "ended_us": 140485440,
+          "broker_evidence": {
+            "class": "p-image-condition-short",
+            "declared_peak_mib": 1152,
+            "gpu_children_at_start": 2,
+            "live_reservation_credit_mib": null,
+            "peak_gpu_children": 2,
+            "policy_generation": 1,
+            "queue_reason_us": {
+              "scheduling": 5760
+            }
+          }
+        }
+      ],
+      "work_records": [
+        {
+          "run_ms": 1897,
+          "tree_footprint": {
+            "peak_sampled_sum_bytes": 500729272,
+            "largest_observed_lifetime_peak_bytes": 532710576,
+            "max_processes": 2,
+            "samples": 8,
+            "incomplete_samples": 0,
+            "total_sample_us": 3897,
+            "max_sample_us": 2517,
+            "sampled_work": {
+              "disk_read_bytes": 53248,
+              "disk_write_bytes": 0,
+              "pageins": 4,
+              "cpu_ns": 1861797499
+            },
+            "work_samples": 8,
+            "last_work_sample_run_ms": 1772
+          },
+          "at_start": {
+            "gpu_busy_pct": 54,
+            "memory_file_backed_bytes": 16939679744,
+            "memory_inactive_bytes": 14549876736,
+            "memory_free_bytes": 715882496,
+            "memory_pressure_raw": 1,
+            "swap_used_bytes": 1190395904,
+            "swapout_pages": 151491202
+          },
+          "during_run": {
+            "samples": 3,
+            "gpu_samples": 3,
+            "gpu_busy_sum": 131,
+            "cpu_samples": 2,
+            "cpu_busy_sum_pct": 160.18614316469797,
+            "max_cpu_busy_pct": 81.4385150812065,
+            "max_gpu_busy_pct": 68,
+            "max_gpu_allocated_bytes": 4947640320,
+            "max_gpu_in_use_bytes": 3169714176,
+            "max_pressure_raw": 1,
+            "min_free_memory_bytes": 337903616,
+            "first_swapout_pages": 151491202,
+            "max_swapout_pages": 151491202,
+            "first_swap_bytes": 1190395904,
+            "last_swap_bytes": 1190395904,
+            "max_swap_bytes": 1190395904
+          }
+        },
+        {
+          "run_ms": 1927,
+          "tree_footprint": {
+            "peak_sampled_sum_bytes": 474023304,
+            "largest_observed_lifetime_peak_bytes": 519521432,
+            "max_processes": 2,
+            "samples": 8,
+            "incomplete_samples": 0,
+            "total_sample_us": 619,
+            "max_sample_us": 173,
+            "sampled_work": {
+              "disk_read_bytes": 2469888,
+              "disk_write_bytes": 0,
+              "pageins": 75,
+              "cpu_ns": 1829914041
+            },
+            "work_samples": 8,
+            "last_work_sample_run_ms": 1766
+          },
+          "at_start": {
+            "gpu_busy_pct": 0,
+            "memory_file_backed_bytes": 16939679744,
+            "memory_inactive_bytes": 14549876736,
+            "memory_free_bytes": 715882496,
+            "memory_pressure_raw": 1,
+            "swap_used_bytes": 1190395904,
+            "swapout_pages": 151491202
+          },
+          "during_run": {
+            "samples": 3,
+            "gpu_samples": 3,
+            "gpu_busy_sum": 105,
+            "cpu_samples": 2,
+            "cpu_busy_sum_pct": 159.19034280378818,
+            "max_cpu_busy_pct": 80.38548752834467,
+            "max_gpu_busy_pct": 65,
+            "max_gpu_allocated_bytes": 4916183040,
+            "max_gpu_in_use_bytes": 3049127936,
+            "max_pressure_raw": 1,
+            "min_free_memory_bytes": 139952128,
+            "first_swapout_pages": 151491202,
+            "max_swapout_pages": 151491202,
+            "first_swap_bytes": 1190395904,
+            "last_swap_bytes": 1190395904,
+            "max_swap_bytes": 1190395904
+          }
+        }
+      ]
+    },
+    {
+      "wall_ms_including_hash": 2579.4932920000006,
+      "makespan_ms": 2578.2624589999996,
+      "jobs": [
+        {
+          "wall_ms": 2493.417458,
+          "peak_rss_bytes": 809713664,
+          "peak_footprint_bytes": 521225488,
+          "id": "0",
+          "arrival_ms": 0,
+          "launch_ms": 0.3042089999993891,
+          "response_ms": 2493.910292,
+          "completed_ms": 2493.910292,
+          "artifact_bytes": 81920,
+          "sha256": "b6444a081d97287fbbcc30663b2b68ad6f501326dfc0bbf5559d42bcb4a990a5"
+        },
+        {
+          "wall_ms": 2571.2193340000003,
+          "peak_rss_bytes": 684097536,
+          "peak_footprint_bytes": 516097200,
+          "id": "1",
+          "arrival_ms": 0,
+          "launch_ms": 0.5075839999992837,
+          "response_ms": 2571.8180420000003,
+          "completed_ms": 2571.8180420000003,
+          "artifact_bytes": 81920,
+          "sha256": "b6444a081d97287fbbcc30663b2b68ad6f501326dfc0bbf5559d42bcb4a990a5"
+        },
+        {
+          "wall_ms": 2577.5212500000002,
+          "peak_rss_bytes": 683081728,
+          "peak_footprint_bytes": 515851368,
+          "id": "2",
+          "arrival_ms": 0,
+          "launch_ms": 0.6414589999996778,
+          "response_ms": 2578.2624589999996,
+          "completed_ms": 2578.2624589999996,
+          "artifact_bytes": 81920,
+          "sha256": "b6444a081d97287fbbcc30663b2b68ad6f501326dfc0bbf5559d42bcb4a990a5"
+        }
+      ],
+      "requested_jobs": 3,
+      "metrics_before": {
+        "elapsed_ms": 0,
+        "gpu_busy_pct": 46,
+        "gpu_allocated_bytes": 3906863104,
+        "gpu_in_use_bytes": 2197307392,
+        "cpu_busy_pct": null,
+        "memory_total_bytes": 34359738368,
+        "memory_free_bytes": 1639563264,
+        "memory_file_backed_bytes": 15908192256,
+        "memory_inactive_bytes": 13499957248,
+        "swapout_pages": 151491202,
+        "memory_pressure_raw": 1,
+        "swap_used_bytes": 1190395904,
+        "sample_us": 92
+      },
+      "metrics_after": {
+        "elapsed_ms": 0,
+        "gpu_busy_pct": 43,
+        "gpu_allocated_bytes": 3866902528,
+        "gpu_in_use_bytes": 2187345920,
+        "cpu_busy_pct": null,
+        "memory_total_bytes": 34359738368,
+        "memory_free_bytes": 283017216,
+        "memory_file_backed_bytes": 15202025472,
+        "memory_inactive_bytes": 12831473664,
+        "swapout_pages": 151491202,
+        "memory_pressure_raw": 1,
+        "swap_used_bytes": 1190395904,
+        "sample_us": 99
+      },
+      "broker_jobs": [
+        {
+          "state": "succeeded",
+          "queue_ms": 6,
+          "run_ms": 2464,
+          "started_us": 140580140,
+          "ended_us": 143044445,
+          "broker_evidence": {
+            "class": "p-image-condition-short",
+            "declared_peak_mib": 1152,
+            "gpu_children_at_start": 1,
+            "live_reservation_credit_mib": null,
+            "peak_gpu_children": 3,
+            "policy_generation": 1,
+            "queue_reason_us": {
+              "scheduling": 122
+            }
+          }
+        },
+        {
+          "state": "succeeded",
+          "queue_ms": 9,
+          "run_ms": 2519,
+          "started_us": 140594875,
+          "ended_us": 143113999,
+          "broker_evidence": {
+            "class": "p-image-condition-short",
+            "declared_peak_mib": 1152,
+            "gpu_children_at_start": 2,
+            "live_reservation_credit_mib": null,
+            "peak_gpu_children": 3,
+            "policy_generation": 1,
+            "queue_reason_us": {
+              "scheduling": 4410
+            }
+          }
+        },
+        {
+          "state": "succeeded",
+          "queue_ms": 9,
+          "run_ms": 2523,
+          "started_us": 140599664,
+          "ended_us": 143123557,
+          "broker_evidence": {
+            "class": "p-image-condition-short",
+            "declared_peak_mib": 1152,
+            "gpu_children_at_start": 3,
+            "live_reservation_credit_mib": null,
+            "peak_gpu_children": 3,
+            "policy_generation": 1,
+            "queue_reason_us": {
+              "scheduling": 5209
+            }
+          }
+        }
+      ],
+      "work_records": [
+        {
+          "run_ms": 2470,
+          "tree_footprint": {
+            "peak_sampled_sum_bytes": 505759112,
+            "largest_observed_lifetime_peak_bytes": 517522584,
+            "max_processes": 2,
+            "samples": 10,
+            "incomplete_samples": 0,
+            "total_sample_us": 2189,
+            "max_sample_us": 643,
+            "sampled_work": {
+              "disk_read_bytes": 0,
+              "disk_write_bytes": 0,
+              "pageins": 1,
+              "cpu_ns": 2159997832
+            },
+            "work_samples": 10,
+            "last_work_sample_run_ms": 2286
+          },
+          "at_start": {
+            "gpu_busy_pct": 0,
+            "memory_file_backed_bytes": 15908798464,
+            "memory_inactive_bytes": 13500039168,
+            "memory_free_bytes": 1634435072,
+            "memory_pressure_raw": 1,
+            "swap_used_bytes": 1190395904,
+            "swapout_pages": 151491202
+          },
+          "during_run": {
+            "samples": 4,
+            "gpu_samples": 4,
+            "gpu_busy_sum": 196,
+            "cpu_samples": 4,
+            "cpu_busy_sum_pct": 303.7076809520371,
+            "max_cpu_busy_pct": 84.25720620842571,
+            "max_gpu_busy_pct": 68,
+            "max_gpu_allocated_bytes": 5456691200,
+            "max_gpu_in_use_bytes": 3366486016,
+            "max_pressure_raw": 1,
+            "min_free_memory_bytes": 283017216,
+            "first_swapout_pages": 151491202,
+            "max_swapout_pages": 151491202,
+            "first_swap_bytes": 1190395904,
+            "last_swap_bytes": 1190395904,
+            "max_swap_bytes": 1190395904
+          }
+        },
+        {
+          "run_ms": 2524,
+          "tree_footprint": {
+            "peak_sampled_sum_bytes": 499910048,
+            "largest_observed_lifetime_peak_bytes": 516097200,
+            "max_processes": 2,
+            "samples": 11,
+            "incomplete_samples": 0,
+            "total_sample_us": 971,
+            "max_sample_us": 304,
+            "sampled_work": {
+              "disk_read_bytes": 0,
+              "disk_write_bytes": 0,
+              "pageins": 1,
+              "cpu_ns": 2017580208
+            },
+            "work_samples": 11,
+            "last_work_sample_run_ms": 2524
+          },
+          "at_start": {
+            "gpu_busy_pct": 0,
+            "memory_file_backed_bytes": 15909158912,
+            "memory_inactive_bytes": 13500088320,
+            "memory_free_bytes": 1629749248,
+            "memory_pressure_raw": 1,
+            "swap_used_bytes": 1190395904,
+            "swapout_pages": 151491202
+          },
+          "during_run": {
+            "samples": 4,
+            "gpu_samples": 4,
+            "gpu_busy_sum": 218,
+            "cpu_samples": 3,
+            "cpu_busy_sum_pct": 245.3507441051411,
+            "max_cpu_busy_pct": 83.89423076923077,
+            "max_gpu_busy_pct": 94,
+            "max_gpu_allocated_bytes": 5564235776,
+            "max_gpu_in_use_bytes": 3414327296,
+            "max_pressure_raw": 1,
+            "min_free_memory_bytes": 283017216,
+            "first_swapout_pages": 151491202,
+            "max_swapout_pages": 151491202,
+            "first_swap_bytes": 1190395904,
+            "last_swap_bytes": 1190395904,
+            "max_swap_bytes": 1190395904
+          }
+        },
+        {
+          "run_ms": 2528,
+          "tree_footprint": {
+            "peak_sampled_sum_bytes": 501384560,
+            "largest_observed_lifetime_peak_bytes": 515851368,
+            "max_processes": 2,
+            "samples": 11,
+            "incomplete_samples": 0,
+            "total_sample_us": 709,
+            "max_sample_us": 148,
+            "sampled_work": {
+              "disk_read_bytes": 2269184,
+              "disk_write_bytes": 0,
+              "pageins": 74,
+              "cpu_ns": 2044747624
+            },
+            "work_samples": 11,
+            "last_work_sample_run_ms": 2528
+          },
+          "at_start": {
+            "gpu_busy_pct": 0,
+            "memory_file_backed_bytes": 15909158912,
+            "memory_inactive_bytes": 13500088320,
+            "memory_free_bytes": 1629749248,
+            "memory_pressure_raw": 1,
+            "swap_used_bytes": 1190395904,
+            "swapout_pages": 151491202
+          },
+          "during_run": {
+            "samples": 4,
+            "gpu_samples": 4,
+            "gpu_busy_sum": 105,
+            "cpu_samples": 3,
+            "cpu_busy_sum_pct": 245.3507441051411,
+            "max_cpu_busy_pct": 83.89423076923077,
+            "max_gpu_busy_pct": 66,
+            "max_gpu_allocated_bytes": 5564235776,
+            "max_gpu_in_use_bytes": 3414327296,
+            "max_pressure_raw": 1,
+            "min_free_memory_bytes": 283017216,
+            "first_swapout_pages": 151491202,
+            "max_swapout_pages": 151491202,
+            "first_swap_bytes": 1190395904,
+            "last_swap_bytes": 1190395904,
+            "max_swap_bytes": 1190395904
+          }
+        }
+      ]
+    },
+    {
+      "wall_ms_including_hash": 1976.2421249999989,
+      "makespan_ms": 1973.8925409999997,
+      "jobs": [
+        {
+          "wall_ms": 1970.342917,
+          "peak_rss_bytes": 884375552,
+          "peak_footprint_bytes": 558974272,
+          "id": "0",
+          "arrival_ms": 0,
+          "launch_ms": 0.2861660000004207,
+          "response_ms": 1970.788582999999,
+          "completed_ms": 1970.788582999999,
+          "artifact_bytes": 81920,
+          "sha256": "b6444a081d97287fbbcc30663b2b68ad6f501326dfc0bbf5559d42bcb4a990a5"
+        },
+        {
+          "wall_ms": 1973.3587079999993,
+          "peak_rss_bytes": 886816768,
+          "peak_footprint_bytes": 559252824,
+          "id": "1",
+          "arrival_ms": 0,
+          "launch_ms": 0.44454100000024255,
+          "response_ms": 1973.8925409999997,
+          "completed_ms": 1973.8925409999997,
+          "artifact_bytes": 81920,
+          "sha256": "b6444a081d97287fbbcc30663b2b68ad6f501326dfc0bbf5559d42bcb4a990a5"
+        }
+      ],
+      "requested_jobs": 2,
+      "metrics_before": {
+        "elapsed_ms": 0,
+        "gpu_busy_pct": 53,
+        "gpu_allocated_bytes": 3866902528,
+        "gpu_in_use_bytes": 2187345920,
+        "cpu_busy_pct": null,
+        "memory_total_bytes": 34359738368,
+        "memory_free_bytes": 283017216,
+        "memory_file_backed_bytes": 15202025472,
+        "memory_inactive_bytes": 12831473664,
+        "swapout_pages": 151491202,
+        "memory_pressure_raw": 1,
+        "swap_used_bytes": 1190395904,
+        "sample_us": 85
+      },
+      "metrics_after": {
+        "elapsed_ms": 0,
+        "gpu_busy_pct": 38,
+        "gpu_allocated_bytes": 3727212544,
+        "gpu_in_use_bytes": 2265251840,
+        "cpu_busy_pct": null,
+        "memory_total_bytes": 34359738368,
+        "memory_free_bytes": 2479194112,
+        "memory_file_backed_bytes": 15224094720,
+        "memory_inactive_bytes": 12495749120,
+        "swapout_pages": 151491202,
+        "memory_pressure_raw": 1,
+        "swap_used_bytes": 1190395904,
+        "sample_us": 216
+      },
+      "broker_jobs": [
+        {
+          "state": "succeeded",
+          "queue_ms": 10,
+          "run_ms": 1929,
+          "started_us": 143217900,
+          "ended_us": 145147101,
+          "broker_evidence": {
+            "class": "p-image-condition-short",
+            "declared_peak_mib": 1152,
+            "gpu_children_at_start": 1,
+            "live_reservation_credit_mib": null,
+            "peak_gpu_children": 2,
+            "policy_generation": 1,
+            "queue_reason_us": {
+              "scheduling": 5186
+            }
+          }
+        },
+        {
+          "state": "succeeded",
+          "queue_ms": 10,
+          "run_ms": 1935,
+          "started_us": 143223098,
+          "ended_us": 145158635,
+          "broker_evidence": {
+            "class": "p-image-condition-short",
+            "declared_peak_mib": 1152,
+            "gpu_children_at_start": 2,
+            "live_reservation_credit_mib": null,
+            "peak_gpu_children": 2,
+            "policy_generation": 1,
+            "queue_reason_us": {
+              "scheduling": 5799
+            }
+          }
+        }
+      ],
+      "work_records": [
+        {
+          "run_ms": 1934,
+          "tree_footprint": {
+            "peak_sampled_sum_bytes": 507086168,
+            "largest_observed_lifetime_peak_bytes": 515228776,
+            "max_processes": 2,
+            "samples": 8,
+            "incomplete_samples": 0,
+            "total_sample_us": 1353,
+            "max_sample_us": 372,
+            "sampled_work": {
+              "disk_read_bytes": 0,
+              "disk_write_bytes": 0,
+              "pageins": 2,
+              "cpu_ns": 1847397999
+            },
+            "work_samples": 8,
+            "last_work_sample_run_ms": 1771
+          },
+          "at_start": {
+            "gpu_busy_pct": 0,
+            "memory_file_backed_bytes": 15202025472,
+            "memory_inactive_bytes": 12831473664,
+            "memory_free_bytes": 283017216,
+            "memory_pressure_raw": 1,
+            "swap_used_bytes": 1190395904,
+            "swapout_pages": 151491202
+          },
+          "during_run": {
+            "samples": 3,
+            "gpu_samples": 3,
+            "gpu_busy_sum": 195,
+            "cpu_samples": 2,
+            "cpu_busy_sum_pct": 152.48887790410282,
+            "max_cpu_busy_pct": 77.14285714285714,
+            "max_gpu_busy_pct": 68,
+            "max_gpu_allocated_bytes": 4855889920,
+            "max_gpu_in_use_bytes": 3068297216,
+            "max_pressure_raw": 1,
+            "min_free_memory_bytes": 283017216,
+            "first_swapout_pages": 151491202,
+            "max_swapout_pages": 151491202,
+            "first_swap_bytes": 1190395904,
+            "last_swap_bytes": 1190395904,
+            "max_swap_bytes": 1190395904
+          }
+        },
+        {
+          "run_ms": 1940,
+          "tree_footprint": {
+            "peak_sampled_sum_bytes": 475350432,
+            "largest_observed_lifetime_peak_bytes": 514884784,
+            "max_processes": 2,
+            "samples": 8,
+            "incomplete_samples": 0,
+            "total_sample_us": 880,
+            "max_sample_us": 500,
+            "sampled_work": {
+              "disk_read_bytes": 0,
+              "disk_write_bytes": 0,
+              "pageins": 3,
+              "cpu_ns": 1805518041
+            },
+            "work_samples": 8,
+            "last_work_sample_run_ms": 1765
+          },
+          "at_start": {
+            "gpu_busy_pct": 0,
+            "memory_file_backed_bytes": 15202025472,
+            "memory_inactive_bytes": 12831473664,
+            "memory_free_bytes": 283017216,
+            "memory_pressure_raw": 1,
+            "swap_used_bytes": 1190395904,
+            "swapout_pages": 151491202
+          },
+          "during_run": {
+            "samples": 3,
+            "gpu_samples": 3,
+            "gpu_busy_sum": 86,
+            "cpu_samples": 2,
+            "cpu_busy_sum_pct": 152.30764836922373,
+            "max_cpu_busy_pct": 76.69789227166277,
+            "max_gpu_busy_pct": 86,
+            "max_gpu_allocated_bytes": 4703813632,
+            "max_gpu_in_use_bytes": 2887417856,
+            "max_pressure_raw": 1,
+            "min_free_memory_bytes": 283017216,
+            "first_swapout_pages": 151491202,
+            "max_swapout_pages": 151491202,
+            "first_swap_bytes": 1190395904,
+            "last_swap_bytes": 1190395904,
+            "max_swap_bytes": 1190395904
+          }
+        }
+      ]
+    },
+    {
+      "wall_ms_including_hash": 1724.560583999999,
+      "makespan_ms": 1722.7993339999994,
+      "jobs": [
+        {
+          "wall_ms": 1722.4136249999997,
+          "peak_rss_bytes": 887046144,
+          "peak_footprint_bytes": 559285568,
+          "id": "0",
+          "arrival_ms": 0,
+          "launch_ms": 0.23974999999865076,
+          "response_ms": 1722.7993339999994,
+          "completed_ms": 1722.7993339999994,
+          "artifact_bytes": 81920,
+          "sha256": "b6444a081d97287fbbcc30663b2b68ad6f501326dfc0bbf5559d42bcb4a990a5"
+        }
+      ],
+      "requested_jobs": 1,
+      "metrics_before": {
+        "elapsed_ms": 0,
+        "gpu_busy_pct": 46,
+        "gpu_allocated_bytes": 3727212544,
+        "gpu_in_use_bytes": 2265251840,
+        "cpu_busy_pct": null,
+        "memory_total_bytes": 34359738368,
+        "memory_free_bytes": 2479194112,
+        "memory_file_backed_bytes": 15224094720,
+        "memory_inactive_bytes": 12495749120,
+        "swapout_pages": 151491202,
+        "memory_pressure_raw": 1,
+        "swap_used_bytes": 1190395904,
+        "sample_us": 125
+      },
+      "metrics_after": {
+        "elapsed_ms": 0,
+        "gpu_busy_pct": 39,
+        "gpu_allocated_bytes": 3732668416,
+        "gpu_in_use_bytes": 2167046144,
+        "cpu_busy_pct": null,
+        "memory_total_bytes": 34359738368,
+        "memory_free_bytes": 2469265408,
+        "memory_file_backed_bytes": 15227846656,
+        "memory_inactive_bytes": 12522684416,
+        "swapout_pages": 151491202,
+        "memory_pressure_raw": 1,
+        "swap_used_bytes": 1190395904,
+        "sample_us": 82
+      },
+      "broker_jobs": [
+        {
+          "state": "succeeded",
+          "queue_ms": 5,
+          "run_ms": 1686,
+          "started_us": 145257247,
+          "ended_us": 146943444,
+          "broker_evidence": {
+            "class": "p-image-condition-short",
+            "declared_peak_mib": 1152,
+            "gpu_children_at_start": 1,
+            "live_reservation_credit_mib": null,
+            "peak_gpu_children": 1,
+            "policy_generation": 1,
+            "queue_reason_us": {
+              "scheduling": 102
+            }
+          }
+        }
+      ],
+      "work_records": [
+        {
+          "run_ms": 1691,
+          "tree_footprint": {
+            "peak_sampled_sum_bytes": 512116128,
+            "largest_observed_lifetime_peak_bytes": 513180848,
+            "max_processes": 2,
+            "samples": 7,
+            "incomplete_samples": 0,
+            "total_sample_us": 636,
+            "max_sample_us": 181,
+            "sampled_work": {
+              "disk_read_bytes": 0,
+              "disk_write_bytes": 0,
+              "pageins": 1,
+              "cpu_ns": 1548556041
+            },
+            "work_samples": 7,
+            "last_work_sample_run_ms": 1512
+          },
+          "at_start": {
+            "gpu_busy_pct": 70,
+            "memory_file_backed_bytes": 15224143872,
+            "memory_inactive_bytes": 12495781888,
+            "memory_free_bytes": 2479030272,
+            "memory_pressure_raw": 1,
+            "swap_used_bytes": 1190395904,
+            "swapout_pages": 151491202
+          },
+          "during_run": {
+            "samples": 3,
+            "gpu_samples": 3,
+            "gpu_busy_sum": 124,
+            "cpu_samples": 3,
+            "cpu_busy_sum_pct": 223.1652466098644,
+            "max_cpu_busy_pct": 100.0,
+            "max_gpu_busy_pct": 67,
+            "max_gpu_allocated_bytes": 4302585856,
+            "max_gpu_in_use_bytes": 2608332800,
+            "max_pressure_raw": 1,
+            "min_free_memory_bytes": 1846837248,
+            "first_swapout_pages": 151491202,
+            "max_swapout_pages": 151491202,
+            "first_swap_bytes": 1190395904,
+            "last_swap_bytes": 1190395904,
+            "max_swap_bytes": 1190395904
+          }
+        }
+      ]
+    },
+    {
+      "wall_ms_including_hash": 2324.1890420000004,
+      "makespan_ms": 2322.917167,
+      "jobs": [
+        {
+          "wall_ms": 2247.3910419999984,
+          "peak_rss_bytes": 885932032,
+          "peak_footprint_bytes": 560334120,
+          "id": "0",
+          "arrival_ms": 0,
+          "launch_ms": 0.4007920000006493,
+          "response_ms": 2247.872375,
+          "completed_ms": 2247.872375,
+          "artifact_bytes": 81920,
+          "sha256": "b6444a081d97287fbbcc30663b2b68ad6f501326dfc0bbf5559d42bcb4a990a5"
+        },
+        {
+          "wall_ms": 2320.26475,
+          "peak_rss_bytes": 682983424,
+          "peak_footprint_bytes": 519537816,
+          "id": "1",
+          "arrival_ms": 0,
+          "launch_ms": 2.2622090000012918,
+          "response_ms": 2322.917167,
+          "completed_ms": 2322.917167,
+          "artifact_bytes": 81920,
+          "sha256": "b6444a081d97287fbbcc30663b2b68ad6f501326dfc0bbf5559d42bcb4a990a5"
+        },
+        {
+          "wall_ms": 2316.2404999999994,
+          "peak_rss_bytes": 682213376,
+          "peak_footprint_bytes": 518816872,
+          "id": "2",
+          "arrival_ms": 0,
+          "launch_ms": 3.1584589999997803,
+          "response_ms": 2319.493792000001,
+          "completed_ms": 2319.493792000001,
+          "artifact_bytes": 81920,
+          "sha256": "b6444a081d97287fbbcc30663b2b68ad6f501326dfc0bbf5559d42bcb4a990a5"
+        }
+      ],
+      "requested_jobs": 3,
+      "metrics_before": {
+        "elapsed_ms": 0,
+        "gpu_busy_pct": 53,
+        "gpu_allocated_bytes": 3732668416,
+        "gpu_in_use_bytes": 2167046144,
+        "cpu_busy_pct": null,
+        "memory_total_bytes": 34359738368,
+        "memory_free_bytes": 2469167104,
+        "memory_file_backed_bytes": 15227895808,
+        "memory_inactive_bytes": 12522700800,
+        "swapout_pages": 151491202,
+        "memory_pressure_raw": 1,
+        "swap_used_bytes": 1190395904,
+        "sample_us": 107
+      },
+      "metrics_after": {
+        "elapsed_ms": 0,
+        "gpu_busy_pct": 44,
+        "gpu_allocated_bytes": 3726491648,
+        "gpu_in_use_bytes": 2163376128,
+        "cpu_busy_pct": null,
+        "memory_total_bytes": 34359738368,
+        "memory_free_bytes": 484278272,
+        "memory_file_backed_bytes": 15237283840,
+        "memory_inactive_bytes": 12707250176,
+        "swapout_pages": 151491202,
+        "memory_pressure_raw": 1,
+        "swap_used_bytes": 1190395904,
+        "sample_us": 76
+      },
+      "broker_jobs": [
+        {
+          "state": "succeeded",
+          "queue_ms": 5,
+          "run_ms": 2220,
+          "started_us": 147047112,
+          "ended_us": 149267796,
+          "broker_evidence": {
+            "class": "p-image-condition-short",
+            "declared_peak_mib": 1152,
+            "gpu_children_at_start": 1,
+            "live_reservation_credit_mib": null,
+            "peak_gpu_children": 3,
+            "policy_generation": 1,
+            "queue_reason_us": {
+              "scheduling": 126
+            }
+          }
+        },
+        {
+          "state": "succeeded",
+          "queue_ms": 10,
+          "run_ms": 2282,
+          "started_us": 147064150,
+          "ended_us": 149346499,
+          "broker_evidence": {
+            "class": "p-image-condition-short",
+            "declared_peak_mib": 1152,
+            "gpu_children_at_start": 2,
+            "live_reservation_credit_mib": null,
+            "peak_gpu_children": 3,
+            "policy_generation": 1,
+            "queue_reason_us": {
+              "scheduling": 5144
+            }
+          }
+        },
+        {
+          "state": "succeeded",
+          "queue_ms": 10,
+          "run_ms": 2269,
+          "started_us": 147069101,
+          "ended_us": 149339044,
+          "broker_evidence": {
+            "class": "p-image-condition-short",
+            "declared_peak_mib": 1152,
+            "gpu_children_at_start": 3,
+            "live_reservation_credit_mib": null,
+            "peak_gpu_children": 3,
+            "policy_generation": 1,
+            "queue_reason_us": {
+              "scheduling": 5294
+            }
+          }
+        }
+      ],
+      "work_records": [
+        {
+          "run_ms": 2225,
+          "tree_footprint": {
+            "peak_sampled_sum_bytes": 496616816,
+            "largest_observed_lifetime_peak_bytes": 516342912,
+            "max_processes": 2,
+            "samples": 9,
+            "incomplete_samples": 0,
+            "total_sample_us": 1605,
+            "max_sample_us": 329,
+            "sampled_work": {
+              "disk_read_bytes": 0,
+              "disk_write_bytes": 0,
+              "pageins": 1,
+              "cpu_ns": 2045074125
+            },
+            "work_samples": 9,
+            "last_work_sample_run_ms": 2038
+          },
+          "at_start": {
+            "gpu_busy_pct": 51,
+            "memory_file_backed_bytes": 15227912192,
+            "memory_inactive_bytes": 12522717184,
+            "memory_free_bytes": 2465153024,
+            "memory_pressure_raw": 1,
+            "swap_used_bytes": 1190395904,
+            "swapout_pages": 151491202
+          },
+          "during_run": {
+            "samples": 4,
+            "gpu_samples": 4,
+            "gpu_busy_sum": 201,
+            "cpu_samples": 3,
+            "cpu_busy_sum_pct": 236.00106325265142,
+            "max_cpu_busy_pct": 81.67170191339376,
+            "max_gpu_busy_pct": 70,
+            "max_gpu_allocated_bytes": 5439422464,
+            "max_gpu_in_use_bytes": 3421749248,
+            "max_pressure_raw": 1,
+            "min_free_memory_bytes": 484278272,
+            "first_swapout_pages": 151491202,
+            "max_swapout_pages": 151491202,
+            "first_swap_bytes": 1190395904,
+            "last_swap_bytes": 1190395904,
+            "max_swap_bytes": 1190395904
+          }
+        },
+        {
+          "run_ms": 2287,
+          "tree_footprint": {
+            "peak_sampled_sum_bytes": 478446960,
+            "largest_observed_lifetime_peak_bytes": 519537816,
+            "max_processes": 2,
+            "samples": 10,
+            "incomplete_samples": 1,
+            "total_sample_us": 1807,
+            "max_sample_us": 1019,
+            "sampled_work": {
+              "disk_read_bytes": 0,
+              "disk_write_bytes": 0,
+              "pageins": 1,
+              "cpu_ns": 1882834291
+            },
+            "work_samples": 9,
+            "last_work_sample_run_ms": 2021
+          },
+          "at_start": {
+            "gpu_busy_pct": 65,
+            "memory_file_backed_bytes": 15227912192,
+            "memory_inactive_bytes": 12522717184,
+            "memory_free_bytes": 2464940032,
+            "memory_pressure_raw": 1,
+            "swap_used_bytes": 1190395904,
+            "swapout_pages": 151491202
+          },
+          "during_run": {
+            "samples": 4,
+            "gpu_samples": 4,
+            "gpu_busy_sum": 140,
+            "cpu_samples": 3,
+            "cpu_busy_sum_pct": 233.44460629766593,
+            "max_cpu_busy_pct": 81.68168168168168,
+            "max_gpu_busy_pct": 79,
+            "max_gpu_allocated_bytes": 5439422464,
+            "max_gpu_in_use_bytes": 3422175232,
+            "max_pressure_raw": 1,
+            "min_free_memory_bytes": 431636480,
+            "first_swapout_pages": 151491202,
+            "max_swapout_pages": 151491202,
+            "first_swap_bytes": 1190395904,
+            "last_swap_bytes": 1190395904,
+            "max_swap_bytes": 1190395904
+          }
+        },
+        {
+          "run_ms": 2274,
+          "tree_footprint": {
+            "peak_sampled_sum_bytes": 481346880,
+            "largest_observed_lifetime_peak_bytes": 518816872,
+            "max_processes": 2,
+            "samples": 10,
+            "incomplete_samples": 0,
+            "total_sample_us": 776,
+            "max_sample_us": 210,
+            "sampled_work": {
+              "disk_read_bytes": 0,
+              "disk_write_bytes": 0,
+              "pageins": 1,
+              "cpu_ns": 1869412916
+            },
+            "work_samples": 10,
+            "last_work_sample_run_ms": 2274
+          },
+          "at_start": {
+            "gpu_busy_pct": 0,
+            "memory_file_backed_bytes": 15227912192,
+            "memory_inactive_bytes": 12522717184,
+            "memory_free_bytes": 2464940032,
+            "memory_pressure_raw": 1,
+            "swap_used_bytes": 1190395904,
+            "swapout_pages": 151491202
+          },
+          "during_run": {
+            "samples": 4,
+            "gpu_samples": 4,
+            "gpu_busy_sum": 129,
+            "cpu_samples": 3,
+            "cpu_busy_sum_pct": 235.31650298759934,
+            "max_cpu_busy_pct": 81.64102564102564,
+            "max_gpu_busy_pct": 65,
+            "max_gpu_allocated_bytes": 5439422464,
+            "max_gpu_in_use_bytes": 3422175232,
+            "max_pressure_raw": 1,
+            "min_free_memory_bytes": 364937216,
+            "first_swapout_pages": 151491202,
+            "max_swapout_pages": 151491202,
+            "first_swap_bytes": 1190395904,
+            "last_swap_bytes": 1190395904,
+            "max_swap_bytes": 1190395904
+          }
+        }
+      ]
+    },
+    {
+      "wall_ms_including_hash": 3622.214125000001,
+      "makespan_ms": 3621.521207999999,
+      "jobs": [
+        {
+          "wall_ms": 1994.208540999999,
+          "peak_rss_bytes": 887193600,
+          "peak_footprint_bytes": 559940928,
+          "id": "0",
+          "arrival_ms": 0,
+          "launch_ms": 0.43025000000085356,
+          "response_ms": 1994.808916000002,
+          "completed_ms": 1994.808916000002,
+          "artifact_bytes": 81920,
+          "sha256": "b6444a081d97287fbbcc30663b2b68ad6f501326dfc0bbf5559d42bcb4a990a5"
+        },
+        {
+          "wall_ms": 2014.1524580000016,
+          "peak_rss_bytes": 860520448,
+          "peak_footprint_bytes": 547128592,
+          "id": "1",
+          "arrival_ms": 0,
+          "launch_ms": 0.6147500000004413,
+          "response_ms": 2014.8739580000008,
+          "completed_ms": 2014.8739580000008,
+          "artifact_bytes": 81920,
+          "sha256": "b6444a081d97287fbbcc30663b2b68ad6f501326dfc0bbf5559d42bcb4a990a5"
+        },
+        {
+          "wall_ms": 3620.8855829999998,
+          "peak_rss_bytes": 886243328,
+          "peak_footprint_bytes": 559007040,
+          "id": "2",
+          "arrival_ms": 0,
+          "launch_ms": 0.5857080000009063,
+          "response_ms": 3621.521207999999,
+          "completed_ms": 3621.521207999999,
+          "artifact_bytes": 81920,
+          "sha256": "b6444a081d97287fbbcc30663b2b68ad6f501326dfc0bbf5559d42bcb4a990a5"
+        }
+      ],
+      "requested_jobs": 3,
+      "metrics_before": {
+        "elapsed_ms": 0,
+        "gpu_busy_pct": 34,
+        "gpu_allocated_bytes": 3726491648,
+        "gpu_in_use_bytes": 2163376128,
+        "cpu_busy_pct": null,
+        "memory_total_bytes": 34359738368,
+        "memory_free_bytes": 484278272,
+        "memory_file_backed_bytes": 15237283840,
+        "memory_inactive_bytes": 12707250176,
+        "swapout_pages": 151491202,
+        "memory_pressure_raw": 1,
+        "swap_used_bytes": 1190395904,
+        "sample_us": 155
+      },
+      "metrics_after": {
+        "elapsed_ms": 0,
+        "gpu_busy_pct": 46,
+        "gpu_allocated_bytes": 3650224128,
+        "gpu_in_use_bytes": 2090860544,
+        "cpu_busy_pct": null,
+        "memory_total_bytes": 34359738368,
+        "memory_free_bytes": 2423767040,
+        "memory_file_backed_bytes": 15269707776,
+        "memory_inactive_bytes": 12678742016,
+        "swapout_pages": 151491202,
+        "memory_pressure_raw": 1,
+        "swap_used_bytes": 1190395904,
+        "sample_us": 78
+      },
+      "broker_jobs": [
+        {
+          "state": "succeeded",
+          "queue_ms": 5,
+          "run_ms": 1965,
+          "started_us": 149436571,
+          "ended_us": 151402026,
+          "broker_evidence": {
+            "class": "p-image-condition-short",
+            "declared_peak_mib": 1152,
+            "gpu_children_at_start": 1,
+            "live_reservation_credit_mib": null,
+            "peak_gpu_children": 2,
+            "policy_generation": 1,
+            "queue_reason_us": {
+              "scheduling": 51
+            }
+          }
+        },
+        {
+          "state": "succeeded",
+          "queue_ms": 9,
+          "run_ms": 1968,
+          "started_us": 149450471,
+          "ended_us": 151419200,
+          "broker_evidence": {
+            "class": "p-image-condition-short",
+            "declared_peak_mib": 1152,
+            "gpu_children_at_start": 2,
+            "live_reservation_credit_mib": null,
+            "peak_gpu_children": 2,
+            "policy_generation": 1,
+            "queue_reason_us": {
+              "scheduling": 4423
+            }
+          }
+        },
+        {
+          "state": "succeeded",
+          "queue_ms": 1969,
+          "run_ms": 1613,
+          "started_us": 151415415,
+          "ended_us": 153029277,
+          "broker_evidence": {
+            "admission_shortfalls": {
+              "cohort_headroom": {
+                "available_mib": 3490,
+                "cohort_jobs": 3,
+                "required_mib": 4480
+              }
+            },
+            "class": "p-image-condition-short",
+            "declared_peak_mib": 1152,
+            "gpu_children_at_start": 2,
+            "live_reservation_credit_mib": null,
+            "peak_gpu_children": 2,
+            "policy_generation": 1,
+            "queue_reason_us": {
+              "cohort_headroom": 1958859,
+              "scheduling": 4864
+            }
+          }
+        }
+      ],
+      "work_records": [
+        {
+          "run_ms": 1970,
+          "tree_footprint": {
+            "peak_sampled_sum_bytes": 494732680,
+            "largest_observed_lifetime_peak_bytes": 515703936,
+            "max_processes": 2,
+            "samples": 8,
+            "incomplete_samples": 0,
+            "total_sample_us": 1634,
+            "max_sample_us": 766,
+            "sampled_work": {
+              "disk_read_bytes": 0,
+              "disk_write_bytes": 0,
+              "pageins": 1,
+              "cpu_ns": 1701502166
+            },
+            "work_samples": 8,
+            "last_work_sample_run_ms": 1777
+          },
+          "at_start": {
+            "gpu_busy_pct": 0,
+            "memory_file_backed_bytes": 15237283840,
+            "memory_inactive_bytes": 12707250176,
+            "memory_free_bytes": 484278272,
+            "memory_pressure_raw": 1,
+            "swap_used_bytes": 1190395904,
+            "swapout_pages": 151491202
+          },
+          "during_run": {
+            "samples": 3,
+            "gpu_samples": 3,
+            "gpu_busy_sum": 168,
+            "cpu_samples": 1,
+            "cpu_busy_sum_pct": 76.09942638623328,
+            "max_cpu_busy_pct": 76.09942638623328,
+            "max_gpu_busy_pct": 67,
+            "max_gpu_allocated_bytes": 4895391744,
+            "max_gpu_in_use_bytes": 2930704384,
+            "max_pressure_raw": 1,
+            "min_free_memory_bytes": 484278272,
+            "first_swapout_pages": 151491202,
+            "max_swapout_pages": 151491202,
+            "first_swap_bytes": 1190395904,
+            "last_swap_bytes": 1190395904,
+            "max_swap_bytes": 1190395904
+          }
+        },
+        {
+          "run_ms": 1973,
+          "tree_footprint": {
+            "peak_sampled_sum_bytes": 500483440,
+            "largest_observed_lifetime_peak_bytes": 513918080,
+            "max_processes": 2,
+            "samples": 9,
+            "incomplete_samples": 0,
+            "total_sample_us": 682,
+            "max_sample_us": 182,
+            "sampled_work": {
+              "disk_read_bytes": 0,
+              "disk_write_bytes": 0,
+              "pageins": 1,
+              "cpu_ns": 1671509583
+            },
+            "work_samples": 9,
+            "last_work_sample_run_ms": 1973
+          },
+          "at_start": {
+            "gpu_busy_pct": 0,
+            "memory_file_backed_bytes": 15237283840,
+            "memory_inactive_bytes": 12707250176,
+            "memory_free_bytes": 484278272,
+            "memory_pressure_raw": 1,
+            "swap_used_bytes": 1190395904,
+            "swapout_pages": 151491202
+          },
+          "during_run": {
+            "samples": 3,
+            "gpu_samples": 3,
+            "gpu_busy_sum": 0,
+            "cpu_samples": 1,
+            "cpu_busy_sum_pct": 76.09942638623328,
+            "max_cpu_busy_pct": 76.09942638623328,
+            "max_gpu_busy_pct": 0,
+            "max_gpu_allocated_bytes": 4895391744,
+            "max_gpu_in_use_bytes": 2930704384,
+            "max_pressure_raw": 1,
+            "min_free_memory_bytes": 484278272,
+            "first_swapout_pages": 151491202,
+            "max_swapout_pages": 151491202,
+            "first_swap_bytes": 1190395904,
+            "last_swap_bytes": 1190395904,
+            "max_swap_bytes": 1190395904
+          }
+        },
+        {
+          "run_ms": 1619,
+          "tree_footprint": {
+            "peak_sampled_sum_bytes": 455280008,
+            "largest_observed_lifetime_peak_bytes": 519357592,
+            "max_processes": 2,
+            "samples": 7,
+            "incomplete_samples": 0,
+            "total_sample_us": 689,
+            "max_sample_us": 188,
+            "sampled_work": {
+              "disk_read_bytes": 0,
+              "disk_write_bytes": 0,
+              "pageins": 1,
+              "cpu_ns": 1590231458
+            },
+            "work_samples": 7,
+            "last_work_sample_run_ms": 1520
+          },
+          "at_start": {
+            "gpu_busy_pct": 100,
+            "memory_file_backed_bytes": 15239036928,
+            "memory_inactive_bytes": 12670009344,
+            "memory_free_bytes": 1854947328,
+            "memory_pressure_raw": 1,
+            "swap_used_bytes": 1190395904,
+            "swapout_pages": 151491202
+          },
+          "during_run": {
+            "samples": 3,
+            "gpu_samples": 3,
+            "gpu_busy_sum": 126,
+            "cpu_samples": 2,
+            "cpu_busy_sum_pct": 132.75791501143613,
+            "max_cpu_busy_pct": 69.33911159263272,
+            "max_gpu_busy_pct": 63,
+            "max_gpu_allocated_bytes": 4089036800,
+            "max_gpu_in_use_bytes": 2349891584,
+            "max_pressure_raw": 1,
+            "min_free_memory_bytes": 1561149440,
+            "first_swapout_pages": 151491202,
+            "max_swapout_pages": 151491202,
+            "first_swap_bytes": 1190395904,
+            "last_swap_bytes": 1190395904,
+            "max_swap_bytes": 1190395904
+          }
+        }
+      ]
+    },
+    {
+      "wall_ms_including_hash": 1787.153415999999,
+      "makespan_ms": 1786.5403330000013,
+      "jobs": [
+        {
+          "wall_ms": 1786.2569159999994,
+          "peak_rss_bytes": 683900928,
+          "peak_footprint_bytes": 531268760,
+          "id": "0",
+          "arrival_ms": 0,
+          "launch_ms": 0.21999999999877673,
+          "response_ms": 1786.5403330000013,
+          "completed_ms": 1786.5403330000013,
+          "artifact_bytes": 81920,
+          "sha256": "b6444a081d97287fbbcc30663b2b68ad6f501326dfc0bbf5559d42bcb4a990a5"
+        },
+        {
+          "wall_ms": 1735.2091660000006,
+          "peak_rss_bytes": 705609728,
+          "peak_footprint_bytes": 514966680,
+          "id": "1",
+          "arrival_ms": 0,
+          "launch_ms": 0.36054099999915934,
+          "response_ms": 1735.6580410000006,
+          "completed_ms": 1735.6580410000006,
+          "artifact_bytes": 81920,
+          "sha256": "b6444a081d97287fbbcc30663b2b68ad6f501326dfc0bbf5559d42bcb4a990a5"
+        }
+      ],
+      "requested_jobs": 2,
+      "metrics_before": {
+        "elapsed_ms": 0,
+        "gpu_busy_pct": 0,
+        "gpu_allocated_bytes": 3650224128,
+        "gpu_in_use_bytes": 2090860544,
+        "cpu_busy_pct": null,
+        "memory_total_bytes": 34359738368,
+        "memory_free_bytes": 2423767040,
+        "memory_file_backed_bytes": 15269707776,
+        "memory_inactive_bytes": 12678742016,
+        "swapout_pages": 151491202,
+        "memory_pressure_raw": 1,
+        "swap_used_bytes": 1190395904,
+        "sample_us": 77
+      },
+      "metrics_after": {
+        "elapsed_ms": 0,
+        "gpu_busy_pct": 68,
+        "gpu_allocated_bytes": 3650224128,
+        "gpu_in_use_bytes": 2121285632,
+        "cpu_busy_pct": null,
+        "memory_total_bytes": 34359738368,
+        "memory_free_bytes": 2534539264,
+        "memory_file_backed_bytes": 15284256768,
+        "memory_inactive_bytes": 12683591680,
+        "swapout_pages": 151491202,
+        "memory_pressure_raw": 1,
+        "swap_used_bytes": 1190395904,
+        "sample_us": 79
+      },
+      "broker_jobs": [
+        {
+          "state": "succeeded",
+          "queue_ms": 6,
+          "run_ms": 1706,
+          "started_us": 153119348,
+          "ended_us": 154825420,
+          "broker_evidence": {
+            "class": "p-image-condition-short",
+            "declared_peak_mib": 1152,
+            "gpu_children_at_start": 1,
+            "live_reservation_credit_mib": null,
+            "peak_gpu_children": 2,
+            "policy_generation": 1,
+            "queue_reason_us": {
+              "scheduling": 122
+            }
+          }
+        },
+        {
+          "state": "succeeded",
+          "queue_ms": 6,
+          "run_ms": 1745,
+          "started_us": 153131185,
+          "ended_us": 154877094,
+          "broker_evidence": {
+            "class": "p-image-condition-short",
+            "declared_peak_mib": 1152,
+            "gpu_children_at_start": 2,
+            "live_reservation_credit_mib": null,
+            "peak_gpu_children": 2,
+            "policy_generation": 1,
+            "queue_reason_us": {
+              "scheduling": 77
+            }
+          }
+        }
+      ],
+      "work_records": [
+        {
+          "run_ms": 1711,
+          "tree_footprint": {
+            "peak_sampled_sum_bytes": 422856048,
+            "largest_observed_lifetime_peak_bytes": 514966680,
+            "max_processes": 2,
+            "samples": 7,
+            "incomplete_samples": 0,
+            "total_sample_us": 823,
+            "max_sample_us": 241,
+            "sampled_work": {
+              "disk_read_bytes": 0,
+              "disk_write_bytes": 0,
+              "pageins": 1,
+              "cpu_ns": 1627624124
+            },
+            "work_samples": 7,
+            "last_work_sample_run_ms": 1524
+          },
+          "at_start": {
+            "gpu_busy_pct": 0,
+            "memory_file_backed_bytes": 15269707776,
+            "memory_inactive_bytes": 12678742016,
+            "memory_free_bytes": 2423767040,
+            "memory_pressure_raw": 1,
+            "swap_used_bytes": 1190395904,
+            "swapout_pages": 151491202
+          },
+          "during_run": {
+            "samples": 3,
+            "gpu_samples": 3,
+            "gpu_busy_sum": 183,
+            "cpu_samples": 2,
+            "cpu_busy_sum_pct": 151.17285032195892,
+            "max_cpu_busy_pct": 80.22690437601297,
+            "max_gpu_busy_pct": 64,
+            "max_gpu_allocated_bytes": 4790091776,
+            "max_gpu_in_use_bytes": 2964701184,
+            "max_pressure_raw": 1,
+            "min_free_memory_bytes": 1073676288,
+            "first_swapout_pages": 151491202,
+            "max_swapout_pages": 151491202,
+            "first_swap_bytes": 1190395904,
+            "last_swap_bytes": 1190395904,
+            "max_swap_bytes": 1190395904
+          }
+        },
+        {
+          "run_ms": 1752,
+          "tree_footprint": {
+            "peak_sampled_sum_bytes": 529843592,
+            "largest_observed_lifetime_peak_bytes": 528712856,
+            "max_processes": 2,
+            "samples": 8,
+            "incomplete_samples": 0,
+            "total_sample_us": 569,
+            "max_sample_us": 219,
+            "sampled_work": {
+              "disk_read_bytes": 0,
+              "disk_write_bytes": 0,
+              "pageins": 1,
+              "cpu_ns": 1594005000
+            },
+            "work_samples": 8,
+            "last_work_sample_run_ms": 1752
+          },
+          "at_start": {
+            "gpu_busy_pct": 0,
+            "memory_file_backed_bytes": 15269707776,
+            "memory_inactive_bytes": 12678742016,
+            "memory_free_bytes": 2423767040,
+            "memory_pressure_raw": 1,
+            "swap_used_bytes": 1190395904,
+            "swapout_pages": 151491202
+          },
+          "during_run": {
+            "samples": 3,
+            "gpu_samples": 3,
+            "gpu_busy_sum": 37,
+            "cpu_samples": 2,
+            "cpu_busy_sum_pct": 150.0034870137795,
+            "max_cpu_busy_pct": 78.87537993920972,
+            "max_gpu_busy_pct": 37,
+            "max_gpu_allocated_bytes": 4839899136,
+            "max_gpu_in_use_bytes": 2964701184,
+            "max_pressure_raw": 1,
+            "min_free_memory_bytes": 993525760,
+            "first_swapout_pages": 151491202,
+            "max_swapout_pages": 151491202,
+            "first_swap_bytes": 1190395904,
+            "last_swap_bytes": 1190395904,
+            "max_swap_bytes": 1190395904
+          }
+        }
+      ]
+    },
+    {
+      "wall_ms_including_hash": 1592.6492500000008,
+      "makespan_ms": 1591.8856249999997,
+      "jobs": [
+        {
+          "wall_ms": 1591.6258750000018,
+          "peak_rss_bytes": 886882304,
+          "peak_footprint_bytes": 559646016,
+          "id": "0",
+          "arrival_ms": 0,
+          "launch_ms": 0.1723339999983864,
+          "response_ms": 1591.8856249999997,
+          "completed_ms": 1591.8856249999997,
+          "artifact_bytes": 81920,
+          "sha256": "b6444a081d97287fbbcc30663b2b68ad6f501326dfc0bbf5559d42bcb4a990a5"
+        }
+      ],
+      "requested_jobs": 1,
+      "metrics_before": {
+        "elapsed_ms": 0,
+        "gpu_busy_pct": 38,
+        "gpu_allocated_bytes": 3650224128,
+        "gpu_in_use_bytes": 2121285632,
+        "cpu_busy_pct": null,
+        "memory_total_bytes": 34359738368,
+        "memory_free_bytes": 2534539264,
+        "memory_file_backed_bytes": 15284256768,
+        "memory_inactive_bytes": 12683591680,
+        "swapout_pages": 151491202,
+        "memory_pressure_raw": 1,
+        "swap_used_bytes": 1190395904,
+        "sample_us": 78
+      },
+      "metrics_after": {
+        "elapsed_ms": 0,
+        "gpu_busy_pct": 0,
+        "gpu_allocated_bytes": 3650224128,
+        "gpu_in_use_bytes": 2127314944,
+        "cpu_busy_pct": null,
+        "memory_total_bytes": 34359738368,
+        "memory_free_bytes": 2428403712,
+        "memory_file_backed_bytes": 15337406464,
+        "memory_inactive_bytes": 12726190080,
+        "swapout_pages": 151491202,
+        "memory_pressure_raw": 1,
+        "swap_used_bytes": 1190395904,
+        "sample_us": 81
+      },
+      "broker_jobs": [
+        {
+          "state": "succeeded",
+          "queue_ms": 5,
+          "run_ms": 1566,
+          "started_us": 154939578,
+          "ended_us": 156505802,
+          "broker_evidence": {
+            "class": "p-image-condition-short",
+            "declared_peak_mib": 1152,
+            "gpu_children_at_start": 1,
+            "live_reservation_credit_mib": null,
+            "peak_gpu_children": 1,
+            "policy_generation": 1,
+            "queue_reason_us": {
+              "scheduling": 48
+            }
+          }
+        }
+      ],
+      "work_records": [
+        {
+          "run_ms": 1571,
+          "tree_footprint": {
+            "peak_sampled_sum_bytes": 483116400,
+            "largest_observed_lifetime_peak_bytes": 515703960,
+            "max_processes": 2,
+            "samples": 7,
+            "incomplete_samples": 0,
+            "total_sample_us": 833,
+            "max_sample_us": 211,
+            "sampled_work": {
+              "disk_read_bytes": 0,
+              "disk_write_bytes": 0,
+              "pageins": 1,
+              "cpu_ns": 1576595541
+            },
+            "work_samples": 7,
+            "last_work_sample_run_ms": 1511
+          },
+          "at_start": {
+            "gpu_busy_pct": 0,
+            "memory_file_backed_bytes": 15284256768,
+            "memory_inactive_bytes": 12683591680,
+            "memory_free_bytes": 2534539264,
+            "memory_pressure_raw": 1,
+            "swap_used_bytes": 1190395904,
+            "swapout_pages": 151491202
+          },
+          "during_run": {
+            "samples": 3,
+            "gpu_samples": 3,
+            "gpu_busy_sum": 114,
+            "cpu_samples": 2,
+            "cpu_busy_sum_pct": 141.00524904648617,
+            "max_cpu_busy_pct": 70.6959706959707,
+            "max_gpu_busy_pct": 57,
+            "max_gpu_allocated_bytes": 4220108800,
+            "max_gpu_in_use_bytes": 2545156096,
+            "max_pressure_raw": 1,
+            "min_free_memory_bytes": 1765703680,
+            "first_swapout_pages": 151491202,
+            "max_swapout_pages": 151491202,
+            "first_swap_bytes": 1190395904,
+            "last_swap_bytes": 1190395904,
+            "max_swap_bytes": 1190395904
+          }
+        }
+      ]
+    }
+  ],
+  "contextual_references": [
+    {
+      "best_smaller_concurrency": null,
+      "candidate_wall_ms": 1572,
+      "clean_cohorts": 3,
+      "concurrency": 1,
+      "label": "p-image-condition-short",
+      "median_wall_ms": 1572,
+      "newest_finished_unix_ms": 1796740997795,
+      "observed_jobs_per_second": 0.6361323155216285,
+      "recent_cohorts": 3,
+      "runtime_revision": "3118e64",
+      "runtime_version": "0.0.0",
+      "sampled_read_band": "zero",
+      "start_gpu_band": "low_0_20",
+      "throughput_ratio_vs_best_smaller": null
+    },
+    {
+      "best_smaller_concurrency": 1,
+      "candidate_wall_ms": 1763,
+      "clean_cohorts": 3,
+      "concurrency": 2,
+      "label": "p-image-condition-short",
+      "median_wall_ms": 1763,
+      "newest_finished_unix_ms": 1796740996166,
+      "observed_jobs_per_second": 1.1344299489506522,
+      "recent_cohorts": 3,
+      "runtime_revision": "3118e64",
+      "runtime_version": "0.0.0",
+      "sampled_read_band": "zero",
+      "start_gpu_band": "low_0_20",
+      "throughput_ratio_vs_best_smaller": 1.7833238797504252
+    },
+    {
+      "best_smaller_concurrency": null,
+      "candidate_wall_ms": null,
+      "clean_cohorts": 1,
+      "concurrency": 2,
+      "label": "p-image-condition-short",
+      "median_wall_ms": 1596,
+      "newest_finished_unix_ms": 1796740866793,
+      "observed_jobs_per_second": null,
+      "recent_cohorts": 1,
+      "runtime_revision": "3118e64",
+      "runtime_version": "0.0.0",
+      "sampled_read_band": "positive_under_64_mib",
+      "start_gpu_band": "low_0_20",
+      "throughput_ratio_vs_best_smaller": null
+    },
+    {
+      "best_smaller_concurrency": null,
+      "candidate_wall_ms": null,
+      "clean_cohorts": 1,
+      "concurrency": 3,
+      "label": "p-image-condition-short",
+      "median_wall_ms": 2549,
+      "newest_finished_unix_ms": 1796740984412,
+      "observed_jobs_per_second": null,
+      "recent_cohorts": 1,
+      "runtime_revision": "3118e64",
+      "runtime_version": "0.0.0",
+      "sampled_read_band": "positive_under_64_mib",
+      "start_gpu_band": "low_0_20",
+      "throughput_ratio_vs_best_smaller": null
+    },
+    {
+      "best_smaller_concurrency": null,
+      "candidate_wall_ms": null,
+      "clean_cohorts": 2,
+      "concurrency": 1,
+      "label": "p-image-condition-short",
+      "median_wall_ms": 3306,
+      "newest_finished_unix_ms": 1796740979730,
+      "observed_jobs_per_second": null,
+      "recent_cohorts": 2,
+      "runtime_revision": "3118e64",
+      "runtime_version": "0.0.0",
+      "sampled_read_band": "at_least_64_mib",
+      "start_gpu_band": "low_0_20",
+      "throughput_ratio_vs_best_smaller": null
+    },
+    {
+      "best_smaller_concurrency": null,
+      "candidate_wall_ms": null,
+      "clean_cohorts": 1,
+      "concurrency": 1,
+      "label": "p-image-condition-short",
+      "median_wall_ms": 1691,
+      "newest_finished_unix_ms": 1796740988232,
+      "observed_jobs_per_second": null,
+      "recent_cohorts": 1,
+      "runtime_revision": "3118e64",
+      "runtime_version": "0.0.0",
+      "sampled_read_band": "zero",
+      "start_gpu_band": "mid_21_79",
+      "throughput_ratio_vs_best_smaller": null
+    },
+    {
+      "best_smaller_concurrency": null,
+      "candidate_wall_ms": null,
+      "clean_cohorts": 1,
+      "concurrency": 2,
+      "label": "p-image-condition-short",
+      "median_wall_ms": 1843,
+      "newest_finished_unix_ms": 1796740872051,
+      "observed_jobs_per_second": null,
+      "recent_cohorts": 1,
+      "runtime_revision": "3118e64",
+      "runtime_version": "0.0.0",
+      "sampled_read_band": "zero",
+      "start_gpu_band": "mid_21_79",
+      "throughput_ratio_vs_best_smaller": null
+    },
+    {
+      "best_smaller_concurrency": null,
+      "candidate_wall_ms": null,
+      "clean_cohorts": 1,
+      "concurrency": 2,
+      "label": "p-image-condition-short",
+      "median_wall_ms": 1933,
+      "newest_finished_unix_ms": 1796740981774,
+      "observed_jobs_per_second": null,
+      "recent_cohorts": 1,
+      "runtime_revision": "3118e64",
+      "runtime_version": "0.0.0",
+      "sampled_read_band": "positive_under_64_mib",
+      "start_gpu_band": "mid_21_79",
+      "throughput_ratio_vs_best_smaller": null
+    },
+    {
+      "best_smaller_concurrency": null,
+      "candidate_wall_ms": null,
+      "clean_cohorts": 0,
+      "concurrency": 3,
+      "label": "p-image-condition-short",
+      "median_wall_ms": null,
+      "newest_finished_unix_ms": 1796740990635,
+      "observed_jobs_per_second": null,
+      "recent_cohorts": 1,
+      "runtime_revision": "3118e64",
+      "runtime_version": "0.0.0",
+      "sampled_read_band": "unknown",
+      "start_gpu_band": "mid_21_79",
+      "throughput_ratio_vs_best_smaller": null
+    }
+  ]
+}

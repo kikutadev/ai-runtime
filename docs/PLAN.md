@@ -16,7 +16,7 @@
 
 ## 直近の作業
 
-今回: 新しいI/O計測を実運用に反映し、同一入力の単独・並列反復で現行基準との差を評価する。比較可能な観測のみから基準更新候補を提示し、欠測や少数試行では更新しない。
+今回: I/O計測を実運用に反映。実モデル15試行27件成功・出力一致・swap/swapout増分なし。単独の約7GiB読み込み2件は中央値3306ms、読み込みゼロ4件は1626ms。低GPU負荷帯・読み込みゼロの単独/2並列各3組から1572/1763ms、処理能力1.78倍の基準候補を取得。3件投入のうち1回はcohort_headroomで実並列2に制限。3並列の比較可能な反復が不足し、既存policyは変更しない。直近5組の条件別分析を独立モジュールに実装。次は条件別の反復を増やし、開始時に観測できる指標と事後I/Oを区別して性能制御へ接続する。
 
 
 今回: 既存のプロセス観測にディスクI/O・ページイン・CPU時間を追加し、読み込み量別の実行時間分布と最終観測から終了までの時間を集計する。CPUのみの9件の制御試験で8MiB書込み・読込みと250ms CPU処理を検証済み。Mach時刻をホストのtimebaseで変換する。GPU稼働中のため実モデルの遅延原因特定と常駐broker更新は未実施。受付補助関数をbroker/admission.rsへ分離。
@@ -42,6 +42,7 @@
 | [永続化](assets/adaptive-checkpoint-benchmark.json) | CPU確保・再起動9回。 |
 | [段階的復帰](assets/adaptive-ramp-benchmark.json) | CPU確保・4並列への復帰3反復、再起動21回。 |
 | [実モデルの適応](assets/real-engine-adaptation-benchmark.json) | 実GPUで自動補正・2並列への復帰、基準退行による拡張拒否。 |
+| [実GPUのI/Oと性能基準](assets/condition-work-benchmark.json) | 15試行27件、読み込み状態別の性能と基準候補。 |
 | [I/O・CPU観測](assets/sampled-work-benchmark.json) | CPUのみの9件で読み書き量・CPU時間を検証。実モデルの遅延原因は未確定。 |
 | [工程粒度](assets/stage-benchmark.json) | 合成Metal負荷での制御方式・粒度の比較。 |
 
