@@ -42,3 +42,7 @@ footprint は正確な現在の物理占有量ではない。共有・圧縮・�
 ## 追補: 適応状態の永続化
 
 前節の自動永続化を採用しない判断を更新します。[Kubernetes VPA recommender](https://github.com/kubernetes/autoscaler/blob/master/vertical-pod-autoscaler/docs/components.md) はチェックポイント等から履歴を復元します。ai-runtimeでは全履歴の再読込や設定ファイルの書換えを避け、正規化した設定と学習差分をprivate stateに保存します。設定を変えた場合は旧学習値を引き継がず、変更前の補正値は履歴から確認できます。保存失敗時は追加受付を止めます。再起動時の安全側の制約を維持し、通常完了に追加書込を発生させません。設定変更で学習がリセットされる点、強制終了前の未確定観測が失われ得る点は制約として残します。[Linux PSI](https://www.kernel.org/doc/html/v6.6/accounting/psi.html) の資源待ち時間は今後の評価参考としますが、macOSの圧力値やGPU使用率と同一指標ではありません。
+
+## 追補: 実績を利用した段階的な並列復帰
+
+[Netflix AIMDLimit](https://github.com/Netflix/concurrency-limits/blob/main/concurrency-limits-core/src/main/java/com/netflix/concurrency/limits/limit/AIMDLimit.java) と [Google SRE の過負荷制御](https://sre.google/sre-book/handling-overload/) を参考に、異常時の縮退と正常時の段階的増加を分離します。ネットワーク要求とは異なり、同種GPUジョブでもメモリ帯域・入力・モデル状態で処理能力は変化します。2並列への復帰後は、現在の正常な同種独立コホートの反復と既存の有利な実測曲線を根拠に1枠ずつ復帰します。設定上限、総予算、既存の追加受付条件を維持し、未知構成の自動探索は採用しません。基準時間は過去の計測値であって次の並列数の性能保証ではなく、復帰先での継続性能の監視は次の課題です。制御試験の実測は adaptive-ramp-benchmark.json を参照します。
