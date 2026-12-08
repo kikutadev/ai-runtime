@@ -118,6 +118,31 @@ def run_case(runtime, jobs, root, mode, timeout):
             "makespan_ms": max(row["completed_ms"] for row in rows), "jobs": rows}
 
 
+def validate_jobs(jobs, modes):
+    if not isinstance(jobs,list) or not 1 <= len(jobs) <= 8:
+        raise ValueError("require 1..8 jobs")
+    ids = set()
+    for j in jobs:
+        if not isinstance(j,dict) or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}",j.get("id","")) or j["id"] in ids:
+            raise ValueError("invalid or duplicate job id")
+        ids.add(j["id"])
+        delay = j.get("arrival_ms", 0)
+        if type(delay) is not int or not 0 <= delay <= 600000:
+            raise ValueError("arrival_ms must be an integer in 0..600000")
+        if not re.fullmatch(r"\.[A-Za-z0-9]{1,12}",j.get("suffix","")) or not isinstance(j.get("argv"),list) or not j["argv"] or not all(isinstance(a,str) and "\0" not in a for a in j["argv"]) or sum(a.count("{output}") for a in j["argv"]) != 1:
+            raise ValueError("invalid argv, suffix, or output placeholder")
+        suffixes = j.get("artifact_suffixes", [""])
+        if "artifact_suffixes" in j and (not isinstance(suffixes,list) or not 1 <= len(suffixes) <= 32
+                or not all(isinstance(s,str) and re.fullmatch(r"[-._][A-Za-z0-9_.-]{0,63}",s) and ".." not in s for s in suffixes)
+                or len(set(suffixes)) != len(suffixes)):
+            raise ValueError("artifact_suffixes requires 1..32 unique safe suffixes")
+    if any(m in BROKER_MODES for m in modes):
+        if not all(re.fullmatch(r"[A-Za-z0-9._-]{1,96}",j.get("label","")) for j in jobs):
+            raise ValueError("broker modes require an exact non-sensitive workload label for each job")
+        if any(m not in BROKER_MODES for m in modes):
+            raise ValueError("compare live broker modes separately from isolated direct modes")
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--runtime", required=True, type=Path)
@@ -130,29 +155,11 @@ def main():
         p.error("repeats must be 1..30; timeout 1..3600")
     runtime = str(args.runtime.resolve(strict=True))
     jobs = json.loads(args.manifest.read_text())["jobs"]
-    if not isinstance(jobs,list) or not 1 <= len(jobs) <= 8:
-        p.error("require 1..8 jobs")
-    ids = set()
-    for j in jobs:
-        if not isinstance(j,dict) or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}",j.get("id","")) or j["id"] in ids:
-            p.error("invalid or duplicate job id")
-        ids.add(j["id"])
-        delay = j.get("arrival_ms", 0)
-        if type(delay) is not int or not 0 <= delay <= 600000:
-            p.error("arrival_ms must be an integer in 0..600000")
-        if not re.fullmatch(r"\.[A-Za-z0-9]{1,12}",j.get("suffix","")) or not isinstance(j.get("argv"),list) or not j["argv"] or not all(isinstance(a,str) and "\0" not in a for a in j["argv"]) or sum(a.count("{output}") for a in j["argv"]) != 1:
-            p.error("invalid argv, suffix, or output placeholder")
-        suffixes = j.get("artifact_suffixes", [""])
-        if "artifact_suffixes" in j and (not isinstance(suffixes,list) or not 1 <= len(suffixes) <= 32
-                or not all(isinstance(s,str) and re.fullmatch(r"[-._][A-Za-z0-9_.-]{0,63}",s) and ".." not in s for s in suffixes)
-                or len(set(suffixes)) != len(suffixes)):
-            p.error("artifact_suffixes requires 1..32 unique safe suffixes")
     modes = list(dict.fromkeys(args.modes))
-    if any(m in BROKER_MODES for m in modes):
-        if not all(re.fullmatch(r"[A-Za-z0-9._-]{1,96}",j.get("label","")) for j in jobs):
-            p.error("broker modes require an exact non-sensitive workload label for each job")
-        if any(m not in BROKER_MODES for m in modes):
-            p.error("compare live broker modes separately from isolated direct modes")
+    try:
+        validate_jobs(jobs,modes)
+    except ValueError as e:
+        p.error(str(e))
     results = {mode: [] for mode in modes}
     rng = random.Random(17)
     def metrics():

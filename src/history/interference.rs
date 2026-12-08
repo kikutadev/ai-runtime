@@ -24,6 +24,7 @@ struct Run {
     in_window: bool,
     band: u8,
     read_band: u8,
+    cache_decile: Option<u8>,
     baseline_clean: bool,
 }
 
@@ -210,6 +211,12 @@ impl Interference {
             in_window: cutoff.is_none_or(|c| r.submitted_unix_ms >= c),
             band: band(r),
             read_band: read_band(r),
+            cache_decile: r
+                .broker_evidence
+                .as_ref()
+                .and_then(|e| e.cache_at_start.as_ref())
+                .and_then(|p| p.resident_pct())
+                .map(|pct| pct / 10),
             baseline_clean: clean
                 && r.tree_footprint.as_ref().is_some_and(|t| {
                     t.samples >= 3
@@ -269,8 +276,16 @@ impl Interference {
                         .or_default();
                     e.total += 1;
                     let read = cohort.iter().map(|r| r.read_band).max().unwrap();
+                    let cache = first
+                        .cache_decile
+                        .filter(|c| cohort.iter().all(|r| r.cache_decile == Some(*c)));
                     contexts
-                        .entry(((revision.clone(), first.label.clone(), first.band), read, n))
+                        .entry((
+                            (revision.clone(), first.label.clone(), first.band),
+                            read,
+                            cache,
+                            n,
+                        ))
                         .or_default()
                         .add(
                             end,
