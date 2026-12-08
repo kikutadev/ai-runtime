@@ -573,6 +573,8 @@ fn calibration_requires_clean_repeated_solo_evidence_and_uses_larger_parallel_pe
     row["source"] = "broker".into();
     row["runtime_revision"] = "test-revision".into();
     row["run_ms"] = 100.into();
+    row["at_start"]["gpu_allocated_bytes"] = Value::Null;
+    row["during_run"]["max_gpu_allocated_bytes"] = Value::Null;
     row["at_start"]["memory_pressure_raw"] = 1.into();
     row["at_start"]["swap_used_bytes"] = 100.into();
     row["at_start"]["swapout_pages"] = 10.into();
@@ -606,6 +608,28 @@ fn calibration_requires_clean_repeated_solo_evidence_and_uses_larger_parallel_pe
         profile["trial_profile"],
         serde_json::json!({"solo_ms":200,"peak_mib":640})
     );
+    assert_eq!(profile["tree_only_trial_peak_mib"], 640);
+    assert_eq!(profile["solo_host_gpu_growth_samples"], 0);
+    assert!(profile["host_gpu_growth_trial_floor_mib"].is_null());
+    // A solo observation of host GPU growth can exceed the whole process tree.
+    // Do not sum these overlapping estimates or learn from a concurrent run.
+    let mut observed = row.clone();
+    observed["at_start"]["gpu_allocated_bytes"] = (1024_u64 * 1048576).into();
+    observed["during_run"]["max_gpu_allocated_bytes"] = (2048_u64 * 1048576).into();
+    save("three.json", &observed);
+    parallel["at_start"]["gpu_allocated_bytes"] = (1024_u64 * 1048576).into();
+    parallel["during_run"]["max_gpu_allocated_bytes"] = (8192_u64 * 1048576).into();
+    save("parallel.json", &parallel);
+    let profile = get();
+    assert_eq!(profile["solo_host_gpu_growth_samples"], 1);
+    assert_eq!(
+        profile["max_solo_host_gpu_allocated_growth_bytes"],
+        1073741824_u64
+    );
+    assert_eq!(profile["tree_only_trial_peak_mib"], 640);
+    assert_eq!(profile["host_gpu_growth_trial_floor_mib"], 2048);
+    assert_eq!(profile["trial_profile"]["peak_mib"], 2048);
+    save("three.json", &row);
     let mut bad = row.clone();
     bad["during_run"]["max_swapout_pages"] = 11.into();
     save("bad.json", &bad);

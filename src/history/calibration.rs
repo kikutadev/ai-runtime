@@ -16,6 +16,8 @@ struct Evidence {
     accepted_ms: Vec<u64>,
     max_observed_bytes: Option<u64>,
     successful_peak_bytes: Option<u64>,
+    solo_host_gpu_growth_samples: usize,
+    max_solo_host_gpu_allocated_growth_bytes: Option<u64>,
     successful_runs: u64,
     parallel_runs: u64,
     failed_started_runs: u64,
@@ -44,6 +46,10 @@ pub(super) struct Candidate {
     unfinished_runs: u64,
     max_accepted_peak_bytes: Option<u64>,
     max_successful_observed_bytes: Option<u64>,
+    solo_host_gpu_growth_samples: usize,
+    max_solo_host_gpu_allocated_growth_bytes: Option<u64>,
+    tree_only_trial_peak_mib: Option<u64>,
+    host_gpu_growth_trial_floor_mib: Option<u64>,
     trial_profile: Option<TrialProfile>,
 }
 
@@ -122,6 +128,23 @@ impl Calibration {
             e.risk_runs += 1;
         }
         let parallel = r.broker_evidence.as_ref().and_then(|b| b.peak_gpu_children);
+        // System-wide allocation growth may include external clients or
+        // cached driver allocations. It is a conservative trial hint only,
+        // not per-process attribution or proof of future capacity.
+        if parallel == Some(1)
+            && memory == Some(true)
+            && let Some((start, peak)) =
+                r.at_start.as_ref().and_then(|s| s.gpu_allocated_bytes).zip(
+                    r.during_run
+                        .as_ref()
+                        .and_then(|a| a.max_gpu_allocated_bytes),
+                )
+        {
+            e.solo_host_gpu_growth_samples += 1;
+            e.max_solo_host_gpu_allocated_growth_bytes = e
+                .max_solo_host_gpu_allocated_growth_bytes
+                .max(Some(peak.saturating_sub(start)));
+        }
         if parallel.is_some_and(|n| n > 1) {
             e.parallel_runs += 1;
         }
@@ -150,6 +173,14 @@ impl Calibration {
         self.groups
             .into_iter()
             .map(|((label, runtime_version, runtime_revision), mut e)| {
+                let tree_only_trial_peak_mib = e
+                    .successful_peak_bytes
+                    .filter(|&bytes| bytes > 0)
+                    .map(crate::planner::trial_reservation_mib);
+                let host_gpu_growth_trial_floor_mib = e
+                    .max_solo_host_gpu_allocated_growth_bytes
+                    .filter(|&bytes| bytes > 0)
+                    .map(crate::planner::trial_reservation_mib);
                 let trial_profile = if e.accepted_ms.len() >= MIN_RUNS
                     && e.failed_started_runs == 0
                     && e.risk_runs == 0
@@ -158,8 +189,11 @@ impl Calibration {
                 {
                     // Include larger observed successful parallel footprints too:
                     // calibration must never discard contrary memory evidence.
-                    let peak_mib =
-                        crate::planner::trial_reservation_mib(e.successful_peak_bytes.unwrap_or(0));
+                    // The host counter and tree footprint may overlap in unified
+                    // memory. Use the larger trial estimate, not their sum.
+                    let peak_mib = tree_only_trial_peak_mib
+                        .unwrap_or(0)
+                        .max(host_gpu_growth_trial_floor_mib.unwrap_or(0));
                     e.accepted_ms.sort_unstable();
                     let n = e.accepted_ms.len();
                     Some(TrialProfile {
@@ -182,6 +216,11 @@ impl Calibration {
                     unfinished_runs: e.unfinished_runs,
                     max_accepted_peak_bytes: e.max_observed_bytes,
                     max_successful_observed_bytes: e.successful_peak_bytes,
+                    solo_host_gpu_growth_samples: e.solo_host_gpu_growth_samples,
+                    max_solo_host_gpu_allocated_growth_bytes: e
+                        .max_solo_host_gpu_allocated_growth_bytes,
+                    tree_only_trial_peak_mib,
+                    host_gpu_growth_trial_floor_mib,
                     trial_profile,
                 }
             })

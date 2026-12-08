@@ -219,6 +219,10 @@ struct Record {
 #[derive(Clone, Serialize, Deserialize)]
 struct SnapshotRecord {
     gpu_busy_pct: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    gpu_allocated_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    gpu_in_use_bytes: Option<u64>,
     #[serde(default)]
     memory_file_backed_bytes: Option<u64>,
     #[serde(default)]
@@ -234,6 +238,8 @@ impl From<Snapshot> for SnapshotRecord {
     fn from(s: Snapshot) -> Self {
         Self {
             gpu_busy_pct: s.gpu_busy_pct,
+            gpu_allocated_bytes: s.gpu_allocated_bytes,
+            gpu_in_use_bytes: s.gpu_in_use_bytes,
             memory_file_backed_bytes: s.memory_file_backed_bytes,
             memory_inactive_bytes: s.memory_inactive_bytes,
             memory_free_bytes: s.memory_free_bytes,

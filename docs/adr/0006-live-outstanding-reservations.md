@@ -70,3 +70,7 @@ footprint は正確な現在の物理占有量ではない。共有・圧縮・�
 ## 追補: LLMと画像生成の工程別性能比較
 
 [Sarathi-Serve (OSDI 2024)](https://www.usenix.org/conference/osdi24/presentation/agrawal) はprefillを分割し、継続中のdecodeの停滞を抑える方式を示します。[DistServe (OSDI 2024)](https://www.usenix.org/conference/osdi24/presentation/zhong-yinmin) はprefillとdecodeの要求特性を分けて評価・配置します。単一Macでは複数GPU配置ではなく、工程ごとの時間・帯域競合を測り、エンジンの協調境界で制御する方向を採用します。CPU限定のLLM実測では生成速度の差より起動から最初の可視出力までの差が大きく、プロセス全体の経過時間だけでdecodeの競合を判定することは不適切です。可視出力までの時間、prompt/decode、broker待機、全完了、ツリーメモリを分離し、実GPU混合の比較を先に行います。GPUカーネルの自動プリエンプションや工程制御の優位性は未検証です。
+
+## 追補: プロセスfootprintとGPU割当の観測差
+
+Qwen2.5-0.5B Q4_K_MのGPU単独3試行では、プロセスツリーの観測ピークは約101〜107MiB、ホストGPU割当は開始前から約1.06〜1.08GiB増加しました。Metalのホスト全体割当と個別プロセスのphysical footprintは別の量であり、足し合わせても正確なユニファイドメモリ使用量にはなりません。予約の過小評価を避けるため、オフラインの試験候補は既存のfootprint由来予約と正常なbroker単独時のGPU割当増分由来予約の最大値を使います。外部利用者が混ざる可能性があるため、ホスト増分からオンラインで個別予算を増減させず、両方の推定値と観測件数を提示します。既存の圧力・swap・実行中の予約監視は変更しません。推論競合は[Understanding GPU Resource Interference One Level Deeper](https://doi.org/10.1145/3772052.3772270)のように複数資源の感度を区別して評価する必要があり、[REEF](https://www.usenix.org/conference/osdi22/presentation/han)のプリエンプション機構がそのままMetalで利用できるとは仮定しません。
