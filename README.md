@@ -2,30 +2,28 @@
 
 **A GPU scheduler for local AI on Apple Silicon.**
 
-Run image generation, video generation and local LLMs on the same Mac without letting independent inference processes compete blindly for the GPU. Keep your existing engines, models and settings.
+Coordinate image generation, video generation and local LLMs on the same Mac. Keep your existing engines, models and settings.
 
 [日本語](README.ja.md) · [Technical guide (日本語)](docs/GUIDE.ja.md) · [Contributing](CONTRIBUTING.md) · [MIT License](LICENSE)
 
-![Recorded queue replay: image generation, text encoding, and a CPU-only control job on the same Mac](docs/assets/queue-demo.gif)
+![Recorded queue replay: image generation, text encoding and a CPU-only job](docs/assets/queue-demo.gif)
 
-*Actual broker session: a 1024 × 1536, 4-step image render (10.60 s), a separate text encoder (2.27 s), and a CPU sleep control (2.51 s) finished in 12.90 s. The animation replays sampled job states; it is not a live dashboard. [Trace and generation settings](docs/assets/queue-demo.json).*
+*Recorded broker session: a 1024 × 1536, 4-step image render (10.60 s), text encoding (2.27 s) and a CPU sleep control (2.51 s), completed in 12.90 s. [Trace and generation settings](docs/assets/queue-demo.json).*
 
-## Why ai-runtime?
+## Features
 
-Even with free unified memory, two inference processes can saturate the same GPU or compete for memory bandwidth. Each engine can optimize itself, but it cannot see the execution queue of another engine.
+Even with free unified memory, independent inference processes can compete for GPU compute and memory bandwidth.
 
-![Independent engines share GPU execution rights, CPU work and local performance records](docs/assets/architecture.svg)
+![Shared GPU lease, CPU work and local performance records](docs/assets/architecture.svg)
 
-ai-runtime coordinates cooperating processes outside the model:
+- **GPU lease:** OS-level advisory lock shared across existing CLIs. No server or model conversion required.
+- **Performance records:** Queue time, run time, exit status, peak RSS, GPU/CPU load, memory pressure and swap growth.
+- **Optional broker:** Priority queues, cancellation and measured-profile-based admission. GPU jobs run serially by default.
+- **Metal stage coordination:** An opt-in Rust/C API releases the GPU between completed command buffers so CPU work can overlap.
 
-- **One command to coordinate GPU work.** Existing CLIs share an OS-level execution lock; no model conversion or server is required.
-- **Measure every recorded run.** Queue time, run time, exit status, peak RSS, GPU/CPU load, memory pressure and swap growth are available locally.
-- **Schedule across engines.** An optional local broker provides priority queues, cancellation and measured-profile-based admission. GPU jobs are serial by default.
-- **Go below the process boundary.** An opt-in Rust/C API lets engines release the GPU between completed Metal command buffers so CPU preparation can overlap.
+## Install
 
-## Quick start
-
-Apple Silicon Mac · Rust (1.89+ declared; tested on 1.96 and 1.99) · Xcode Command Line Tools.
+Apple Silicon Mac · Rust 1.89+ (tested on 1.96 and 1.99) · Xcode Command Line Tools.
 
 ```sh
 git clone https://github.com/kikutadev/ai-runtime.git
@@ -33,7 +31,7 @@ cd ai-runtime
 cargo install --path . --locked
 ```
 
-Wrap a command you already use. For example, a local image-generation script or a single-turn llama.cpp invocation:
+## Usage
 
 ```sh
 ai-runtime run --record image-job -- ./generate.sh
@@ -41,7 +39,7 @@ ai-runtime run --record llm-job -- llama-cli -m model.gguf \
   -p "Explain unified memory." -n 64 -ngl 99 --single-turn
 ```
 
-Both commands use the same GPU lease, even when launched from different terminals. The launcher passes through arguments, standard streams and exit status; the model itself is unchanged. The examples assume the corresponding engine and model are already installed.
+Commands share the GPU lease across terminals, preserving arguments, standard streams and exit status. Install the corresponding engines and models separately.
 
 ```sh
 ai-runtime status
@@ -49,42 +47,43 @@ ai-runtime history
 ai-runtime metrics --samples 5 --interval-ms 250
 ```
 
-### Try the queue without downloading a model
+### Try without model weights
 
-Run the first command, then the second from another terminal before it finishes:
+Run the second command in another terminal while the first is running.
 
 ```sh
 ai-runtime run --record demo-a -- /bin/sleep 5
 ai-runtime run --record demo-b -- /bin/sleep 1
 ```
 
-The second job waits for the shared lease. Use `--resource cpu` to bypass the GPU lease for CPU-only work, or `--try` to return immediately when it is busy (exit code 75).
+The second job waits for the GPU lease. Use `--resource cpu` for CPU-only work or `--try` to return immediately if busy (exit code 75).
 
-## Performance
+## Benchmarks
 
-![Measured Metal and CPU job completion times by command buffer granularity: at 32 dispatches, whole-process lease 205.10 ms, unregulated parallel 126.18 ms, direct stage lease 131.40 ms, cooperative broker 144.08 ms](docs/assets/benchmark.svg)
+Apple M1 Max · 32 GiB
 
-The benefit is not simply higher GPU utilization: it is overlapping useful CPU work while coordinating GPU command submission.
+![Synthetic Metal/CPU completion times at 32 dispatches per buffer: whole-process lease 205.10 ms, unregulated parallel 126.18 ms, direct stage lease 131.40 ms, cooperative broker 144.08 ms](docs/assets/benchmark.svg)
+
+Synthetic Metal/CPU workload: four command-buffer sizes × five modes × five repetitions (100 trials, four modes plotted). [Full measurements](docs/assets/stage-benchmark.json).
 
 | Measurement | Result |
 | :--- | ---: |
-| Stage lock acquire + release, uncontended | **0.708 µs** median |
-| Local broker IPC, empty queue query | **52.4 µs** median |
+| Stage lock acquire + release (uncontended, 10,000 iterations) | **0.708 µs** median |
+| Broker IPC (empty queue query) | **52.4 µs** median |
 | Idle broker process RSS | **5.77 MiB** |
-| Image-generation output, 1024 × 1536, 4 steps | **Byte-identical** PNG, noise and latent |
 
-Measured on an M1 Max with 32 GiB unified memory. The chart shows a 100-trial sweep: five repetitions of each of five modes at four command-buffer sizes (four modes plotted). At 32 dispatches, the direct stage lease took 35.9% less time than the whole-process lease, while unregulated parallel was fastest. [Full measurements](docs/assets/stage-benchmark.json). These are synthetic Metal/CPU jobs, not AI generation speed. The stage lock test used 10,000 iterations. IPC and RSS are separate broker measurements; RSS is not total GPU memory.
+IPC and RSS are separate broker measurements. RSS is not total memory consumption including GPU allocations.
 
-Real-engine results include both favorable and unfavorable cases:
+### Real engines
 
 | Workload | Comparison | Result |
 | :--- | :--- | :--- |
-| Native image generation, 1024 × 1536, 4 steps | Existing lease → recorded execution | 10.576 → 10.357 s; outputs identical |
-| Mixed text encoding and 1920 × 1088 VAE decode | Unregulated parallel → cooperative | 18.517 → 22.670 s; outputs identical |
+| Image generation, 1024 × 1536, 4 steps | Existing lease → recorded execution | 10.576 → 10.357 s; byte-identical PNG, noise and latent |
+| Text encoding + 1920 × 1088 VAE decode | Unregulated parallel → cooperative | 18.517 → 22.670 s; outputs identical |
 
-Real-engine timings are single observations with uncontrolled external GPU load, not established speedups. Cooperative execution is not always faster than unregulated parallel execution.
+One run per mode; external GPU load uncontrolled.
 
-Reproduce the Metal benchmark without model weights:
+### Reproduce the Metal benchmark (no model weights)
 
 ```sh
 cargo build --release --locked
@@ -95,35 +94,33 @@ python3 benchmarks/stage.py --runtime target/release/ai-runtime \
   --probe target/benchmarks/stage-probe --repeats 5
 ```
 
-## Keep performance data, not prompts
+## Performance history
 
-Recorded foreground execution and broker submissions share a local JSON history. Aggregate results by model/settings label and execution mode to compare successful-run median/P95, wait time, sampled GPU load, peak memory indicators and failures.
+Recorded foreground execution and broker submissions share a local JSON history. Use `history` to compare successful-run median/P95, wait time, sampled GPU load, peak memory indicators and failures by workload label and execution mode.
 
-A real model-free queue test (600 ms and 150 ms sleep commands) recorded the following values:
+| Job | Sleep duration | Queue time | Run time |
+| :--- | ---: | ---: | ---: |
+| job-a | 600 ms | 5 ms | 619 ms |
+| job-b | 150 ms | 602 ms | 178 ms |
 
-| Job | Queue time | Run time |
-| :--- | ---: | ---: |
-| job-a | 5 ms | 619 ms |
-| job-b | 602 ms | 178 ms |
+History excludes arguments, prompts, environment values and engine outputs. Broker stdout/stderr are stored in separate logs. No runtime uploads; manual retention.
 
-History excludes command arguments, prompts, environment values and engine outputs. Broker stdout/stderr logs are separate and may contain engine output. Nothing is uploaded by the runtime. Retention is manual.
+## Execution modes
 
-## More control when you need it
-
-| Mode | When to use it |
+| Mode | Use |
 | :--- | :--- |
-| `run --record LABEL -- ...` | Everyday independent inference; no broker required |
-| `serve` + `submit` | Multiple clients, priority and cancellation |
-| `plan` / `batch --rolling` | Explicit measured workload profiles; up to three GPU jobs |
-| `StageGate` / C ABI | Engine developers coordinating completed GPU stages |
+| `run --record LABEL -- ...` | Independent inference CLI; no broker |
+| `serve` + `submit` | Multiple clients, priority, cancellation |
+| `plan` / `batch --rolling` | Measured profiles; up to three GPU jobs |
+| `StageGate` / C ABI | Engine-level GPU stage coordination |
 
-Start a broker in one terminal:
+### Broker
 
 ```sh
 ai-runtime serve
 ```
 
-Submit and monitor a job from another:
+From another terminal:
 
 ```sh
 ai-runtime submit --priority 5 --record example -- /bin/sleep 1
@@ -132,16 +129,16 @@ ai-runtime wait 1
 ai-runtime shutdown
 ```
 
-The broker uses a private Unix domain socket, a kqueue event loop and per-child resource accounting. Native telemetry uses IOKit, Mach and sysctl. The default state directory is `~/.ai-runtime`; all cooperating jobs must use the same directory. Do not remove an active lock file.
-
-For batch policies, Rust/C/Swift integration and additional reproducible benchmarks, see the [technical guide (Japanese)](docs/GUIDE.ja.md) and [specification](docs/SPEC.md).
+The broker uses a private Unix domain socket, kqueue and per-child resource accounting. Host metrics come from IOKit, Mach and sysctl. All cooperating jobs must share the state directory (default: `~/.ai-runtime`). Do not remove an active lock file.
 
 ## Scope
 
-The GPU lock coordinates participating processes; it is not a GPU driver, hardware partition or system-wide throttle. GPU counters are best-effort host-wide statistics, not per-process bandwidth measurements. Detached descendants, forced broker termination and automatic recovery are not fully managed. Long-lived inference servers such as Ollama and llama-server need completion-aware request integration; wrapping their HTTP clients is insufficient.
-
-Single-shot LLM CLIs can use the same foreground path, but LLM generation performance, TTFT and tokens/s have not been qualified. Profile-based concurrency and stage coordination are opt-in; automatic learning is not enabled. Hardware qualification so far is M1 Max / macOS.
+- GPU coordination is limited to participating processes. GPU counters are host-wide.
+- Single-shot LLM CLIs are supported; TTFT and tokens/s remain unqualified. Long-lived servers such as Ollama and llama-server need completion-aware request integration.
+- Profile-based concurrency and stage coordination are opt-in. Automatic learning is not implemented.
+- Detached descendants, forced broker termination and recovery: see the [specification](docs/SPEC.md).
+- Tested hardware: M1 Max / macOS.
 
 ## License
 
-[MIT](LICENSE). No model weights are included.
+[MIT](LICENSE). No model weights included.
