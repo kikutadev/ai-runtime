@@ -2,6 +2,8 @@
 //! Wall clocks are checked against the per-job monotonic duration; these
 //! measurements are observational, not a causal interference estimate.
 use super::{Record, calibration::clean_memory, valid_label};
+mod context;
+use context::{ContextEvidence, ContextKey, ContextReport, contextual_reports, read_band};
 use serde::Serialize;
 use std::collections::BTreeMap;
 
@@ -121,118 +123,6 @@ struct HomogeneousReport {
     observed_jobs_per_second: Option<f64>,
     best_smaller_concurrency: Option<usize>,
     throughput_ratio_vs_best_smaller: Option<f64>,
-}
-
-// Keep only the latest five observed groups per context and size. A bad
-// observation stays in the window and prevents proposing a reference.
-type ContextKey = (SoloKey, u8, usize);
-#[derive(Default)]
-struct ContextEvidence {
-    recent: Vec<(u64, u64, bool)>,
-}
-impl ContextEvidence {
-    fn add(&mut self, end: u64, wall: u64, clean: bool) {
-        self.recent.push((end, wall, clean));
-        self.recent.sort_unstable();
-        if self.recent.len() > 5 {
-            self.recent.remove(0);
-        }
-    }
-}
-#[derive(Serialize)]
-struct ContextReport {
-    label: String,
-    runtime_version: String,
-    runtime_revision: String,
-    start_gpu_band: &'static str,
-    sampled_read_band: &'static str,
-    concurrency: usize,
-    recent_cohorts: usize,
-    clean_cohorts: usize,
-    newest_finished_unix_ms: u64,
-    median_wall_ms: Option<u64>,
-    candidate_wall_ms: Option<u64>,
-    observed_jobs_per_second: Option<f64>,
-    throughput_ratio_vs_best_smaller: Option<f64>,
-    best_smaller_concurrency: Option<usize>,
-}
-
-fn read_band(r: &Record) -> u8 {
-    let Some(t) = r.tree_footprint.as_ref() else {
-        return 3;
-    };
-    let Some(w) = t.sampled_work else {
-        return 3;
-    };
-    if t.incomplete_samples != 0
-        || t.work_samples < 3
-        || !t
-            .last_work_sample_run_ms
-            .zip(r.run_ms)
-            .is_some_and(|(last, run)| last <= run && run - last <= 250)
-    {
-        return 3;
-    }
-    match w.disk_read_bytes {
-        0 => 0,
-        1..=67_108_863 => 1,
-        _ => 2,
-    }
-}
-
-fn contextual_reports(contexts: BTreeMap<ContextKey, ContextEvidence>) -> Vec<ContextReport> {
-    let mut best = BTreeMap::<(SoloKey, u8), (usize, f64)>::new();
-    let mut rows = Vec::new();
-    for ((key, read, n), e) in contexts {
-        let count = e.recent.len();
-        let mut walls = e
-            .recent
-            .iter()
-            .filter(|r| r.2)
-            .map(|r| r.1)
-            .collect::<Vec<_>>();
-        let clean = walls.len();
-        let wall = median_optional(&mut walls);
-        // Avoid learning from widely varying samples, even if memory was clean.
-        let stable = walls
-            .first()
-            .zip(walls.last())
-            .is_some_and(|(lo, hi)| *lo > 0 && *hi as f64 <= *lo as f64 * 1.25);
-        let candidate =
-            wall.filter(|_| clean >= 3 && clean == count && stable && key.2 < 3 && read < 3);
-        let rate = candidate.map(|ms| n as f64 * 1000.0 / ms as f64);
-        let k = (key.clone(), read);
-        let baseline = best.get(&k).copied();
-        let ratio = rate.zip(baseline).map(|(r, (_, b))| r / b);
-        if let Some(r) = rate
-            && baseline.is_none_or(|(_, b)| r > b)
-        {
-            best.insert(k, (n, r));
-        }
-        let ((version, revision), label, band) = key;
-        rows.push(ContextReport {
-            label,
-            runtime_version: version,
-            runtime_revision: revision,
-            start_gpu_band: band_name(band),
-            sampled_read_band: [
-                "zero",
-                "positive_under_64_mib",
-                "at_least_64_mib",
-                "unknown",
-            ][read as usize],
-            concurrency: n,
-            recent_cohorts: count,
-            clean_cohorts: clean,
-            newest_finished_unix_ms: e.recent.last().unwrap().0,
-            median_wall_ms: wall,
-            candidate_wall_ms: candidate,
-            observed_jobs_per_second: rate,
-            throughput_ratio_vs_best_smaller: ratio,
-            best_smaller_concurrency: baseline.map(|(n, _)| n),
-        });
-    }
-    rows
 }
 
 #[derive(Default, Serialize)]
@@ -593,45 +483,5 @@ impl Interference {
         }
         report.recent_contextual_cohorts = contextual_reports(contexts);
         report
-    }
-}
-
-#[cfg(test)]
-mod context_tests {
-    use super::*;
-    #[test]
-    fn context_candidates_require_recent_clean_stable_matching_evidence() {
-        let key = (("v".to_string(), "r".to_string()), "a".to_string(), 0);
-        let mut m = BTreeMap::<ContextKey, ContextEvidence>::new();
-        let a = m.entry((key.clone(), 0, 1)).or_default();
-        a.add(0, 9999, false);
-        for i in 1..=5 {
-            a.add(i, 1000, true);
-        }
-        let b = m.entry((key.clone(), 0, 2)).or_default();
-        for i in 1..=3 {
-            b.add(i, 1200, true);
-        }
-        let c = m.entry((key.clone(), 2, 1)).or_default();
-        for i in 1..=3 {
-            c.add(i, 3000, true);
-        }
-        let d = m.entry((key.clone(), 0, 3)).or_default();
-        for (i, w) in [1300, 1300, 3000].into_iter().enumerate() {
-            d.add(i as u64, w, true);
-        }
-        let e = m.entry((key, 0, 4)).or_default();
-        e.add(1, 1400, true);
-        e.add(2, 1400, true);
-        e.add(3, 1400, false);
-        let rows = contextual_reports(m);
-        assert_eq!(rows[0].recent_cohorts, 5);
-        assert_eq!(rows[0].candidate_wall_ms, Some(1000));
-        assert_eq!(rows[1].candidate_wall_ms, Some(1200));
-        assert!((rows[1].throughput_ratio_vs_best_smaller.unwrap() - 2.0 / 1.2).abs() < 1e-9);
-        assert!(rows[2].candidate_wall_ms.is_none());
-        assert!(rows[3].candidate_wall_ms.is_none());
-        assert_eq!(rows[4].candidate_wall_ms, Some(3000));
-        assert!(rows[4].throughput_ratio_vs_best_smaller.is_none());
     }
 }
