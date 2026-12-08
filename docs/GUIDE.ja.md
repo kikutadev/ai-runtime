@@ -234,4 +234,4 @@ xcrun swiftc -O -I include benchmarks/stage_probe.swift target/release/libai_run
 ai-runtime run --try -- python3 benchmarks/stage_latency.py --runtime target/release/ai-runtime --probe target/benchmarks/stage-probe --repeats 5 --chunks 1 4 16 32
 ```
 
-外側の lease は他の協調ジョブとの排他用で、各試行は隔離した内側の lease を使用します。busy の場合は実験を開始しません。GPU driver の外部負荷は別途記録します。これは合成 Metal 処理であり実モデルの性能ではありません。
+外側の lease は他の協調ジョブとの排他用で、各試行は隔離した内側の lease を使用します。外部負荷なしの比較では busy の場合は実験を開始しません。外部推論と競合する条件を測る場合は外側の ai-runtime run --try -- を省いてベンチマークを直接実行します。内側の lease は維持します。外部ジョブは停止せず、GPU driver の外部負荷を別途記録し、排他条件の結果と混ぜません。これは合成 Metal 処理であり実モデルの性能ではありません。
