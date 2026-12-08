@@ -539,3 +539,90 @@ fn queue_overlap_includes_earlier_foreground_and_excludes_unfinished() {
     assert_eq!(overlap["no_recorded_foreground_overlap_ms"], 500);
     assert_eq!(overlap["top_foreground_runs"][0]["label"], "holder");
 }
+
+#[test]
+fn calibration_requires_clean_repeated_solo_evidence_and_uses_larger_parallel_peak() {
+    let s = Scratch::new();
+    assert!(
+        s.cmd()
+            .args([
+                "direct",
+                "--resource",
+                "cpu",
+                "--record",
+                "fixture",
+                "--",
+                "/usr/bin/true"
+            ])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let dir = s.0.join("history");
+    let mut row = s.records().pop().unwrap();
+    row["label"] = "candidate".into();
+    row["resource"] = "gpu".into();
+    row["source"] = "broker".into();
+    row["runtime_revision"] = "test-revision".into();
+    row["run_ms"] = 100.into();
+    row["at_start"]["memory_pressure_raw"] = 1.into();
+    row["at_start"]["swap_used_bytes"] = 100.into();
+    row["during_run"]["max_pressure_raw"] = 1.into();
+    row["during_run"]["first_swap_bytes"] = 100.into();
+    row["during_run"]["max_swap_bytes"] = 100.into();
+    row["during_run"]["first_swapout_pages"] = 10.into();
+    row["during_run"]["max_swapout_pages"] = 10.into();
+    row["broker_evidence"] =
+        serde_json::json!({"queue_reason_us":{},"gpu_children_at_start":1,"peak_gpu_children":1});
+    row["tree_footprint"] = serde_json::json!({"peak_sampled_sum_bytes":100*1048576,"largest_observed_lifetime_peak_bytes":90*1048576,"max_processes":1,"samples":4,"incomplete_samples":0,"total_sample_us":10,"max_sample_us":5});
+    let save = |name: &str, row: &Value| {
+        fs::write(dir.join(name), serde_json::to_vec(row).unwrap()).unwrap()
+    };
+    save("one.json", &row);
+    row["run_ms"] = 200.into();
+    save("two.json", &row);
+    let get = || s.history()["insights"]["profile_calibration"][0].clone();
+    assert_eq!(get()["accepted_solo_runs"], 2);
+    assert!(get()["trial_profile"].is_null());
+    row["run_ms"] = 300.into();
+    save("three.json", &row);
+    let mut parallel = row.clone();
+    parallel["broker_evidence"]["peak_gpu_children"] = 2.into();
+    parallel["tree_footprint"]["peak_sampled_sum_bytes"] = (300 * 1048576).into();
+    save("parallel.json", &parallel);
+    let profile = get();
+    assert_eq!(profile["accepted_solo_runs"], 3);
+    assert_eq!(profile["parallel_runs"], 1);
+    assert_eq!(
+        profile["trial_profile"],
+        serde_json::json!({"solo_ms":200,"peak_mib":640})
+    );
+    let mut bad = row.clone();
+    bad["during_run"]["max_swapout_pages"] = 11.into();
+    save("bad.json", &bad);
+    assert_eq!(get()["risk_runs"], 1);
+    assert!(get()["trial_profile"].is_null());
+    bad = row.clone();
+    bad["tree_footprint"]["incomplete_samples"] = 1.into();
+    save("bad.json", &bad);
+    assert_eq!(get()["missing_runs"], 1);
+    assert!(get()["trial_profile"].is_null());
+    bad = row.clone();
+    bad["state"] = "failed".into();
+    save("bad.json", &bad);
+    assert_eq!(get()["failed_started_runs"], 1);
+    assert!(get()["trial_profile"].is_null());
+    bad["runtime_revision"] = "other-revision".into();
+    save("bad.json", &bad);
+    let report = s.history();
+    let rows = report["insights"]["profile_calibration"]
+        .as_array()
+        .unwrap();
+    assert_eq!(rows.len(), 2);
+    assert!(
+        rows.iter()
+            .find(|r| r["runtime_revision"] == "test-revision")
+            .unwrap()["trial_profile"]
+            .is_object()
+    );
+}
