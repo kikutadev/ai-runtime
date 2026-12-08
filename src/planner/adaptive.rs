@@ -381,6 +381,7 @@ impl Policy {
         peak: Option<u64>,
         clean: Option<bool>,
         clean_solo: bool,
+        launch_peak_mib: Option<u64>,
     ) -> Option<MemoryAdaptation> {
         if !self.adaptive_memory {
             return None;
@@ -393,7 +394,7 @@ impl Policy {
                 .min(self.max_gpu_jobs)
         });
         let overrun = peak
-            .zip(before_peak)
+            .zip(before_peak.map(|m| m.min(launch_peak_mib.unwrap_or(m))))
             .is_some_and(|(b, m)| b > m.saturating_mul(1024 * 1024));
         let risk = clean == Some(false);
         let target = if overrun || risk {
@@ -507,11 +508,11 @@ mod tests {
         }"#,
         )
         .unwrap();
-        p.observe_memory(Some("a"), Some(32 * 1024 * 1024), Some(true), true)
+        p.observe_memory(Some("a"), Some(32 * 1024 * 1024), Some(true), true, None)
             .unwrap();
         p.drain_after_risk = false;
         for _ in 0..3 {
-            p.observe_memory(Some("a"), Some(32 * 1024 * 1024), Some(true), true)
+            p.observe_memory(Some("a"), Some(32 * 1024 * 1024), Some(true), true, None)
                 .unwrap();
         }
         assert_eq!(p.profiles["a"].max_cohort_jobs, Some(2));
@@ -570,5 +571,24 @@ mod tests {
         assert!(c.finish(&mut p, true, Some(2), Some(1000)).is_none());
         assert!(c.finish(&mut p, true, Some(2), Some(1000)).is_none());
         assert_eq!(p.recovery["a"].clean_cohorts, 0);
+    }
+    #[test]
+    fn launch_reservation_excess_is_not_hidden_by_a_siblings_correction() {
+        let mut p:Policy=serde_json::from_value(serde_json::json!({
+            "admission":"memory_first","adaptive_memory":true,"max_gpu_jobs":4,
+            "memory_budget_mib":1024,"profiles":{"a":{"solo_ms":1000,"peak_mib":512,"max_cohort_jobs":4}},"groups":[]
+        })).unwrap();
+        let event = p
+            .observe_memory(
+                Some("a"),
+                Some(96 * 1024 * 1024),
+                Some(true),
+                false,
+                Some(64),
+            )
+            .unwrap();
+        assert_eq!(event.reason, "reservation_exceeded");
+        assert_eq!(event.peak_mib_after, Some(512));
+        assert_eq!(event.cohort_limit_after, Some(1));
     }
 }

@@ -35,6 +35,8 @@ pub struct Profile {
     pub cache_timing: Option<CacheTiming>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parallel_overrun_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tail_peak_mib: Option<u64>,
 }
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -229,6 +231,9 @@ impl Policy {
                 || p.peak_mib == 0
                 || p.peak_mib > policy.memory_budget_mib
                 || p.max_cohort_jobs.is_some_and(|n| !(1..=8).contains(&n))
+                || p.tail_peak_mib.is_some_and(|m| {
+                    m == 0 || m >= p.peak_mib || policy.admission != Admission::MemoryFirst
+                })
                 || p.cache_files.len() > 8
                 || p.cache_files.iter().any(|f| !f.is_absolute())
                 || p.cache_files.iter().collect::<BTreeSet<_>>().len() != p.cache_files.len()
@@ -286,6 +291,7 @@ impl Policy {
         initial: Option<MemoryHeadroom>,
         current: Option<MemoryHeadroom>,
         allocated_credit_mib: u64,
+        released_mib: u64,
     ) -> Option<AdmissionBlock> {
         if classes.is_empty() || classes.len() > self.max_gpu_jobs {
             return Some("slot_limit".into());
@@ -305,6 +311,13 @@ impl Policy {
             };
             total = next;
         }
+        // Only running jobs may release a reservation; candidate remains full.
+        if released_mib > total.saturating_sub(candidate_peak)
+            || (released_mib > 0 && self.admission != Admission::MemoryFirst)
+        {
+            return Some("invalid_reservation_release".into());
+        }
+        total -= released_mib;
         if total > self.memory_budget_mib {
             return Some(AdmissionBlock::memory(
                 "memory_budget",
@@ -371,7 +384,7 @@ impl Policy {
         };
         if current.swap_bytes > initial.swap_bytes || current.swapouts > initial.swapouts {
             Some("swap_growth".into())
-        } else if self.live_reservation_credit_pct > 0 {
+        } else if self.live_reservation_credit_pct > 0 || released_mib > 0 {
             // Do not reuse stale initial free pages. Even with a discount,
             // charge all unconsumed reservations against current headroom.
             let cap = (total - candidate_peak)
@@ -411,7 +424,7 @@ impl Policy {
         current: Option<MemoryHeadroom>,
         credit: u64,
     ) -> Option<&'static str> {
-        self.admission_block(classes, initial, current, credit)
+        self.admission_block(classes, initial, current, credit, 0)
             .map(|b| b.reason)
     }
     /// Repeated identical workloads have comparable work per job. Avoid
@@ -808,7 +821,7 @@ mod tests {
             Some("swap_growth")
         );
         let blocked = p
-            .admission_block(&["a", "a", "a"], m(4000), m(1100), 0)
+            .admission_block(&["a", "a", "a"], m(4000), m(1100), 0, 0)
             .unwrap();
         assert_eq!(blocked.reason, "outstanding_reservation");
         let gap = blocked.shortfall.unwrap();
@@ -866,7 +879,7 @@ mod tests {
         }"#).unwrap();
         let mib = 1024 * 1024;
         let event = p
-            .observe_memory(Some("a"), Some(200 * mib), Some(true), true)
+            .observe_memory(Some("a"), Some(200 * mib), Some(true), true, None)
             .unwrap();
         assert_eq!(event.reason, "reservation_exceeded");
         assert_eq!(event.peak_mib_after, Some(512));
@@ -875,45 +888,47 @@ mod tests {
         assert_eq!(p.profiles["b"].max_cohort_jobs, Some(2));
         for _ in 0..2 {
             assert_eq!(
-                p.observe_memory(Some("a"), Some(220 * mib), Some(true), true)
+                p.observe_memory(Some("a"), Some(220 * mib), Some(true), true, None)
                     .unwrap()
                     .reason,
                 "requalification_progress"
             );
         }
         assert_eq!(
-            p.observe_memory(Some("a"), Some(220 * mib), None, true)
+            p.observe_memory(Some("a"), Some(220 * mib), None, true, None)
                 .unwrap()
                 .reason,
             "requalification_reset"
         );
         for n in 1..=3 {
             let e = p
-                .observe_memory(Some("a"), Some(220 * mib), Some(true), true)
+                .observe_memory(Some("a"), Some(220 * mib), Some(true), true, None)
                 .unwrap();
             assert_eq!(e.clean_solos, n);
         }
         assert_eq!(p.profiles["a"].max_cohort_jobs, Some(2));
         assert_eq!(p.profiles["a"].peak_mib, 512);
         let e = p
-            .observe_memory(Some("a"), Some(1200 * mib), Some(false), false)
+            .observe_memory(Some("a"), Some(1200 * mib), Some(false), false, None)
             .unwrap();
         assert!(e.reservation_unfunded);
         assert_eq!(p.profiles["a"].max_cohort_jobs, Some(1));
         for _ in 0..4 {
             assert!(
-                p.observe_memory(Some("a"), Some(220 * mib), Some(true), true)
+                p.observe_memory(Some("a"), Some(220 * mib), Some(true), true, None)
                     .is_none()
             );
         }
         assert_eq!(p.profiles["a"].max_cohort_jobs, Some(1));
         assert_eq!(p.profiles["a"].peak_mib, 512);
-        let e = p.observe_memory(None, None, Some(false), false).unwrap();
+        let e = p
+            .observe_memory(None, None, Some(false), false, None)
+            .unwrap();
         assert_eq!(e.reason, "pressure_or_swap");
         assert!(e.cohort_limit_after.is_none());
         assert_eq!(p.profiles.len(), 2);
         let e = p
-            .observe_memory(Some("b"), Some(10 * mib), Some(false), false)
+            .observe_memory(Some("b"), Some(10 * mib), Some(false), false, None)
             .unwrap();
         assert_eq!(e.reason, "pressure_or_swap");
         assert_eq!(p.profiles["b"].max_cohort_jobs, Some(1));
@@ -1016,5 +1031,31 @@ mod tests {
         assert!(f.admit(&order, &[1, 3], &[0, 2], true).is_empty());
         f.memory_budget_mib = 199;
         assert!(f.admit(&order, &[1, 2, 3], &[0], true).is_empty());
+    }
+    #[test]
+    fn tail_release_needs_current_headroom_and_preserves_caps() {
+        let policy: Policy = serde_json::from_value(serde_json::json!({
+            "admission":"memory_first","max_gpu_jobs":3,"memory_budget_mib":640,
+            "reserve_free_mib":0,"profiles":{"a":{"solo_ms":1000,"peak_mib":512,"tail_peak_mib":64},
+            "b":{"solo_ms":1000,"peak_mib":256}},"groups":[]
+        }))
+        .unwrap();
+        let m = |free_mib| {
+            Some(MemoryHeadroom {
+                free_mib,
+                cache_proxy_mib: 0,
+                swap_bytes: 0,
+                swapouts: 0,
+            })
+        };
+        let block = |current, release| {
+            policy
+                .admission_block(&["a", "b"], m(4096), m(current), 0, release)
+                .map(|b| b.reason)
+        };
+        assert_eq!(block(4096, 0), Some("memory_budget"));
+        assert_eq!(block(300, 448), Some("outstanding_reservation"));
+        assert_eq!(block(320, 448), None);
+        assert_eq!(block(4096, 513), Some("invalid_reservation_release"));
     }
 }

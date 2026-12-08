@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
-use std::os::unix::fs::{DirBuilderExt, FileTypeExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
@@ -201,6 +201,7 @@ struct Job {
     peak_rss: Option<u64>,
     evidence: BrokerEvidence,
     waiting: Option<(&'static str, Instant)>,
+    tail_seen: Option<Instant>,
 }
 impl Job {
     fn reservation_exceeded(&self, policy: &Policy) -> bool {
@@ -211,7 +212,50 @@ impl Job {
                 .as_ref()
                 .and_then(|c| policy.profiles.get(c))
                 .zip(self.recorder.as_ref())
-                .is_some_and(|(profile, recorder)| recorder.exceeds_reservation(profile.peak_mib))
+                .is_some_and(|(profile, recorder)| {
+                    recorder.exceeds_reservation(
+                        self.evidence
+                            .declared_peak_mib
+                            .unwrap_or(profile.peak_mib)
+                            .min(profile.peak_mib),
+                    )
+                })
+    }
+    fn observe_tail(&mut self) {
+        if self.evidence.tail_peak_mib.is_none() {
+            return;
+        }
+        if self.tail_seen.is_none() {
+            // The signal is an empty, private, per-job marker. Never read
+            // its contents. Engines are trusted to honor the contract.
+            if !fs::symlink_metadata(self.log_dir.join("memory-tail")).is_ok_and(|m| {
+                m.is_file()
+                    && m.len() == 0
+                    && m.uid() == unsafe { libc::geteuid() }
+                    && m.mode() & 0o077 == 0
+            }) {
+                return;
+            }
+            self.tail_seen = Some(Instant::now());
+        }
+        let Some(bytes) = self
+            .recorder
+            .as_ref()
+            .and_then(|r| r.footprint_since(self.tail_seen.unwrap()))
+        else {
+            return;
+        };
+        self.evidence
+            .observe_tail(bytes, self.started.map(|t| t.elapsed().as_millis() as u64));
+    }
+    fn tail_blocks(&self) -> bool {
+        self.evidence.tail_violation
+            || (self.evidence.tail_released_mib.is_some()
+                && self
+                    .recorder
+                    .as_ref()
+                    .and_then(|r| r.footprint_since(self.tail_seen.unwrap()))
+                    .is_none())
     }
     fn close_wait(&mut self, now: Instant) {
         if let Some((reason, since)) = self.waiting.take() {
@@ -291,15 +335,16 @@ impl Job {
         initial: Option<MemoryHeadroom>,
     ) -> io::Result<()> {
         if let Some(child) = &self.child {
+            let child_id = child.id();
             if let Some(recorder) = &mut self.recorder {
-                recorder.observe_child(child.id());
+                recorder.observe_child(child_id);
             }
+            self.observe_tail();
             // Exactly one reaper owns these children. wait4 obtains per-child
             // usage, unlike cumulative RUSAGE_CHILDREN in a long-lived broker.
             let mut raw = 0;
             let mut usage: libc::rusage = unsafe { std::mem::zeroed() };
-            let pid =
-                unsafe { libc::wait4(child.id() as i32, &mut raw, libc::WNOHANG, &mut usage) };
+            let pid = unsafe { libc::wait4(child_id as i32, &mut raw, libc::WNOHANG, &mut usage) };
             if pid == 0 {
                 return Ok(());
             }
@@ -408,6 +453,12 @@ fn launch(job: &mut Job, fd: i32, gpu_children: usize, sampler: &mut Sampler) ->
         job.resource == Resource::Gpu,
         job.resource == Resource::Cooperative,
     );
+    if job.evidence.tail_peak_mib.is_some() {
+        command.env(
+            "AI_RUNTIME_MEMORY_TAIL_SIGNAL",
+            job.log_dir.join("memory-tail"),
+        );
+    }
     if let Some(recorder) = &mut job.recorder {
         recorder.set_broker_evidence(job.evidence.clone());
     }
@@ -698,6 +749,7 @@ fn serve(dir: &Path, policy_path: Option<&Path>) -> io::Result<()> {
                                 peak_rss: None,
                                 evidence: BrokerEvidence::default(),
                                 waiting: Some(("scheduling", submitted)),
+                                tail_seen: None,
                             };
                             let view = job.view();
                             jobs.insert(id, job);
@@ -874,6 +926,7 @@ fn serve(dir: &Path, policy_path: Option<&Path>) -> io::Result<()> {
                         }
                     }
                     let mut allocated_credit = None;
+                    let mut released_mib = 0u64;
                     if resource == Resource::Gpu && running > 0 {
                         if let Some(reason) = host_risk.reason() {
                             mark_waiting(&mut jobs, resource, id, reason, true);
@@ -894,6 +947,18 @@ fn serve(dir: &Path, policy_path: Option<&Path>) -> io::Result<()> {
                             break;
                         }
 
+                        if jobs.values().any(|j| {
+                            j.resource == Resource::Gpu && j.child.is_some() && j.tail_blocks()
+                        }) {
+                            mark_waiting(
+                                &mut jobs,
+                                resource,
+                                id,
+                                "tail_reservation_unverified",
+                                true,
+                            );
+                            break;
+                        }
                         if policy.is_some_and(|p| jobs.values().any(|j| j.reservation_exceeded(p)))
                         {
                             mark_waiting(
@@ -928,11 +993,18 @@ fn serve(dir: &Path, policy_path: Option<&Path>) -> io::Result<()> {
                                     mark_waiting(&mut jobs, resource, id, reason, true);
                                     break;
                                 }
+                                released_mib = jobs
+                                    .values()
+                                    .filter(|j| j.resource == Resource::Gpu && j.child.is_some())
+                                    .filter_map(|j| j.evidence.tail_released_mib)
+                                    .fold(0u64, u64::saturating_add);
                                 let credit = if p.live_reservation_credit_pct > 0 {
                                     let credit = jobs
                                         .values()
                                         .filter(|j| {
-                                            j.resource == Resource::Gpu && j.child.is_some()
+                                            j.resource == Resource::Gpu
+                                                && j.child.is_some()
+                                                && j.evidence.tail_released_mib.is_none()
                                         })
                                         .map(|j| {
                                             p.allocation_credit_mib(
@@ -955,6 +1027,7 @@ fn serve(dir: &Path, policy_path: Option<&Path>) -> io::Result<()> {
                                         memory_at_group_start,
                                         current,
                                         credit,
+                                        released_mib,
                                     );
                                     classes.pop();
                                     block
@@ -968,7 +1041,7 @@ fn serve(dir: &Path, policy_path: Option<&Path>) -> io::Result<()> {
                                         p,
                                         selection_time,
                                         &classes,
-                                        (memory_at_group_start, current, credit),
+                                        (memory_at_group_start, current, credit, released_mib),
                                         block.reason,
                                     );
                                 }
@@ -1028,6 +1101,11 @@ fn serve(dir: &Path, policy_path: Option<&Path>) -> io::Result<()> {
                         job.evidence.declared_peak_mib = policy
                             .and_then(|p| p.profiles.get(job.evidence.class.as_deref()?))
                             .map(|profile| profile.peak_mib);
+                        job.evidence.tail_peak_mib = policy
+                            .and_then(|p| p.profiles.get(job.evidence.class.as_deref()?))
+                            .and_then(|p| p.tail_peak_mib);
+                        job.evidence.released_reservation_mib_at_start =
+                            (released_mib > 0).then_some(released_mib);
                         job.evidence.cache_at_start = policy
                             .and_then(|p| p.profiles.get(job.evidence.class.as_deref()?))
                             .filter(|p| !p.cache_files.is_empty())

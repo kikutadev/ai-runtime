@@ -206,6 +206,10 @@ struct Summary {
     bypassed_by_jobs: u64,
     backfill_over_estimate_runs: u64,
     live_reservation_credit_runs: u64,
+    tail_released_runs: u64,
+    tail_violation_runs: u64,
+    max_tail_released_mib: Option<u64>,
+    tail_assisted_admissions: u64,
     max_live_reservation_credit_mib: Option<u64>,
     reservations: BTreeMap<(String, u64), ReservationEvidence>,
     broker_queue_reason_us: BTreeMap<String, u64>,
@@ -330,6 +334,12 @@ pub fn report(root: &Path, since_hours: Option<u64>) -> io::Result<()> {
                 s.bypassed_runs += 1;
                 s.bypassed_by_jobs = s.bypassed_by_jobs.saturating_add(e.bypassed_by_jobs);
             }
+            if let Some(mib) = e.tail_released_mib {
+                s.tail_released_runs += 1;
+                s.max_tail_released_mib = s.max_tail_released_mib.max(Some(mib));
+            }
+            s.tail_violation_runs += u64::from(e.tail_violation);
+            s.tail_assisted_admissions += u64::from(e.released_reservation_mib_at_start.is_some());
             if let Some(credit) = e.live_reservation_credit_mib {
                 s.live_reservation_credit_runs += 1;
                 s.max_live_reservation_credit_mib =
@@ -594,6 +604,10 @@ pub fn report(root: &Path, since_hours: Option<u64>) -> io::Result<()> {
             "bypassed_by_jobs": s.bypassed_by_jobs,
             "backfill_over_estimate_runs": s.backfill_over_estimate_runs,
             "live_reservation_credit_runs": s.live_reservation_credit_runs,
+            "tail_released_runs":s.tail_released_runs,
+            "tail_violation_runs":s.tail_violation_runs,
+            "max_tail_released_mib":s.max_tail_released_mib,
+            "tail_assisted_admissions":s.tail_assisted_admissions,
             "max_live_reservation_credit_mib": s.max_live_reservation_credit_mib,
             "reservations": s.reservations.iter().map(|((class,mib), evidence)| serde_json::json!({
                 "class": class, "declared_peak_mib": mib, "evidence": evidence

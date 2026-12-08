@@ -54,6 +54,9 @@ pub(super) struct Candidate {
 }
 
 pub(super) fn clean_memory(r: &Record) -> Option<bool> {
+    if r.broker_evidence.as_ref().is_some_and(|e| e.tail_violation) {
+        return Some(false);
+    }
     let start = r.at_start.as_ref()?;
     let a = r.during_run.as_ref();
     // A confirmed risk must not disappear when another counter is missing.

@@ -121,6 +121,7 @@ pub(super) fn backfill_candidate(
         Option<crate::planner::MemoryHeadroom>,
         Option<crate::planner::MemoryHeadroom>,
         u64,
+        u64,
     ),
     reason: &'static str,
 ) -> BackfillSearch {
@@ -190,7 +191,7 @@ pub(super) fn backfill_candidate(
         let mut classes = running_classes.to_vec();
         classes.push(class);
         if policy
-            .admission_block(&classes, memory.0, memory.1, memory.2)
+            .admission_block(&classes, memory.0, memory.1, memory.2, memory.3)
             .is_some()
         {
             continue;
