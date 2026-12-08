@@ -2,7 +2,7 @@
 """Benchmark deterministic real engine artifacts, without embedding model-specific paths.
 
 Manifest: {"jobs":[{"id":"name","argv":["engine", "...", "{output}"],
-                    "suffix":".png"}]}. Each command must create exactly one
+                    "suffix":".png","arrival_ms":0}]}. Each command must create exactly one
 specified output, be repeatable and safe to run concurrently. The engine must
 honor AI_RUNTIME_COOPERATIVE=1 for cooperative trials.
 """
@@ -47,7 +47,11 @@ def run_case(runtime, jobs, root, mode, timeout):
     env = {**os.environ, "AI_RUNTIME_STATE_DIR": str(root / "state"),
            "AI_RUNTIME_COOPERATIVE": "0"}
     env.pop("AI_RUNTIME_GPU_LEASE_HELD", None)
+    start = time.perf_counter()
     def one(job):
+        arrival = start + job.get("arrival_ms", 0) / 1000
+        time.sleep(max(0, arrival - time.perf_counter()))
+        launched = time.perf_counter()
         artifact = root / (job["id"] + job["suffix"])
         argv = [arg.replace("{output}", str(artifact)) for arg in job["argv"]]
         command = ["/usr/bin/time", "-l", *argv]
@@ -56,20 +60,29 @@ def run_case(runtime, jobs, root, mode, timeout):
         elif mode == "cooperative":
             command = [runtime, "run", "--resource", "cooperative", "--", *command]
         row = timed(command, env, timeout)
+        finished = time.perf_counter()
         row["id"] = job["id"]
+        row["arrival_ms"] = job.get("arrival_ms", 0)
+        row["launch_ms"] = (launched - start) * 1000
+        row["response_ms"] = (finished - arrival) * 1000
+        row["completed_ms"] = (finished - start) * 1000
+        return row
+    if mode == "serial":
+        rows = [one(job) for job in sorted(jobs, key=lambda j: j.get("arrival_ms", 0))]
+    else:
+        with ThreadPoolExecutor(max_workers=len(jobs)) as pool:
+            rows = list(pool.map(one, jobs))
+    by_id = {job["id"]: job for job in jobs}
+    for row in rows:
+        job = by_id[row["id"]]
+        artifact = root / (job["id"] + job["suffix"])
         row["artifact_bytes"] = artifact.stat().st_size
         if row["artifact_bytes"] == 0:
             raise RuntimeError("empty artifact")
         with artifact.open("rb") as stream:
             row["sha256"] = hashlib.file_digest(stream, "sha256").hexdigest()
-        return row
-    start = time.perf_counter()
-    if mode == "serial":
-        rows = [one(job) for job in jobs]
-    else:
-        with ThreadPoolExecutor(max_workers=len(jobs)) as pool:
-            rows = list(pool.map(one, jobs))
-    return {"wall_ms_including_hash": (time.perf_counter()-start)*1000, "jobs": rows}
+    return {"wall_ms_including_hash": (time.perf_counter()-start)*1000,
+            "makespan_ms": max(row["completed_ms"] for row in rows), "jobs": rows}
 
 
 def main():
@@ -91,6 +104,9 @@ def main():
         if not isinstance(j,dict) or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}",j.get("id","")) or j["id"] in ids:
             p.error("invalid or duplicate job id")
         ids.add(j["id"])
+        delay = j.get("arrival_ms", 0)
+        if type(delay) is not int or not 0 <= delay <= 600000:
+            p.error("arrival_ms must be an integer in 0..600000")
         if not re.fullmatch(r"\.[A-Za-z0-9]{1,12}",j.get("suffix","")) or not isinstance(j.get("argv"),list) or not j["argv"] or not all(isinstance(a,str) and "\0" not in a for a in j["argv"]) or sum(a.count("{output}") for a in j["argv"]) != 1:
             p.error("invalid argv, suffix, or output placeholder")
     modes = list(dict.fromkeys(args.modes))
@@ -115,6 +131,8 @@ def main():
                 results[mode].append(row)
     exact = all(len(values)==1 for values in hashes.values())
     print(json.dumps({"repeats":args.repeats,"artifacts_exact":exact,
+                      "median_makespan_ms":{m:statistics.median(r["makespan_ms"] for r in rows) for m,rows in results.items()},
+                      "median_response_ms":{m:{j["id"]:statistics.median(next(x["response_ms"] for x in row["jobs"] if x["id"]==j["id"]) for row in rows) for j in jobs} for m,rows in results.items()},
                       "median_ms_including_hash":{m:statistics.median(r["wall_ms_including_hash"] for r in rows) for m,rows in results.items()},
                       "samples":results},indent=2))
     return 0 if exact else 1
