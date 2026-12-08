@@ -331,3 +331,5 @@ ai-runtime history
 同種の並列数を比較するには、同一argv・labelのジョブを異なるidで2〜8件用意し、既存の broker_parallel モードで各3回以上測ります。実際の同時数と時間は jobs / history の insights.interference.homogeneous_cohorts で確認します。profile の max_cohort_jobs はその構成を含む全GPUジョブ数の上限です。例えば軽量構成4・重い構成2とすると、軽量だけなら4、重い構成を含む場合は最大2となります。groups に同種の実測wall_msを登録すると、既存の小さい組に対する処理能力の改善が5%未満の場合、追加を抑制します。実測は [2〜4並列比較](assets/condition-concurrency-benchmark.json) を参照してください。
 
 上限を増やしても、要求件数と実際の同時数が一致するとは限りません。history の broker_evidence.admission_shortfalls は追加受付が拒否された理由別に必要量と利用可能量、最大不足を表示します。実測に基づく予約や圧力の制約を維持し、要求件数をGPUの飽和点として扱わないでください。[4〜8件投入の実測](assets/condition-saturation-benchmark.json)。
+
+設定を変更するときは、起動時のpolicyファイルをatomic renameで置き換え、`ai-runtime reload` を実行します。未完了ジョブがある場合は拒否されます。設定検証が失敗した場合も稼働中の設定は維持されるため、ファイルを修正または復元してください。ジョブIDやセッションは変わりません。historyの個別記録とjobsのbroker_evidence.policy_generationで適用世代を確認できます。 [6並列・予約方式の実測](assets/condition-reservation-benchmark.json)。

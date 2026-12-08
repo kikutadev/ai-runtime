@@ -28,3 +28,6 @@ footprint は正確な現在の物理占有量ではない。共有・圧縮・�
 
 ## 追補: 予約不足とGPU飽和の分離、常駐方式への移行
 4〜8件の投入では、6件以上の完全な同時実行を再現できなかった原因は主に cohort_headroom の不足でした。GPU飽和と誤認せず、判定に使った予約とheadroomの差を追加計測なしで記録します。[Metalの非同期I/O](https://developer.apple.com/documentation/metal/resource-loading) はストレージロードとGPU処理の重複、[Metal Compute](https://developer.apple.com/videos/play/tech-talks/10580/) は同一リソース共有による帯域削減を説明しています。別プロセスの複製を増やし続けるより、対応エンジンではモデルを常駐させ、重み共有と要求単位制御を比較する価値があります。[MLX-LM server](https://github.com/ml-explore/mlx-lm/blob/main/mlx_lm/server.py) のBatchGenerator、[llama.cpp server設計](https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README-dev.md) のslotとbatch処理を参照します。常駐APIの応答終了だけでGPU完了とみなさず、エンジン内部の完了・キャッシュ使用量・取消・異常時の回収を検証対象にします。
+
+## 追補: 予約割引の適用条件と重み共有
+6件同時投入では開始時予約・未消費予約の双方で6並列が成立し、割引額は0だったため、新方式の速度改善は証明できていません。既定値は変更せず、時間差投入で既確保分が観測された場合を次に比較します。Appleの[Metal memory footprint](https://developer.apple.com/documentation/metal/reducing-the-memory-footprint-of-metal-apps)ではMTLHeapによる割当再利用と破棄可能なリソースの指定、[Metal residency sets](https://developer.apple.com/documentation/metal/simplifying-gpu-resource-management-with-residency-sets)では作業集合の常駐制御が説明されています。[Zico](https://www.usenix.org/conference/atc21/presentation/lim)は訓練時の確保と解放のタイミングを利用してメモリを共有します。Metal版P-Image textは36層の重みを逐次読み込むため、全重みを常駐させるより、層ごとに複数要求で重みを共有するbatch処理を次の比較候補とします。要求ごとの完了・取消・出力品質・メモリピークを検証し、重み共有を単なるプロセス常駐と区別します。
