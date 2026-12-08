@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="920" height="300" viewBox="0 0 920 300" role="img" aria-labelledby="title desc">
+<title id="title">Metal and CPU workload completion times</title>
+<desc id="desc">Two synthetic jobs: process-wide GPU lease 211.66 milliseconds, direct unregulated parallel 124.37 milliseconds, cooperative broker 123.53 milliseconds. Lower is better.</desc>
+<rect width="920" height="300" rx="15" fill="#101b2b"/>
+<g font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Arial,sans-serif">
+  <text x="30" y="32" fill="#9bb0c7" font-size="11" font-weight="700" letter-spacing="1.8">MEASURED / M1 MAX · 32 GiB</text>
+  <text x="30" y="62" fill="#f0f5fb" font-size="24" font-weight="700">Coordinate GPU work. Overlap CPU work.</text>
+  <text x="30" y="85" fill="#9bb0c7" font-size="12">Two synthetic Metal + CPU jobs · median of 5 runs · lower is better</text>
+  <g fill="#edf3fb" font-size="14">
+    <text x="30" y="128">Process-wide lease</text>
+    <text x="30" y="173">Unregulated parallel</text>
+    <text x="30" y="218">Cooperative broker</text>
+  </g>
+  <g fill="#24364a">
+    <rect x="220" y="110" width="540" height="24" rx="4"/>
+    <rect x="220" y="155" width="540" height="24" rx="4"/>
+    <rect x="220" y="200" width="540" height="24" rx="4"/>
+  </g>
+  <rect x="220" y="110" width="519.53" height="24" rx="4" fill="#8295b0"/>
+  <rect x="220" y="155" width="305.27" height="24" rx="4" fill="#8295b0"/>
+  <rect x="220" y="200" width="303.21" height="24" rx="4" fill="#55d4ba"/>
+  <g fill="#edf3fb" font-size="15" font-weight="600" text-anchor="end">
+    <text x="890" y="128">211.66 ms</text>
+    <text x="890" y="173">124.37 ms</text>
+    <text x="890" y="218" fill="#8df3da">123.53 ms</text>
+  </g>
+  <line x1="30" y1="244" x2="890" y2="244" stroke="#34475b"/>
+  <text x="30" y="269" fill="#8df3da" font-size="15" font-weight="700">41.6% less time vs. process-wide lease</text>
+  <text x="890" y="269" text-anchor="end" fill="#9bb0c7" font-size="12">Synthetic workload, not AI inference speed.</text>
+  <text x="30" y="287" fill="#9bb0c7" font-size="11">No established advantage over unregulated parallel execution.</text>
+</g>
+</svg>
