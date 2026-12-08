@@ -1065,6 +1065,7 @@ fn serve(dir: &Path, policy: Option<&Policy>) -> io::Result<()> {
                         mark_waiting(&mut jobs, resource, id, "memory_pressure_or_missing", true);
                         break;
                     }
+                    let mut allocated_credit = None;
                     if resource == Resource::Gpu && running > 0 {
                         if policy.is_some_and(|p| jobs.values().any(|j| j.reservation_exceeded(p)))
                         {
@@ -1093,7 +1094,27 @@ fn serve(dir: &Path, policy: Option<&Policy>) -> io::Result<()> {
                                     } else {
                                         None
                                     };
-                                p.block_reason(&c, memory_at_group_start, current)
+                                let credit = if p.live_reservation_credit_pct > 0 {
+                                    let credit = jobs
+                                        .values()
+                                        .filter(|j| {
+                                            j.resource == Resource::Gpu && j.child.is_some()
+                                        })
+                                        .map(|j| {
+                                            p.allocation_credit_mib(
+                                                j.class.as_deref().unwrap_or(""),
+                                                j.recorder
+                                                    .as_ref()
+                                                    .map_or(0, Recorder::fresh_footprint_mib),
+                                            )
+                                        })
+                                        .fold(0u64, u64::saturating_add);
+                                    allocated_credit = Some(credit);
+                                    credit
+                                } else {
+                                    0
+                                };
+                                p.block_reason(&c, memory_at_group_start, current, credit)
                             }
                             _ => Some("unknown_class"),
                         };
@@ -1118,6 +1139,7 @@ fn serve(dir: &Path, policy: Option<&Policy>) -> io::Result<()> {
                     }
                     let job = jobs.get_mut(&id).unwrap();
                     if resource == Resource::Gpu {
+                        job.evidence.live_reservation_credit_mib = allocated_credit;
                         job.evidence.class = job.class.as_ref().filter(|c| valid_label(c)).cloned();
                         job.evidence.declared_peak_mib = policy
                             .and_then(|p| p.profiles.get(job.evidence.class.as_deref()?))

@@ -99,6 +99,8 @@ struct Summary {
     max_system_gpu_allocated_bytes: Option<u64>,
     max_system_pressure_raw: Option<u32>,
     broker_evidence_runs: u64,
+    live_reservation_credit_runs: u64,
+    max_live_reservation_credit_mib: Option<u64>,
     reservations: BTreeMap<(String, u64), ReservationEvidence>,
     broker_queue_reason_us: BTreeMap<String, u64>,
     successful_by_peak_gpu_children_ms: BTreeMap<usize, Vec<u64>>,
@@ -165,6 +167,11 @@ pub fn report(root: &Path, since_hours: Option<u64>) -> io::Result<()> {
             && let Some(e) = &r.broker_evidence
         {
             s.broker_evidence_runs += 1;
+            if let Some(credit) = e.live_reservation_credit_mib {
+                s.live_reservation_credit_runs += 1;
+                s.max_live_reservation_credit_mib =
+                    s.max_live_reservation_credit_mib.max(Some(credit));
+            }
             if let Some((class, mib)) = e.class.as_ref().zip(e.declared_peak_mib) {
                 s.reservations.entry((class.clone(), mib)).or_default().add(
                     r.state == "succeeded",
@@ -382,6 +389,8 @@ pub fn report(root: &Path, since_hours: Option<u64>) -> io::Result<()> {
         });
         let broker = serde_json::json!({
             "observed_runs": s.broker_evidence_runs,
+            "live_reservation_credit_runs": s.live_reservation_credit_runs,
+            "max_live_reservation_credit_mib": s.max_live_reservation_credit_mib,
             "reservations": s.reservations.iter().map(|((class,mib), evidence)| serde_json::json!({
                 "class": class, "declared_peak_mib": mib, "evidence": evidence
             })).collect::<Vec<_>>(),

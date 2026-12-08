@@ -107,6 +107,8 @@ pub struct Policy {
     #[serde(default)]
     pub cache_credit_pct: u8,
     #[serde(default)]
+    pub live_reservation_credit_pct: u8,
+    #[serde(default)]
     pub queue_order: QueueOrder,
     pub memory_budget_mib: u64,
     pub profiles: BTreeMap<String, Profile>,
@@ -128,6 +130,14 @@ impl Policy {
         }
         if policy.cache_credit_pct > 50 {
             return Err(invalid("cache_credit_pct must be 0..50"));
+        }
+        if policy.live_reservation_credit_pct > 50
+            || (policy.live_reservation_credit_pct > 0
+                && policy.admission != Admission::MemoryFirst)
+        {
+            return Err(invalid(
+                "live_reservation_credit_pct requires memory_first and 0..50",
+            ));
         }
         for (name, p) in &policy.profiles {
             if name.is_empty()
@@ -160,12 +170,22 @@ impl Policy {
             f64::INFINITY
         }
     }
+    /// Discount a fresh observed footprint, capped by the job reservation.
+    pub fn allocation_credit_mib(&self, class: &str, observed_mib: u64) -> u64 {
+        self.profiles.get(class).map_or(0, |p| {
+            observed_mib
+                .min(p.peak_mib)
+                .saturating_mul(u64::from(self.live_reservation_credit_pct))
+                / 100
+        })
+    }
     /// Additional GPU admission; classes end with the waiting candidate.
     pub fn block_reason(
         &self,
         classes: &[&str],
         initial: Option<MemoryHeadroom>,
         current: Option<MemoryHeadroom>,
+        allocated_credit_mib: u64,
     ) -> Option<&'static str> {
         if classes.is_empty() || classes.len() > self.max_gpu_jobs {
             return Some("slot_limit");
@@ -221,6 +241,14 @@ impl Policy {
         };
         if current.swap_bytes > initial.swap_bytes || current.swapouts > initial.swapouts {
             Some("swap_growth")
+        } else if self.live_reservation_credit_pct > 0 {
+            // Do not reuse stale initial free pages. Even with a discount,
+            // charge all unconsumed reservations against current headroom.
+            let cap = (total - candidate_peak)
+                .saturating_mul(u64::from(self.live_reservation_credit_pct))
+                / 100;
+            let outstanding = total_with_reserve.saturating_sub(allocated_credit_mib.min(cap));
+            (outstanding > current_free).then_some("outstanding_reservation")
         } else if total_with_reserve > cohort_free {
             Some("cohort_headroom")
         } else if candidate_with_reserve > current_free {
@@ -237,7 +265,7 @@ impl Policy {
         initial: Option<MemoryHeadroom>,
         current: Option<MemoryHeadroom>,
     ) -> bool {
-        self.block_reason(classes, initial, current).is_none()
+        self.block_reason(classes, initial, current, 0).is_none()
     }
 }
 fn eligible_classes(
@@ -534,6 +562,71 @@ mod tests {
         assert!(!p.allows(&["a", "a"], Some(sample), Some(depleted)));
     }
 
+    #[test]
+    fn outstanding_reservations_use_fresh_headroom_and_discounted_allocations() {
+        let mut p: Policy = serde_json::from_str(
+            r#"{
+            "admission":"memory_first","max_gpu_jobs":4,"reserve_free_mib":100,
+            "memory_budget_mib":4000,
+            "profiles":{"a":{"solo_ms":1000,"peak_mib":1000}},
+            "groups":[]
+        }"#,
+        )
+        .unwrap();
+        let m = |free_mib| {
+            Some(MemoryHeadroom {
+                free_mib,
+                cache_proxy_mib: 0,
+                swap_bytes: 10,
+                swapouts: 10,
+            })
+        };
+        // Old admission can reuse obsolete starting free memory even if
+        // neither running job has allocated its promised peak.
+        assert_eq!(p.block_reason(&["a", "a", "a"], m(4000), m(1100), 0), None);
+        p.live_reservation_credit_pct = 50;
+        assert_eq!(
+            p.block_reason(&["a", "a", "a"], m(4000), m(1100), 0),
+            Some("outstanding_reservation")
+        );
+        assert_eq!(p.allocation_credit_mib("a", 800), 400);
+        assert_eq!(p.allocation_credit_mib("a", 2000), 500);
+        assert_eq!(p.allocation_credit_mib("unknown", 2000), 0);
+        // Fresh allocations make room for a third job even when neither
+        // the initial nor the current headroom covers the entire peak sum.
+        p.live_reservation_credit_pct = 0;
+        assert_eq!(
+            p.block_reason(&["a", "a", "a"], m(2500), m(2300), 0),
+            Some("cohort_headroom")
+        );
+        p.live_reservation_credit_pct = 50;
+        assert_eq!(
+            p.block_reason(&["a", "a", "a"], m(2500), m(2300), 800),
+            None
+        );
+        // No credit for a missing/stale observation; cap even invalid input.
+        assert_eq!(
+            p.block_reason(&["a", "a", "a"], m(2500), m(2300), 0),
+            Some("outstanding_reservation")
+        );
+        assert_eq!(
+            p.block_reason(&["a", "a", "a"], m(4000), m(2099), u64::MAX),
+            Some("outstanding_reservation")
+        );
+        let swapped = Some(MemoryHeadroom {
+            swapouts: 11,
+            ..m(4000).unwrap()
+        });
+        assert_eq!(
+            p.block_reason(&["a", "a", "a"], m(4000), swapped, 1000),
+            Some("swap_growth")
+        );
+        p.memory_budget_mib = 2999;
+        assert_eq!(
+            p.block_reason(&["a", "a", "a"], m(4000), m(4000), 1000),
+            Some("memory_budget")
+        );
+    }
     #[test]
     fn exact_matching_beats_greedy() {
         let p = fixture().schedule().unwrap();

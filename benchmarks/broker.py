@@ -127,9 +127,11 @@ def main():
     p.add_argument("--reserve-free-mib", type=int, default=1024)
     p.add_argument("--cache-credit-pct", type=int, choices=range(1,51),
                    help="add a second memory-first policy with discounted cache headroom")
+    p.add_argument("--live-reservation-credit-pct", type=int, choices=range(1,51),
+                   help="compare live outstanding reservations against memory-first")
     args = p.parse_args()
-    if args.cache_credit_pct and not args.memory_first:
-        p.error("--cache-credit-pct requires --memory-first")
+    if (args.cache_credit_pct or args.live_reservation_credit_pct) and not args.memory_first:
+        p.error("memory credit options require --memory-first")
     if args.reserve_free_mib < 0 or (args.memory_first_budget_mib is not None and args.memory_first_budget_mib < 1):
         p.error("invalid memory budget or reserve")
     if not 3 <= args.repeats <= 20:
@@ -183,6 +185,10 @@ def main():
             if args.cache_credit_pct:
                 cache_policy = {**memory_policy, "cache_credit_pct": args.cache_credit_pct}
                 cache_first, _, _ = stack.enter_context(server(runtime, cache_policy))
+            if args.live_reservation_credit_pct:
+                live_policy = {**memory_policy, "cache_credit_pct": args.cache_credit_pct or 0,
+                               "live_reservation_credit_pct": args.live_reservation_credit_pct}
+                live_first, _, _ = stack.enter_context(server(runtime, live_policy))
         ipc = []
         cli = []
         for _ in range(100):
@@ -203,6 +209,8 @@ def main():
             modes["broker_memory_first"] = lambda: broker_batch(memory_first, workload, classes)
             if args.cache_credit_pct:
                 modes["broker_cache_first"] = lambda: broker_batch(cache_first, workload, classes)
+            if args.live_reservation_credit_pct:
+                modes["broker_live_reservation"] = lambda: broker_batch(live_first, workload, classes)
         results = {mode: [] for mode in modes}
         for _ in range(args.repeats):
             order = list(modes)
@@ -217,6 +225,7 @@ def main():
                 results[mode].append({"wall_ms": wall, "max_error": max_error,
                                       "queue_ms": [j["queue_ms"] for j in jobs] if jobs else None,
                                       "peak_parallel": peak_parallel(jobs),
+                                      "live_reservation_credit_mib": [j.get("broker_evidence",{}).get("live_reservation_credit_mib") for j in jobs] if jobs else None,
                                       "gpu_before": pre["gpu_busy_pct"], "gpu_after": post["gpu_busy_pct"],
                                       "free_before_bytes": pre.get("memory_free_bytes"),
                                       "free_after_bytes": post.get("memory_free_bytes"),
@@ -233,6 +242,7 @@ def main():
         "workload": "synthetic_metal" if args.probe else "synthetic_sleep_not_gpu",
         "policy": policy, "memory_first_policy": memory_policy if args.memory_first else None,
         "cache_first_policy": cache_policy if args.cache_credit_pct else None,
+        "live_reservation_policy": live_policy if args.live_reservation_credit_pct else None,
         "ipc": distribution(ipc), "cli": distribution(cli),
         "broker_rss_kib_idle": rss, "broker_rss_kib_after": rss_after,
         "results": {k: distribution([r["wall_ms"] for r in v]) for k,v in results.items()},

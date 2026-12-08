@@ -109,6 +109,8 @@ pub(crate) struct BrokerEvidence {
     pub class: Option<String>,
     #[serde(default)]
     pub declared_peak_mib: Option<u64>,
+    #[serde(default)]
+    pub live_reservation_credit_mib: Option<u64>,
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -266,6 +268,7 @@ pub struct Recorder {
     stop: Option<mpsc::Sender<()>>,
     sampler: Option<std::thread::JoinHandle<Aggregate>>,
     last_footprint_sample: Option<Instant>,
+    latest_complete_footprint_bytes: Option<u64>,
 }
 impl Recorder {
     pub fn new(root: &Path, label: &str, resource: &str) -> io::Result<Self> {
@@ -319,6 +322,7 @@ impl Recorder {
             stop: None,
             sampler: None,
             last_footprint_sample: None,
+            latest_complete_footprint_bytes: None,
         };
         recorder.persist()?;
         Ok(recorder)
@@ -336,6 +340,12 @@ impl Recorder {
         }
         self.last_footprint_sample = Some(now);
         let sample = crate::telemetry::tree_footprint(pid);
+        self.latest_complete_footprint_bytes =
+            if sample.incomplete || sample.root_lifetime_peak.is_none() {
+                None
+            } else {
+                sample.current_sum
+            };
         if let Some(peak) = sample.root_lifetime_peak {
             self.record.child_footprint_samples += 1;
             self.record.observed_child_peak_footprint_bytes = self
@@ -356,6 +366,16 @@ impl Recorder {
         tree.max_processes = tree.max_processes.max(sample.processes);
         tree.total_sample_us = tree.total_sample_us.saturating_add(sample.sample_us);
         tree.max_sample_us = tree.max_sample_us.max(sample.sample_us);
+    }
+    pub(crate) fn fresh_footprint_mib(&self) -> u64 {
+        if self
+            .last_footprint_sample
+            .is_some_and(|t| t.elapsed() <= Duration::from_millis(500))
+        {
+            self.latest_complete_footprint_bytes.unwrap_or(0) / (1024 * 1024)
+        } else {
+            0
+        }
     }
     pub(crate) fn exceeds_reservation(&self, declared_mib: u64) -> bool {
         self.record
