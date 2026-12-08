@@ -261,14 +261,24 @@ fn unfinished_kind(r: &Record) -> &'static str {
     "unknown"
 }
 
-fn persist_record(path: &Path, record: &Record) -> io::Result<()> {
+pub(crate) fn persist_json(path: &Path, record: &impl Serialize) -> io::Result<()> {
     // Private sibling temp + atomic rename for every state transition.
     // One writer at a time per record; the sampler joins before final write.
     // serde_json::to_writer emits many tiny writes. Serialize once, before
     // opening the file, then write the complete record in one operation.
     let mut bytes = serde_json::to_vec(record)?;
     bytes.push(b'\n');
-    let target = path.with_extension("pending");
+    if bytes.len() > 4 * 1024 * 1024 {
+        return Err(io::Error::other("state JSON too large"));
+    }
+    // A crash may leave the previous writer's temporary file. Use a
+    // process/sequence-specific sibling rather than blocking future writes.
+    static WRITE_SEQ: AtomicU64 = AtomicU64::new(0);
+    let target = path.with_extension(format!(
+        "{}.{}.pending",
+        std::process::id(),
+        WRITE_SEQ.fetch_add(1, Ordering::Relaxed)
+    ));
     let mut f = OpenOptions::new()
         .create_new(true)
         .write(true)
@@ -353,7 +363,7 @@ impl Recorder {
         Ok(recorder)
     }
     fn persist(&mut self) -> io::Result<()> {
-        persist_record(&self.path, &self.record)
+        persist_json(&self.path, &self.record)
     }
     pub(crate) fn observe_child(&mut self, pid: u32) {
         let now = Instant::now();
@@ -437,7 +447,7 @@ impl Recorder {
                             if last_checkpoint.elapsed() >= Duration::from_secs(10) {
                                 checkpoint.last_checkpoint_unix_ms = Some(now_ms());
                                 checkpoint.during_run = Some(agg.clone());
-                                if let Err(e) = persist_record(&path, &checkpoint) {
+                                if let Err(e) = persist_json(&path, &checkpoint) {
                                     eprintln!(
                                         "ai-runtime: could not checkpoint execution record: {e}"
                                     );
@@ -531,6 +541,19 @@ impl Recorder {
                 && tree.is_some_and(|t| t.samples >= 3 && t.incomplete_samples == 0);
             evidence.memory_adaptation =
                 policy.observe_memory(evidence.class.as_deref(), peak, clean, clean_solo);
+            if evidence.memory_adaptation.is_some() || policy.checkpoint_error {
+                let started = Instant::now();
+                let saved = policy.save_checkpoint();
+                if let Some(event) = &mut evidence.memory_adaptation {
+                    event.checkpoint_saved = Some(saved.is_ok());
+                    event.checkpoint_write_us = Some(started.elapsed().as_micros() as u64);
+                }
+                if let Err(e) = saved {
+                    eprintln!(
+                        "ai-runtime: adaptive checkpoint write failed; additional GPU admission disabled: {e}"
+                    );
+                }
+            }
         }
         self.set_broker_evidence(evidence.clone());
         self.persist()

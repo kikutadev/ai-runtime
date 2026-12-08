@@ -857,12 +857,14 @@ fn mark_waiting(
 }
 
 fn serve(dir: &Path, policy_path: Option<&Path>) -> io::Result<()> {
-    let mut active_policy = policy_path.map(Policy::load).transpose()?;
     let mut policy_generation = 1u64;
     let singleton = GpuLease::open_named(dir, "broker.lock")?;
     if !singleton.acquire(true)? {
         return Err(io::Error::other("broker already running"));
     }
+    let mut active_policy = policy_path
+        .map(|p| Policy::load_for_broker(p, dir))
+        .transpose()?;
     let path = dir.join(SOCKET);
     match fs::symlink_metadata(&path) {
         Ok(meta) if meta.file_type().is_socket() => fs::remove_file(&path)?,
@@ -1086,7 +1088,7 @@ fn serve(dir: &Path, policy_path: Option<&Path>) -> io::Result<()> {
                 Request::Policy => ok(match policy {
                     Some(p) => {
                         json!({"policy_generation":policy_generation,"adaptive_memory":p.adaptive_memory,
-                        "drain_after_risk":p.drain_after_risk,"max_gpu_jobs":p.max_gpu_jobs,
+                        "drain_after_risk":p.drain_after_risk,"checkpoint_error":p.checkpoint_error,"max_gpu_jobs":p.max_gpu_jobs,
                         "memory_budget_mib":p.memory_budget_mib,"profiles":p.profiles})
                     }
                     None => Value::Null,
@@ -1095,7 +1097,12 @@ fn serve(dir: &Path, policy_path: Option<&Path>) -> io::Result<()> {
                     if stopping || jobs.values().any(|j| !j.state.terminal()) {
                         error("reload requires an idle broker")
                     } else if let Some(path) = policy_path {
-                        match Policy::load(path) {
+                        match active_policy
+                            .as_mut()
+                            .filter(|p| p.checkpoint_error)
+                            .map_or(Ok(()), Policy::save_checkpoint)
+                            .and_then(|_| Policy::load_for_broker(path, dir))
+                        {
                             Ok(next) => {
                                 policy_generation = policy_generation.saturating_add(1);
                                 let result = ok(
@@ -1118,6 +1125,12 @@ fn serve(dir: &Path, policy_path: Option<&Path>) -> io::Result<()> {
                         error("jobs outstanding; cancel or wait first")
                     } else if stopping {
                         error("broker stopping")
+                    } else if let Err(e) = active_policy
+                        .as_mut()
+                        .filter(|p| p.checkpoint_error)
+                        .map_or(Ok(()), Policy::save_checkpoint)
+                    {
+                        error(format!("adaptive checkpoint not saved: {e}"))
                     } else {
                         stopping = true;
                         shutdown_reply = Some(reply);
@@ -1208,6 +1221,16 @@ fn serve(dir: &Path, policy_path: Option<&Path>) -> io::Result<()> {
                     }
                     let mut allocated_credit = None;
                     if resource == Resource::Gpu && running > 0 {
+                        if policy.is_some_and(|p| p.checkpoint_error) {
+                            mark_waiting(
+                                &mut jobs,
+                                resource,
+                                id,
+                                "adaptive_checkpoint_error",
+                                true,
+                            );
+                            break;
+                        }
                         if policy.is_some_and(|p| p.drain_after_risk) {
                             mark_waiting(&mut jobs, resource, id, "adaptive_cohort_drain", true);
                             break;

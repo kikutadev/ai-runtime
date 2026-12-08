@@ -2,7 +2,7 @@
 """Measure broker IPC, resident RSS and batch performance on macOS."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from itertools import combinations_with_replacement
 import json
 import os
@@ -28,8 +28,9 @@ def rpc(path, request):
 
 
 @contextmanager
-def server(runtime, policy=None):
-    with tempfile.TemporaryDirectory(prefix="air-bench-", dir="/tmp") as root:
+def server(runtime, policy=None, state_root=None):
+    with (tempfile.TemporaryDirectory(prefix="air-bench-", dir="/tmp")
+          if state_root is None else nullcontext(state_root)) as root:
         root = Path(root)
         path = root / "broker.sock"
         env = {**os.environ, "AI_RUNTIME_STATE_DIR": str(root)}

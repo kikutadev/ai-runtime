@@ -71,6 +71,22 @@ impl Broker {
             std::thread::sleep(Duration::from_millis(10));
         }
     }
+    fn restart(&mut self) {
+        self.shutdown();
+        self.child = Self::command(&self.dir)
+            .args(["serve", "--policy"])
+            .arg(self.dir.join("policy.json"))
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while !self.call(&["jobs"]).status.success() {
+            assert!(self.child.try_wait().unwrap().is_none());
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
     fn shutdown(&mut self) {
         assert_eq!(self.get(&["shutdown"])["stopped"], true);
         assert!(self.child.wait().unwrap().success());
@@ -1009,6 +1025,9 @@ fn adaptive_memory_raises_reservation_and_requalifies_from_real_footprints() {
     let corrected = event["peak_mib_after"].as_u64().unwrap();
     assert!((128..=512).contains(&corrected));
     assert_eq!(b.get(&["policy"])["profiles"]["a"]["max_cohort_jobs"], 1);
+    b.restart();
+    assert_eq!(b.get(&["policy"])["profiles"]["a"]["peak_mib"], corrected);
+    assert_eq!(b.get(&["policy"])["profiles"]["a"]["max_cohort_jobs"], 1);
     // Quarantine blocks even the known class b from joining a.
     let a = b.submit(&args);
     b.until(&a, "running");
@@ -1021,6 +1040,7 @@ fn adaptive_memory_raises_reservation_and_requalifies_from_real_footprints() {
         1
     );
     assert_eq!(b.get(&["wait", &other])["state"], "succeeded");
+    b.restart();
     for n in 2..=3 {
         let id = b.submit(&args);
         let row = b.get(&["wait", &id]);
@@ -1048,6 +1068,70 @@ fn adaptive_memory_raises_reservation_and_requalifies_from_real_footprints() {
         1
     );
     assert_eq!(b.get(&["reload"])["policy_generation"], 2);
-    assert_eq!(b.get(&["policy"])["profiles"]["a"]["peak_mib"], 1);
+    assert_eq!(b.get(&["policy"])["profiles"]["a"]["peak_mib"], corrected);
+    b.restart();
+    assert_eq!(b.get(&["policy"])["profiles"]["a"]["max_cohort_jobs"], 2);
+    assert_eq!(b.get(&["policy"])["profiles"]["a"]["peak_mib"], corrected);
+    // An explicit policy edit starts a new baseline; corrupt state refuses reload.
+    let policy_path = b.dir.join("policy.json");
+    let mut next: Value = serde_json::from_slice(&fs::read(&policy_path).unwrap()).unwrap();
+    next["profiles"]["a"]["peak_mib"] = 256.into();
+    fs::write(&policy_path, serde_json::to_vec(&next).unwrap()).unwrap();
+    assert_eq!(b.get(&["reload"])["policy_generation"], 2);
+    assert_eq!(b.get(&["policy"])["profiles"]["a"]["peak_mib"], 256);
+    let checkpoint = b.dir.join("adaptive-memory.json");
+    let saved = fs::read(&checkpoint).unwrap();
+    fs::write(&checkpoint, b"invalid").unwrap();
+    assert!(!b.call(&["reload"]).status.success());
+    assert_eq!(b.get(&["policy"])["profiles"]["a"]["peak_mib"], 256);
+    fs::write(checkpoint, saved).unwrap();
+    b.shutdown();
+}
+
+#[test]
+fn adaptive_checkpoint_write_failure_disables_additional_admission_until_saved() {
+    let policy = json!({"admission":"memory_first","adaptive_memory":true,"max_gpu_jobs":3,
+        "reserve_free_mib":0,"memory_budget_mib":512,
+        "profiles":{"a":{"solo_ms":1000,"peak_mib":1},
+                    "b":{"solo_ms":1000,"peak_mib":64}},"groups":[]});
+    let mut b = Broker::new(Some(policy));
+    if b.get(&["metrics"])["memory_pressure_raw"] != 1 {
+        b.shutdown();
+        return;
+    }
+    let path = b.dir.join("adaptive-memory.json");
+    let saved = fs::read(&path).unwrap();
+    fs::remove_file(&path).unwrap();
+    fs::create_dir(&path).unwrap();
+    let id = b.submit(&[
+        "--record",
+        "a",
+        "--",
+        "/usr/bin/python3",
+        "-c",
+        "import time; x=bytearray(32*1024*1024); x[::4096]=b'x'*8192; time.sleep(.8)",
+    ]);
+    let row = b.get(&["wait", &id]);
+    assert_eq!(
+        row["broker_evidence"]["memory_adaptation"]["checkpoint_saved"],
+        false
+    );
+    assert_eq!(b.get(&["policy"])["checkpoint_error"], true);
+    assert!(!b.call(&["shutdown"]).status.success());
+    let first = b.submit(&["--record", "b", "--", "/bin/sleep", ".5"]);
+    b.until(&first, "running");
+    let second = b.submit(&["--record", "b", "--", "/bin/sleep", ".1"]);
+    let row = b.get(&["job", &second]);
+    assert_eq!(row["state"], "queued");
+    assert_eq!(row["wait_reason"], "adaptive_checkpoint_error");
+    assert_eq!(b.get(&["wait", &first])["state"], "succeeded");
+    assert_eq!(b.get(&["wait", &second])["state"], "succeeded");
+    fs::remove_dir(&path).unwrap();
+    fs::write(&path, saved).unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    assert_eq!(b.get(&["reload"])["reloaded"], true);
+    assert_eq!(b.get(&["policy"])["checkpoint_error"], false);
+    assert_eq!(b.get(&["policy"])["profiles"]["a"]["max_cohort_jobs"], 1);
     b.shutdown();
 }

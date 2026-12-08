@@ -108,6 +108,9 @@ struct Summary {
     broker_evidence_runs: u64,
     backfilled_runs: u64,
     memory_adaptation_events: BTreeMap<String, u64>,
+    adaptive_checkpoint_writes: u64,
+    adaptive_checkpoint_failures: u64,
+    adaptive_checkpoint_max_write_us: Option<u64>,
     bypassed_runs: u64,
     bypassed_by_jobs: u64,
     backfill_over_estimate_runs: u64,
@@ -183,6 +186,14 @@ pub fn report(root: &Path, since_hours: Option<u64>) -> io::Result<()> {
         {
             s.broker_evidence_runs += 1;
             if let Some(a) = &e.memory_adaptation {
+                if let Some(saved) = a.checkpoint_saved {
+                    s.adaptive_checkpoint_writes += 1;
+                    s.adaptive_checkpoint_failures += u64::from(!saved);
+                }
+                s.adaptive_checkpoint_max_write_us = s
+                    .adaptive_checkpoint_max_write_us
+                    .max(a.checkpoint_write_us);
+
                 *s.memory_adaptation_events
                     .entry(a.reason.clone())
                     .or_default() += 1;
@@ -436,6 +447,9 @@ pub fn report(root: &Path, since_hours: Option<u64>) -> io::Result<()> {
             "observed_runs": s.broker_evidence_runs,
             "backfilled_runs": s.backfilled_runs,
             "memory_adaptation_events": s.memory_adaptation_events,
+            "adaptive_checkpoint_writes": s.adaptive_checkpoint_writes,
+            "adaptive_checkpoint_failures": s.adaptive_checkpoint_failures,
+            "adaptive_checkpoint_max_write_us": s.adaptive_checkpoint_max_write_us,
             "bypassed_runs": s.bypassed_runs,
             "bypassed_by_jobs": s.bypassed_by_jobs,
             "backfill_over_estimate_runs": s.backfill_over_estimate_runs,
