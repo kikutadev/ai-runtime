@@ -325,3 +325,5 @@ ai-runtime history
 ```
 
 同一broker経由で、直列と同時投入を交互に測定します。実際の重複数は履歴で確認します。既存ジョブがある場合は待機や競合が測定結果に含まれるため、負荷条件も記録してください。タイムアウト時は同期クライアントへ取消シグナルを送り、接続切断等で取消が完了しない場合は jobs を確認してください。[実測例](assets/condition-broker-benchmark.json)。
+
+長短混合の再現には、VAE/conditionの例の同一入力と設定を使い、manifest の VAE を arrival_ms: 0、condition を arrival_ms: 1000 にします。同じ broker_serial/broker_parallel モードで比較します。直列モードはクライアントで順次投入する基準のため、到着時刻からの応答時間にはクライアント側待機を含み、brokerの queue_ms とは異なります。時間差の実行観測は history の insights.interference.staggered_pairs を参照します。[長短混合の実測](assets/mixed-stage-broker-benchmark.json)。

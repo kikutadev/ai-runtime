@@ -19,3 +19,6 @@ footprint は正確な現在の物理占有量ではない。共有・圧縮・�
 
 ## 追補: 実測競合の抑制
 [Orion の公開実装](https://github.com/eth-easl/orion) は演算ごとの資源プロファイルを用いて協調します。[Netflix concurrency-limits](https://github.com/Netflix/concurrency-limits) は通信の輻輳制御を応用して並列度を調整します。前者をMetalに直接移植するのではなく、まず同一構成の単独と混合の実測を分離します。後者の単純な応答時間比は異種・長短混在ジョブにそのまま適用できません。明示された不利な組だけを memory_first でも除外し、未知組は容量・圧力条件内で試せるようにします。履歴の重複区間から比較候補を抽出し、同じ実行条件の反復を得るまでは自動適用しません。
+
+## 追補: 短い要求の応答と長い処理への干渉
+[NVIDIA Triton の iterative sequence batching](https://docs.nvidia.com/deeplearning/triton-inference-server/user-guide/docs/user_guide/batcher.html) は要求を反復境界で再スケジュールする方式です。[GSLICE](https://doi.org/10.1145/3419111.3421284) は応答時間制約を維持しながら資源配分・バッチを適応させます。[Apple Metal CPU/GPU synchronization](https://developer.apple.com/documentation/metal/synchronizing-cpu-and-gpu-work) の command buffer 完了境界・非同期投入を使えば、対応エンジンでは全プロセス単位より細かい制御を検証できます。まず既存の並列受付で長短混合の全完了・後続応答・先行時間を測り、同時開始と時間差開始の記録を分離します。短い要求を高速化しても先行処理が極端に遅くなる方式は採用しません。CUDA MPSやGPUカーネルの横断プリエンプションをMetalで利用できるとは仮定しません。
