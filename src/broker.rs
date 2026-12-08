@@ -23,7 +23,7 @@ use std::sync::{
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 mod admission;
-use admission::{BackfillSearch, backfill_candidate, mark_waiting};
+use admission::{BackfillSearch, backfill_candidate, mark_waiting, parallel_overrun, queue_rank};
 mod client;
 pub(crate) use client::command;
 
@@ -792,10 +792,6 @@ fn serve(dir: &Path, policy_path: Option<&Path>) -> io::Result<()> {
                             // Evaluate both jobs at the same instant. Keep priority
                             // and aging ahead of any predicted service time.
                             let now = selection_time;
-                            let rank = |j: &Job| {
-                                u64::from(j.priority)
-                                    + now.duration_since(j.submitted).as_secs() / 5
-                            };
                             let estimate = |j: &Job| {
                                 if resource == Resource::Gpu {
                                     policy.map_or(f64::INFINITY, |p| {
@@ -805,8 +801,8 @@ fn serve(dir: &Path, policy_path: Option<&Path>) -> io::Result<()> {
                                     f64::INFINITY
                                 }
                             };
-                            rank(a)
-                                .cmp(&rank(b))
+                            queue_rank(a, now)
+                                .cmp(&queue_rank(b, now))
                                 .then_with(|| estimate(b).total_cmp(&estimate(a)))
                                 .then_with(|| b.id.cmp(&a.id))
                         })
@@ -850,6 +846,10 @@ fn serve(dir: &Path, policy_path: Option<&Path>) -> io::Result<()> {
                                 "observed_reservation_exceeded",
                                 true,
                             );
+                            break;
+                        }
+                        if policy.is_some_and(|p| parallel_overrun(&mut jobs, p, Instant::now())) {
+                            mark_waiting(&mut jobs, resource, id, "parallel_overrun", true);
                             break;
                         }
                         let running_classes: Option<Vec<&str>> = jobs

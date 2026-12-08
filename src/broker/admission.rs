@@ -12,6 +12,52 @@ pub(super) struct BackfillSearch {
     pub cache_vetoes: Vec<u64>,
 }
 
+pub(super) fn queue_rank(j: &Job, now: Instant) -> u64 {
+    u64::from(j.priority) + now.saturating_duration_since(j.submitted).as_secs() / 5
+}
+
+/// Called only when a GPU candidate could occupy a free slot. Preserve
+/// running work and stop refilling until the overdue member finishes.
+pub(super) fn parallel_overrun(
+    jobs: &mut BTreeMap<u64, Job>,
+    policy: &Policy,
+    now: Instant,
+) -> bool {
+    let mut blocked = false;
+    for j in jobs
+        .values_mut()
+        .filter(|j| j.resource == Resource::Gpu && j.child.is_some())
+    {
+        let Some(threshold) = j
+            .class
+            .as_ref()
+            .and_then(|c| policy.profiles.get(c))
+            .and_then(|p| p.parallel_overrun_ms)
+        else {
+            continue;
+        };
+        let peak = j.evidence.peak_gpu_children.unwrap_or(0);
+        let Some(start) = j.started else {
+            continue;
+        };
+        let elapsed = now
+            .saturating_duration_since(start)
+            .as_millis()
+            .min(u64::MAX as u128) as u64;
+        if peak >= 2 && elapsed >= threshold {
+            blocked = true;
+            j.evidence
+                .parallel_overrun
+                .get_or_insert(crate::history::ParallelOverrun {
+                    threshold_ms: threshold,
+                    elapsed_ms: elapsed,
+                    peak_gpu_children: peak,
+                });
+        }
+    }
+    blocked
+}
+
 // Backfill is an opportunistic estimate, not a deadline reservation.
 // Keep the search bounded, and never bypass a higher-priority or aged head.
 pub(super) fn backfill_candidate(
@@ -66,7 +112,6 @@ pub(super) fn backfill_candidate(
     if !window.is_finite() || window <= 0.0 {
         return result;
     }
-    let rank = |j: &Job| u64::from(j.priority) + now.duration_since(j.submitted).as_secs() / 5;
     let mut probes = BTreeMap::new();
     // IDs follow submission order. Rank equality avoids jumping aged jobs.
     for j in jobs
@@ -76,7 +121,7 @@ pub(super) fn backfill_candidate(
                 && j.state == State::Queued
                 && j.resource == Resource::Gpu
                 && j.priority == h.priority
-                && rank(j) == rank(h)
+                && queue_rank(j, now) == queue_rank(h, now)
         })
         .take(16)
     {

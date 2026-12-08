@@ -192,6 +192,8 @@ struct Summary {
     broker_evidence_runs: u64,
     backfilled_runs: u64,
     backfill_cache_vetoed_runs: u64,
+    parallel_overrun_runs: u64,
+    parallel_overrun_max_elapsed_ms: Option<u64>,
     memory_adaptation_events: BTreeMap<String, u64>,
     cohort_adaptation_events: BTreeMap<String, u64>,
     cohort_adaptation_rejections: BTreeMap<String, u64>,
@@ -311,6 +313,12 @@ pub fn report(root: &Path, since_hours: Option<u64>) -> io::Result<()> {
                     .or_default() += 1;
             }
             s.backfill_cache_vetoed_runs += u64::from(e.backfill_cache_vetoed);
+            if let Some(overrun) = &e.parallel_overrun {
+                s.parallel_overrun_runs += 1;
+                s.parallel_overrun_max_elapsed_ms = s
+                    .parallel_overrun_max_elapsed_ms
+                    .max(Some(overrun.elapsed_ms));
+            }
             if let Some(backfill) = &e.backfilled {
                 s.backfilled_runs += 1;
                 s.backfill_over_estimate_runs +=
@@ -564,6 +572,8 @@ pub fn report(root: &Path, since_hours: Option<u64>) -> io::Result<()> {
             "observed_runs": s.broker_evidence_runs,
             "backfilled_runs": s.backfilled_runs,
             "backfill_cache_vetoed_runs": s.backfill_cache_vetoed_runs,
+            "parallel_overrun_runs":s.parallel_overrun_runs,
+            "parallel_overrun_max_elapsed_ms":s.parallel_overrun_max_elapsed_ms,
             "memory_adaptation_events": s.memory_adaptation_events,
             "cohort_adaptation_events": s.cohort_adaptation_events,
             "cohort_adaptation_rejections": s.cohort_adaptation_rejections,

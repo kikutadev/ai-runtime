@@ -1270,3 +1270,69 @@ fn cache_aware_backfill_uses_warm_cost_only_when_pages_are_resident() {
     assert_eq!(row["broker_evidence"]["backfill_cache_vetoed_runs"], 1);
     b.shutdown();
 }
+
+#[test]
+fn parallel_overrun_stops_refill_without_killing_running_work() {
+    let mut b = Broker::new(Some(json!({"admission":"memory_first","max_gpu_jobs":3,
+        "memory_budget_mib":512,"reserve_free_mib":0,"cache_credit_pct":25,
+        "profiles":{"long":{"solo_ms":200,"peak_mib":32,"parallel_overrun_ms":500},
+                    "short":{"solo_ms":100,"peak_mib":32}},"groups":[]})));
+    if b.get(&["metrics"])["memory_pressure_raw"] != 1 {
+        b.shutdown();
+        return;
+    }
+    let long = b.submit(&["--record", "long", "--", "/bin/sleep", "1.8"]);
+    b.until(&long, "running");
+    std::thread::sleep(Duration::from_millis(600));
+    // Long-running solo jobs must still allow a compatible first join.
+    let first = b.submit(&["--record", "short", "--", "/bin/sleep", ".2"]);
+    b.until(&first, "running");
+    let next = b.submit(&["--record", "short", "--", "/bin/sleep", ".1"]);
+    let deadline = Instant::now() + Duration::from_secs(1);
+    loop {
+        let row = b.get(&["job", &next]);
+        assert_eq!(row["state"], "queued");
+        if row["wait_reason"] == "parallel_overrun" {
+            break;
+        }
+        assert!(Instant::now() < deadline, "{row}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let r = b.get(&["wait", &first]);
+    assert_eq!(r["state"], "succeeded");
+    let r = b.get(&["job", &long]);
+    assert_eq!(r["state"], "running");
+    assert_eq!(
+        r["broker_evidence"]["parallel_overrun"]["threshold_ms"],
+        500
+    );
+    assert_eq!(
+        r["broker_evidence"]["parallel_overrun"]["peak_gpu_children"],
+        2
+    );
+    assert!(
+        r["broker_evidence"]["parallel_overrun"]["elapsed_ms"]
+            .as_u64()
+            .unwrap()
+            >= 500
+    );
+    assert_eq!(b.get(&["job", &next])["state"], "queued");
+    assert_eq!(b.get(&["wait", &long])["state"], "succeeded");
+    let r = b.get(&["wait", &next]);
+    assert_eq!(r["state"], "succeeded");
+    assert!(
+        r["broker_evidence"]["queue_reason_us"]["parallel_overrun"]
+            .as_u64()
+            .unwrap()
+            > 0
+    );
+    let h = b.get(&["history"]);
+    let g = h["groups"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|g| g["label"] == "long")
+        .unwrap();
+    assert_eq!(g["broker_evidence"]["parallel_overrun_runs"], 1);
+    b.shutdown();
+}

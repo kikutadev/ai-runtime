@@ -33,6 +33,8 @@ pub struct Profile {
     pub cache_files: Vec<std::path::PathBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cache_timing: Option<CacheTiming>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parallel_overrun_ms: Option<u64>,
 }
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -230,6 +232,13 @@ impl Policy {
                 || p.cache_files.len() > 8
                 || p.cache_files.iter().any(|f| !f.is_absolute())
                 || p.cache_files.iter().collect::<BTreeSet<_>>().len() != p.cache_files.len()
+                || p.parallel_overrun_ms.is_some_and(|ms| {
+                    !positive(ms as f64)
+                        || (ms as f64) < p.solo_ms
+                        || p.cache_timing
+                            .as_ref()
+                            .is_some_and(|t| (ms as f64) < t.cold_solo_ms)
+                })
                 || p.cache_timing.as_ref().is_some_and(|t| {
                     p.cache_files.is_empty()
                         || !positive(t.cold_solo_ms)

@@ -126,8 +126,18 @@ pub(crate) struct BrokerEvidence {
     pub bypassed_by_jobs: u64,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub backfill_cache_vetoed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parallel_overrun: Option<ParallelOverrun>,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub admission_shortfalls: std::collections::BTreeMap<String, crate::planner::MemoryShortfall>,
+}
+
+/// First observation that stopped additional GPU admission, not a timeout.
+#[derive(Clone, Serialize, Deserialize)]
+pub(crate) struct ParallelOverrun {
+    pub threshold_ms: u64,
+    pub elapsed_ms: u64,
+    pub peak_gpu_children: usize,
 }
 
 fn is_zero(n: &u64) -> bool {
