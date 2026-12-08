@@ -626,3 +626,121 @@ fn calibration_requires_clean_repeated_solo_evidence_and_uses_larger_parallel_pe
             .is_object()
     );
 }
+
+#[test]
+fn interference_uses_isolated_pairs_and_matched_solo_baselines() {
+    let s = Scratch::new();
+    assert!(
+        s.cmd()
+            .args([
+                "direct",
+                "--resource",
+                "cpu",
+                "--record",
+                "fixture",
+                "--",
+                "/usr/bin/true"
+            ])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let dir = s.0.join("history");
+    let mut row = s.records().pop().unwrap();
+    row["resource"] = "gpu".into();
+    row["source"] = "broker".into();
+    row["runtime_revision"] = "test-revision".into();
+    row["launcher_start_us"] = 1.into();
+    row["at_start"]["gpu_busy_pct"] = 10.into();
+    row["at_start"]["memory_pressure_raw"] = 1.into();
+    row["at_start"]["swap_used_bytes"] = 100.into();
+    row["during_run"]["max_pressure_raw"] = 1.into();
+    row["during_run"]["first_swap_bytes"] = 100.into();
+    row["during_run"]["max_swap_bytes"] = 100.into();
+    row["during_run"]["first_swapout_pages"] = 10.into();
+    row["during_run"]["max_swapout_pages"] = 10.into();
+    let put = |name: &str,
+               label: &str,
+               start: u64,
+               duration: u64,
+               peak: u64,
+               revision: &str,
+               load: u64| {
+        let mut r = row.clone();
+        r["label"] = label.into();
+        r["runtime_revision"] = revision.into();
+        r["at_start"]["gpu_busy_pct"] = load.into();
+        r["submitted_unix_ms"] = start.into();
+        r["started_unix_ms"] = start.into();
+        r["finished_unix_ms"] = (start + duration).into();
+        r["run_ms"] = duration.into();
+        r["broker_evidence"] = serde_json::json!({"queue_reason_us":{},"gpu_children_at_start":1,"peak_gpu_children":peak});
+        fs::write(dir.join(name), serde_json::to_vec(&r).unwrap()).unwrap();
+    };
+    for i in 0..3 {
+        let start = 10000 + i * 10000;
+        put(
+            &format!("solo-a-{i}.json"),
+            "a",
+            start,
+            1000,
+            1,
+            "test-revision",
+            10,
+        );
+        put(
+            &format!("solo-b-{i}.json"),
+            "b",
+            start + 2000,
+            1000,
+            1,
+            "test-revision",
+            10,
+        );
+        put(
+            &format!("pair-a-{i}.json"),
+            "a",
+            start + 4000,
+            1200,
+            2,
+            "test-revision",
+            10,
+        );
+        put(
+            &format!("pair-b-{i}.json"),
+            "b",
+            start + 4020,
+            1200,
+            2,
+            "test-revision",
+            90,
+        );
+    }
+    // A different revision and load band must not inflate the baseline.
+    put("other.json", "a", 50000, 10000, 1, "other-revision", 10);
+    put("high.json", "b", 70000, 10000, 1, "test-revision", 90);
+    // A chain with three participants is not an isolated pair.
+    put("chain-a.json", "a", 100000, 1000, 2, "test-revision", 10);
+    put("chain-b.json", "b", 100500, 1000, 2, "test-revision", 10);
+    put("chain-c.json", "b", 101100, 1000, 2, "test-revision", 10);
+    let report = s.history();
+    let evidence = &report["insights"]["interference"];
+    assert_eq!(evidence["other_cohorts"], 1);
+    let pair = &evidence["pairs"][0];
+    assert_eq!(pair["labels"], serde_json::json!(["a", "b"]));
+    assert_eq!(pair["pair_runs"], 3);
+    assert_eq!(pair["clean_pair_runs"], 3);
+    assert_eq!(pair["clean_solo_runs"], serde_json::json!([3, 3]));
+    assert_eq!(pair["median_wall_ms"], 1220);
+    assert_eq!(pair["median_overlap_ms"], 1180);
+    assert_eq!(pair["median_serial_ms"], 2000);
+    assert!((pair["observed_speedup"].as_f64().unwrap() - 2000.0 / 1220.0).abs() < 1e-9);
+    // A staggered arrival remains visible but must not support a speedup.
+    put("stagger-a.json", "a", 120000, 1000, 2, "test-revision", 10);
+    put("stagger-b.json", "b", 120500, 1000, 2, "test-revision", 10);
+    let report = s.history();
+    let pair = &report["insights"]["interference"]["pairs"][0];
+    assert_eq!(pair["pair_runs"], 4);
+    assert_eq!(pair["clean_pair_runs"], 3);
+    assert!(pair["observed_speedup"].is_null());
+}

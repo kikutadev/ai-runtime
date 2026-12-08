@@ -3,6 +3,7 @@
 //! distinguishable from completed ones.
 use crate::telemetry::{Sampler, Snapshot};
 mod calibration;
+mod interference;
 mod queue_overlap;
 mod report;
 pub use report::report;

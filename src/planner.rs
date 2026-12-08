@@ -214,6 +214,25 @@ impl Policy {
             ))
             .then_some("measured_policy");
         }
+        // Do not repeat a measured unprofitable combination merely because
+        // its memory fits. Unknown combinations remain eligible experiments.
+        let candidate = classes.last().unwrap();
+        if self.groups.iter().any(|group| {
+            group.classes.iter().any(|c| c == candidate)
+                && group.classes.iter().all(|c| {
+                    group.classes.iter().filter(|x| *x == c).count()
+                        <= classes.iter().filter(|x| **x == c.as_str()).count()
+                })
+                && group.wall_ms
+                    >= 0.95
+                        * group
+                            .classes
+                            .iter()
+                            .map(|c| self.profiles[c].solo_ms)
+                            .sum::<f64>()
+        }) {
+            return Some("measured_interference");
+        }
         let (Some(initial), Some(current)) = (initial, current) else {
             return Some("memory_telemetry_missing");
         };
@@ -626,6 +645,36 @@ mod tests {
             p.block_reason(&["a", "a", "a"], m(4000), m(4000), 1000),
             Some("memory_budget")
         );
+    }
+    #[test]
+    fn memory_first_vetoes_measured_bad_subgroups_but_explores_unknown() {
+        let p: Policy = serde_json::from_str(r#"{
+          "admission":"memory_first","max_gpu_jobs":4,"reserve_free_mib":0,
+          "memory_budget_mib":400,
+          "profiles":{"a":{"solo_ms":100,"peak_mib":100},"b":{"solo_ms":100,"peak_mib":100},"c":{"solo_ms":100,"peak_mib":100}},
+          "groups":[{"classes":["a","b"],"wall_ms":220},{"classes":["b","b"],"wall_ms":195},{"classes":["a","a"],"wall_ms":120}]
+        }"#).unwrap();
+        let m = Some(MemoryHeadroom {
+            free_mib: 1000,
+            cache_proxy_mib: 0,
+            swap_bytes: 0,
+            swapouts: 0,
+        });
+        assert_eq!(
+            p.block_reason(&["a", "b"], m, m, 0),
+            Some("measured_interference")
+        );
+        assert_eq!(
+            p.block_reason(&["c", "a", "b"], m, m, 0),
+            Some("measured_interference")
+        );
+        assert_eq!(
+            p.block_reason(&["b", "b"], m, m, 0),
+            Some("measured_interference")
+        );
+        assert_eq!(p.block_reason(&["a", "a"], m, m, 0), None);
+        assert_eq!(p.block_reason(&["b", "c"], m, m, 0), None);
+        assert_eq!(p.block_reason(&["a", "b", "c"], m, m, 0), None);
     }
     #[test]
     fn exact_matching_beats_greedy() {

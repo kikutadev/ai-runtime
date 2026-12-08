@@ -120,6 +120,7 @@ pub fn report(root: &Path, since_hours: Option<u64>) -> io::Result<()> {
     let mut unreadable = 0;
     let mut overlap = super::queue_overlap::QueueOverlap::default();
     let mut calibration = super::calibration::Calibration::default();
+    let mut interference = super::interference::Interference::default();
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
         if entry.path().extension().and_then(|e| e.to_str()) != Some("json") {
@@ -145,6 +146,7 @@ pub fn report(root: &Path, since_hours: Option<u64>) -> io::Result<()> {
             continue;
         }
         overlap.observe(&r, cutoff);
+        interference.observe(&r, cutoff);
         if cutoff.is_some_and(|c| r.submitted_unix_ms < c) {
             continue;
         }
@@ -492,7 +494,8 @@ pub fn report(root: &Path, since_hours: Option<u64>) -> io::Result<()> {
         "successful_memory_risk_groups":risk_groups,
         "reservation_exceeded_groups": reservation_exceeded_groups,
         "foreground_queue_overlap": overlap.summarize(),
-        "profile_calibration": calibration.summarize()
+        "profile_calibration": calibration.summarize(),
+        "interference": interference.summarize()
     });
     println!(
         "{}",

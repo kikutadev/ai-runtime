@@ -49,7 +49,7 @@ pub(super) struct Candidate {
     trial_profile: Option<TrialProfile>,
 }
 
-fn clean_memory(r: &Record) -> Option<bool> {
+pub(super) fn clean_memory(r: &Record) -> Option<bool> {
     let start = r.at_start.as_ref()?;
     let a = r.during_run.as_ref()?;
     let pressure = start.memory_pressure_raw?.max(a.max_pressure_raw?);

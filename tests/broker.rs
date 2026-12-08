@@ -774,3 +774,48 @@ fn run_streams_before_completion_without_duplicate_output() {
     assert_eq!(rx.into_iter().collect::<Vec<_>>(), ["last"]);
     b.shutdown();
 }
+
+#[test]
+fn memory_first_rejects_measured_interference_and_records_wait() {
+    let policy = json!({
+        "admission":"memory_first","max_gpu_jobs":3,"reserve_free_mib":0,
+        "memory_budget_mib":192,"cache_credit_pct":25,
+        "profiles":{"a":{"solo_ms":800,"peak_mib":64},"b":{"solo_ms":100,"peak_mib":64},"c":{"solo_ms":100,"peak_mib":64}},
+        "groups":[{"classes":["a","b"],"wall_ms":950}]
+    });
+    let mut b = Broker::new(Some(policy));
+    if b.get(&["metrics"])["memory_pressure_raw"] != 1 {
+        b.shutdown();
+        return;
+    }
+    let marker = b.dir.join("release");
+    let a = b.submit(&[
+        "--record",
+        "a",
+        "--",
+        "/bin/sh",
+        "-c",
+        "i=0; while [ ! -e \"$1\" ]; do i=$((i+1)); [ $i -lt 150 ] || exit 9; sleep .02; done",
+        "sh",
+        marker.to_str().unwrap(),
+    ]);
+    b.until(&a, "running");
+    let candidate = b.submit(&["--record", "b", "--", "/bin/sleep", ".1"]);
+    std::thread::sleep(Duration::from_millis(80));
+    let row = b.get(&["job", &candidate]);
+    assert_eq!(row["state"], "queued");
+    assert_eq!(row["wait_reason"], "measured_interference");
+    fs::write(marker, b"").unwrap();
+    let first = b.get(&["wait", &a]);
+    let second = b.get(&["wait", &candidate]);
+    assert_eq!(first["state"], "succeeded");
+    assert_eq!(second["state"], "succeeded");
+    assert!(second["started_us"].as_u64().unwrap() >= first["ended_us"].as_u64().unwrap());
+    assert!(
+        second["broker_evidence"]["queue_reason_us"]["measured_interference"]
+            .as_u64()
+            .unwrap()
+            >= 50_000
+    );
+    b.shutdown();
+}
