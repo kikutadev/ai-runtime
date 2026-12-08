@@ -31,3 +31,6 @@ footprint は正確な現在の物理占有量ではない。共有・圧縮・�
 
 ## 追補: 予約割引の適用条件と重み共有
 6件同時投入では開始時予約・未消費予約の双方で6並列が成立し、割引額は0だったため、新方式の速度改善は証明できていません。既定値は変更せず、時間差投入で既確保分が観測された場合を次に比較します。Appleの[Metal memory footprint](https://developer.apple.com/documentation/metal/reducing-the-memory-footprint-of-metal-apps)ではMTLHeapによる割当再利用と破棄可能なリソースの指定、[Metal residency sets](https://developer.apple.com/documentation/metal/simplifying-gpu-resource-management-with-residency-sets)では作業集合の常駐制御が説明されています。[Zico](https://www.usenix.org/conference/atc21/presentation/lim)は訓練時の確保と解放のタイミングを利用してメモリを共有します。Metal版P-Image textは36層の重みを逐次読み込むため、全重みを常駐させるより、層ごとに複数要求で重みを共有するbatch処理を次の比較候補とします。要求ごとの完了・取消・出力品質・メモリピークを検証し、重み共有を単なるプロセス常駐と区別します。
+
+## 追補: 異種混合の個別遅延と層重み共有
+[FlexGen (ICML 2023)](https://proceedings.mlr.press/v202/sheng23a.html) は層重みの再利用とロード順序を工夫し、容量制約下のスループットを高めます。Appleの[Metal Compute](https://developer.apple.com/videos/play/tech-talks/10580/)も同一リソース共有による帯域削減を説明しています。P-Imageのテキストエンコーダーでは層ごとに重みを読み込み、各要求固有のattentionを実行するため、層重みだけを共有する方式を候補にします。要求間のattention混入を防ぎ、個別出力の一致を検証する必要があります。今回はエンジンを改変せず、Illustriousとの混合実行を検証しました。全完了の改善だけで個別遅延を隠さないよう、同負荷帯の単独と混合の実行時間をクラス別に表示します。

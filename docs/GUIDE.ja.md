@@ -333,3 +333,5 @@ ai-runtime history
 上限を増やしても、要求件数と実際の同時数が一致するとは限りません。history の broker_evidence.admission_shortfalls は追加受付が拒否された理由別に必要量と利用可能量、最大不足を表示します。実測に基づく予約や圧力の制約を維持し、要求件数をGPUの飽和点として扱わないでください。[4〜8件投入の実測](assets/condition-saturation-benchmark.json)。
 
 設定を変更するときは、起動時のpolicyファイルをatomic renameで置き換え、`ai-runtime reload` を実行します。未完了ジョブがある場合は拒否されます。設定検証が失敗した場合も稼働中の設定は維持されるため、ファイルを修正または復元してください。ジョブIDやセッションは変わりません。historyの個別記録とjobsのbroker_evidence.policy_generationで適用世代を確認できます。 [6並列・予約方式の実測](assets/condition-reservation-benchmark.json)。
+
+複数ファイルを出力するエンジンは、manifest の各jobに artifact_suffixes を指定できます。例: suffix が .out、artifact_suffixes が ["-positive-context.f32","-positive-pooled.f32"] なら、{output} を共通prefixとして、指定した2ファイルを比較します。各ファイルのサイズ・SHA-256と順序付き集合のハッシュを記録し、可変の計測JSON等は比較対象から明示的に除きます。異種組の個別実行時間の比較は history の insights.interference.pairs[].member_timing を参照します。[実測例](assets/cross-engine-condition-benchmark.json)。
