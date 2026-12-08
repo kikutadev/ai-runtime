@@ -74,3 +74,7 @@ footprint は正確な現在の物理占有量ではない。共有・圧縮・�
 ## 追補: プロセスfootprintとGPU割当の観測差
 
 Qwen2.5-0.5B Q4_K_MのGPU単独3試行では、プロセスツリーの観測ピークは約101〜107MiB、ホストGPU割当は開始前から約1.06〜1.08GiB増加しました。Metalのホスト全体割当と個別プロセスのphysical footprintは別の量であり、足し合わせても正確なユニファイドメモリ使用量にはなりません。予約の過小評価を避けるため、オフラインの試験候補は既存のfootprint由来予約と正常なbroker単独時のGPU割当増分由来予約の最大値を使います。外部利用者が混ざる可能性があるため、ホスト増分からオンラインで個別予算を増減させず、両方の推定値と観測件数を提示します。既存の圧力・swap・実行中の予約監視は変更しません。推論競合は[Understanding GPU Resource Interference One Level Deeper](https://doi.org/10.1145/3772052.3772270)のように複数資源の感度を区別して評価する必要があり、[REEF](https://www.usenix.org/conference/osdi22/presentation/han)のプリエンプション機構がそのままMetalで利用できるとは仮定しません。
+
+## 追補: 共有ホスト観測とリスク保持
+
+[NVIDIA DCGMの共有収集](https://docs.nvidia.com/datacenter/dcgm/latest/learn/getting-started-for-application-developers/index.html) と [Linux PSI](https://kernel.org/doc/html/v6.7/accounting/psi.html) の累積圧迫の考え方を参考に、ホスト全体の同じ観測をジョブごとに繰り返す方式を廃止する。既存broker watchdogと境界観測を用い、瞬間値が正常化しても確認済みのリスクを稼働中コホート内で保持する。別サービスや永続的な全体上限の縮退は導入しない。macOSの観測指標はLinux PSIと同一ではない。同期checkpointが受付に与える影響と、実GPU性能・観測間の短い圧迫は追加検証が必要。

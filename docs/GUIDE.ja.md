@@ -363,3 +363,5 @@ CPU限定の診断にはrunの--resource cpuとスクリプトの--cpuを両方�
 engine.pyのmanifestでは、LLMジョブのargvに上記スクリプトと--output {output}、suffixに.txt、numeric_metrics_suffixに.metrics.jsonを指定します。画像ジョブと同じmanifestに入れ、--modes broker_serial broker_parallel --repeats 3で比較します。数値sidecarは成果物ハッシュから除外し、中央値と観測数をモード別に集計します。live brokerで実並列になるには実測で校正済みの登録クラスが必要です。未登録クラスを使った比較は実並列数を確認してください。サブプロセスを持つラッパーはtime -lの親プロセスの値だけで予約を決めず、historyのツリー観測値を使用してください。
 
 GPU使用率が高い場合は `ai-runtime status` と `ai-runtime metrics --samples 12 --interval-ms 250` を比較してください。brokerにGPUジョブがなくても高い場合は外部負荷があり得ます。gpu_last_submission_process/PIDは直近送信元のヒントです。個別GPU時間の詳細計測には権限のある環境でpowermetricsの--samplers tasks --show-process-gpuやMetal System Traceを使用します。プロセス名だけで停止を判断しないでください。
+
+共有ホスト観測の比較は `python3 benchmarks/shared_sampling.py --before /path/to/old/ai-runtime --after target/release/ai-runtime` で再現できます。GPUタグ付きCPU sleepの6並列を各3回比較し、スレッド数・RSS・記録の観測数を確認します。実GPUの推論速度比較ではありません。稼働中のコホートで確認されたホストリスクは `ai-runtime policy` のobserved_host_riskと後続の待機理由を確認してください。

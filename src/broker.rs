@@ -736,7 +736,7 @@ fn serve(dir: &Path, policy_path: Option<&Path>) -> io::Result<()> {
                 Request::Policy => ok(match policy {
                     Some(p) => {
                         json!({"policy_generation":policy_generation,"adaptive_memory":p.adaptive_memory,
-                        "drain_after_risk":p.drain_after_risk,"checkpoint_error":p.checkpoint_error,"max_gpu_jobs":p.max_gpu_jobs,
+                        "drain_after_risk":p.drain_after_risk,"checkpoint_error":p.checkpoint_error,"observed_host_risk":host_risk.reason(),"max_gpu_jobs":p.max_gpu_jobs,
                         "memory_budget_mib":p.memory_budget_mib,"profiles":p.profiles})
                     }
                     None => Value::Null,
@@ -857,11 +857,21 @@ fn serve(dir: &Path, policy_path: Option<&Path>) -> io::Result<()> {
                         mark_waiting(&mut jobs, resource, id, "slot_limit", true);
                         break;
                     }
-                    if jobs.values().any(|j| j.child.is_some())
-                        && !crate::telemetry::pressure_normal()
-                    {
-                        mark_waiting(&mut jobs, resource, id, "memory_pressure_or_missing", true);
-                        break;
+                    if jobs.values().any(|j| j.child.is_some()) {
+                        let pressure = crate::telemetry::memory_pressure_raw();
+                        if resource == Resource::Gpu && running > 0 {
+                            host_risk.observe_pressure(pressure);
+                        }
+                        if pressure != Some(1) {
+                            mark_waiting(
+                                &mut jobs,
+                                resource,
+                                id,
+                                "memory_pressure_or_missing",
+                                true,
+                            );
+                            break;
+                        }
                     }
                     let mut allocated_credit = None;
                     if resource == Resource::Gpu && running > 0 {
@@ -913,6 +923,11 @@ fn serve(dir: &Path, policy_path: Option<&Path>) -> io::Result<()> {
                                     } else {
                                         None
                                     };
+                                host_risk.observe_headroom(current, memory_at_group_start);
+                                if let Some(reason) = host_risk.reason() {
+                                    mark_waiting(&mut jobs, resource, id, reason, true);
+                                    break;
+                                }
                                 let credit = if p.live_reservation_credit_pct > 0 {
                                     let credit = jobs
                                         .values()

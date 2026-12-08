@@ -26,7 +26,7 @@ exec でコマンドに置き換えるため、argv・stdio・終了コード・
 
 ### ローカル broker
 
-`serve [--policy PROFILE.json]` は Unix domain socket を使う同一 UID 専用のフォアグラウンドサーバーです。状態ディレクトリの broker.lock で多重起動を防ぎます。ソケットは所有者のみアクセス可能で、接続相手の UID を照合します。JSON Lines で1接続1要求・1応答、フレーム最大1 MiB、接続上限64です。受信・返信は接続ごとのスレッド、実行判断と子プロセス管理は単一 kqueue event loop で処理します。待機中の空ループはなく、基盤外の lease 競合と取消エスカレーション時に50 msの再確認、子が稼働中は1秒の通知欠落対策を行います。
+`serve [--policy PROFILE.json]` は Unix domain socket を使う同一 UID 専用のフォアグラウンドサーバーです。状態ディレクトリの broker.lock で多重起動を防ぎます。ソケットは所有者のみアクセス可能で、接続相手の UID を照合します。JSON Lines で1接続1要求・1応答、フレーム最大1 MiB、接続上限64です。受信・返信は接続ごとのスレッド、実行判断と子プロセス管理は単一 kqueue event loop で処理します。待機中の空ループはなく、基盤外の lease 競合と取消エスカレーション時に50 msの再確認、子が稼働中は250msの通知欠落対策を行います。
 
 `submit [--resource gpu|cpu|cooperative] [--priority 0..9] [--class CLASS] [--record LABEL] -- COMMAND [ARGS...]` はジョブ ID を返します。argv と submit 時の cwd を使用し、シェル解釈はしません。broker 起動時の環境変数を継承します（クライアント環境は転送しません）。UTF-8 の argv が必要です。stdin は null で、stdout/stderr は状態ディレクトリ内のセッション別・ジョブ別ログ（ディレクトリ0700、ログ0600）に保存します。jobs / job ID / wait ID / cancel ID / shutdown を利用できます。wait はイベントで応答し、終了コードを返します。シグナル終了は128+signal、取消時のCLI終了コードは130です（JSON内には実際の子の終了状態を残します）。ID はセッション内のみ有効です。履歴と待ち行列の合計上限は256で、満杯時は古い完了履歴から除外し、ログは残します。待機要求は最大48件です。待機接続は250ms間隔で切断を検出し、新規 wait の受付時に切断済み waiter を除去します。接続の切断はジョブの取消ではありません。wait client は応答まで双方向接続を維持し、追加フレームを送らないようにします。
 
@@ -52,7 +52,7 @@ cooperative と CPU は同じ2枠を共有し、broker は cooperative の全プ
 
 `direct --record LABEL -- COMMAND ...` は既存の supervisor を利用し、通常 GPU lease を親で保持します。子にも FD を継承させるため、親の SIGKILL 時に子が FD を保持していれば lease は残ります。子による FD の閉鎖・独立した子孫の完全な管理は保証しません。元の argv、cwd、環境、stdio、終了コード/シグナルを維持します。追加の自動並列化は行いません。通常 GPU direct が inherited lease marker を検出した場合は二重取得せずエラーにします。記録なしの direct は exec 方式です。
 
-state directory の history/ に、label（1〜96文字の非機密 ASCII 英数字・._-）、resource、source（foreground/broker）をキーとする実行記録を1件1ファイルで作ります。schema 1、ランタイムのバージョンと任意のビルドrevision、時刻、待機/実行時間、終了コード/シグナル、状態、RUSAGE_CHILDREN のピーク RSS、受付前および lease 取得後・子起動前の GPU/圧力/swap、実行中に約1秒間隔で観測したシステム全体の GPU/CPU 使用率の合計・件数・最大、GPUメモリ・圧力・swap の観測最大を記録します。プロンプト・argv・cwd・環境値・出力内容は記録しません。queued/running/terminal と約10秒間隔の checkpoint を private な一時ファイルから atomic rename で公開します。fsync はファイルに対して行い、電源喪失時の完全な永続性は保証しません。最後の書き込み失敗は警告し、子の終了状態を変えません。
+state directory の history/ に、label（1〜96文字の非機密 ASCII 英数字・._-）、resource、source（foreground/broker）をキーとする実行記録を1件1ファイルで作ります。schema 1、ランタイムのバージョンと任意のビルドrevision、時刻、待機/実行時間、終了コード/シグナル、状態、RUSAGE_CHILDREN のピーク RSS、受付前および lease 取得後・子起動前の GPU/圧力/swap、実行中に観測したシステム全体（foregroundは約1秒間隔、brokerは既存250ms watchdogと開始・終了境界の共有観測）の GPU/CPU 使用率の合計・件数・最大、GPUメモリ・圧力・swap の観測最大を記録します。プロンプト・argv・cwd・環境値・出力内容は記録しません。queued/running/terminal と約10秒間隔の checkpoint を private な一時ファイルから atomic rename で公開します。fsync はファイルに対して行い、電源喪失時の完全な永続性は保証しません。最後の書き込み失敗は警告し、子の終了状態を変えません。
 
 未完了の記録は成功扱いせず、起動元 PID と生成時刻の照合で active（起動元生存）、orphaned（起動元消滅/別プロセス）、unknown（旧記録・取得不能）を区別します。active は推論実行中の証明ではなく、自動再起動もしません。
 
@@ -196,3 +196,9 @@ benchmarks/engine.pyとcohort.pyはlive_caseを共用します。brokerが待機
 ### 外部GPU負荷の診断
 
 metrics は既存のPerformanceStatisticsからDeviceに加えTiler/Renderer Utilizationを取得し、gpu_tiler_busy_pct、gpu_renderer_busy_pctを返します。履歴には開始時と実行中最大の値、historyのグループにはmax_system_gpu_tiler_busy_pctとmax_system_gpu_renderer_busy_pctを記録します。GPUの各値はホスト全体の別々のカウンターであり合算しません。metricsの明示実行時にのみAGCInfoのfLastSubmissionPIDを照会し、gpu_last_submission_pidとgpu_last_submission_processを表示します。これは直近の送信元のヒントで、GPU使用時間・負荷比率・現時点の実行主体を保証しません。PID再利用・終了・ドライバ差異があり得ます。欠測はnull、プロセス名とPIDは履歴に保存せず、受付判定には用いません。追加の常駐監視は設けません。sample_usは通常snapshotの取得時間であり、送信元照会・JSON出力は含みません。
+
+### 共有ホスト観測とコホート内のリスク保持
+
+brokerは既存event loopで1つのSamplerを所有し、稼働中のみ200ms以上の間隔で共有snapshotを全稼働中ジョブに反映します（通常watchdogの250ms）。開始・終了境界は別途観測し、idleではCPU差分基準をリセットします。ジョブごとのホスト監視スレッドは作りません。個別プロセスツリーの観測は維持します。約10秒の途中checkpointはbroker側で同期保存し、遅いストレージでは受付に影響し得ます。観測時点の共有ホスト値は個別消費量ではありません。サンプル間隔と件数の違いから旧版との単純な平均値比較にも注意が必要です。foregroundの観測は変更しません。
+
+GPU子が存在する間、共有観測、GPU終了境界、追加受付時の圧力・headroom観測で異常圧力またはグループ開始時からのswap/swapout増加を確認した場合は、最初の理由を保持します。全GPU子が終了するまで追加GPU受付・backfillを停止し、瞬間値が正常に戻っても再開しません。現在の通常圧力・予算・headroom等の判定は維持し、欠測を正常と扱わず、欠測だけで確定リスクを保持しません。swap基準はmemory_firstの開始時観測を使用します。policyのobserved_host_riskとqueue_reason_us（observed_host_pressure / observed_host_swap_growth、現在の圧力異常時は従来のmemory_pressure_or_missing）で確認できます。リスクの発生元や未観測の短い圧迫は特定できません。既存ジョブを停止せず、次の独立コホートで保持状態をリセットします。

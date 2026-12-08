@@ -16,7 +16,7 @@
 
 ## 直近の作業
 
-今回: brokerのジョブ別ホスト監視を共有snapshotへ統合し、既存watchdogで観測した圧力・swapリスクをGPUコホート終了まで追加受付に反映する。foregroundは独立観測を維持。共有観測の終了時・checkpoint・欠測処理を検証し、旧版と同じCPU制御負荷でスレッド数と観測コストを比較する。
+今回: brokerのホスト観測をevent loopへ統合。CPU sleep（GPUタグ、実GPU処理なし）6並列を旧版・新版各3回比較し、稼働中スレッド7→1、RSS中央値6944→6768KiB、各ジョブの観測4〜5→14〜15回、36件全成功・swap増分なし。観測した圧力・swapリスクをGPUコホート終了まで保持する。実際の圧迫を発生させず単体テストで一時的リスクと復帰を検証。foregroundは独立観測のまま。外部GPU負荷と他担当の実行が継続しているため実GPUの速度比較は未実施。[実測](assets/shared-host-sampling-benchmark.json)。
 
 今回: broker待機中もGPU使用率が75〜86%になる外部描画負荷を確認。ドライバの直近送信元をmetricsに表示し、Tiler/Rendererの開始時・最大値を履歴に追加。M1 Max実機12サンプルで送信元2種類、Device 65〜74%、観測時間中央値357.5µs。個別GPU時間は取得できず、送信元情報は利用率や原因の確定には使用しない。外部負荷が高いままのため混合性能の再比較や並列設定変更は見送る。次は外部描画負荷が低い条件での混合実測と工程制御。
 
@@ -29,6 +29,7 @@
 
 | 対象 | 根拠と制約 |
 | --- | --- |
+| [ホスト観測の共有化](assets/shared-host-sampling-benchmark.json) | 6並列CPU制御試験、監視スレッド削減と観測回数。 |
 | [LLMの実生成と工程計測](assets/llm-completion-benchmark.json) | CPU限定2回、GPU単独3回、VAE混合5回。全出力一致、追加並列試行でswapout増加のため採用見送り。 |
 | [P-Image単独・2並列](assets/condition-broker-benchmark.json) | 同一入力・3反復、実brokerによる比較。 |
 | [2〜4並列](assets/condition-concurrency-benchmark.json) | 同種の処理能力と応答、余分な並列枠の効果。 |

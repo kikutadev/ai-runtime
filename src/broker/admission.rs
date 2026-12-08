@@ -33,6 +33,18 @@ impl HostRisk {
             initial,
         );
     }
+    pub(super) fn observe_pressure(&mut self, pressure: Option<u32>) {
+        self.update(pressure, None, None, None);
+    }
+    pub(super) fn observe_headroom(
+        &mut self,
+        current: Option<crate::planner::MemoryHeadroom>,
+        initial: Option<crate::planner::MemoryHeadroom>,
+    ) {
+        if let Some(m) = current {
+            self.update(None, Some(m.swap_bytes), Some(m.swapouts), initial);
+        }
+    }
     fn update(
         &mut self,
         pressure: Option<u32>,
