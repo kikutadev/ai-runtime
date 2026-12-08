@@ -302,3 +302,5 @@ shasum -a 256 image.png text.f32
 wrapper を含む実行では successful_tree_footprint の peak_sampled_sum_bytes と largest_observed_lifetime_peak_bytes を比較します。前者は同時に観測した合計のピーク、後者は個々のプロセスの最大ピークです。max_processes、samples、incomplete_samples と計測時間も確認します。直接子だけの旧記録は子孫の計測結果として扱いません。
 
 待機側だけでなく実行側の検証対象を選ぶには、`ai-runtime history` の `insights.foreground_queue_overlap` を参照します。`top_foreground_runs` は記録上単一の foreground 実行と重なった待機時間が長い構成です。複数重複・非重複・欠測も確認し、実行順序の比較や工程単位の並列化を試す候補を選びます。待機時間の削減見込みや実際の GPU カーネル競合を直接示す値ではありません。
+
+未登録の実行構成を並列受付に追加する際は、`ai-runtime history` の `insights.profile_calibration` を参照します。同一ラベル・実装版・設定を固定し、単独反復の成功とメモリ観測を蓄積します。`trial_profile` が null の場合は件数・失敗・圧力・欠測の内訳を確認します。候補が出た場合も policy の総予算・混合実行・出力品質を確認してから試験投入します。
