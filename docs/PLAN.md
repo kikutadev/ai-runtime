@@ -76,6 +76,8 @@
 
 ## 次の作業
 
+研究調査を踏まえ、memory_first に実行中の観測 footprint を割り引いて未消費予約を評価する試験モードを追加します。現在の headroom と未消費予約合計を比較し、古い開始時空き容量を追加受付の根拠にしません。計測の欠測・古さは credit 0、静的総予算・swap・圧力・超過抑制を維持。既定は変更せず、決定論的な受付比較を検証します。研究の根拠・採用順序は ADR に残します。
+
 履歴に profile_calibration を実装し CLI 更新済みです。同一 label・runtime revision の broker 単独GPU成功3件、子孫観測3回以上・検出された不完全観測なし、正常圧力・swap/swapout 増分なしを要求し、同群の失敗・欠測・未完了・リスクで候補を抑制します。並列成功の大きい footprint も捨てず、最大の2倍を128MiB単位に切り上げる試験予算と単独時間中央値を出します。実履歴131完了、broker14件、校正対象7群、候補0。P-Image condition は並列成功2件・観測最大507.53MiB、単独反復0。旧経路の8MP三方式比較は観測最大15.22GiB、圧力悪化1件。別の8MP外部MLX比較がbrokerで稼働中で、直前の同ラベル失敗は出力ファイル欠落（メモリ失敗とは断定しない）。既存設定2クラスを維持、追加GPUベンチは行わず稼働brokerも再起動しません。Rust 54件・Python 5件・Clippy・release build 成功。次は固定入力の単独反復→混合反復を優先し、候補の試験投入と実運用での自動昇格条件を検証します。
 
 日常実行経路を broker に統一しました（ADR 0005）。run と ai-run は同じ同期 broker クライアントです。登録済み GPU label と profile の完全一致を broker が自動選択し、未登録は同一キューで単独実行します。直接起動は比較研究・対話用の明示 direct に限定、dispatch は同じ run 実装の別名です。Rust 53件・Python 5件、Clippy、release build 成功。呼び出し元環境・cwd・終了コード・実行中ログ、既知ラベルの重複実行、未知ラベルの単独実行、broker不在時の非実行を確認しました。常駐版と共通 ai-run を更新し、実運用 CPU smoke の broker 履歴記録、旧 foreground lease 保持中に新規 GPU smoke が external_lease で待機し取消コード130となることを確認しました。既存生成を中断していません。現行ローカル profile は2構成のみ。次は実モデルの登録拡充・自動校正と異種混合比較です。
