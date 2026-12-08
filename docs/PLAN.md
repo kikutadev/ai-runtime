@@ -16,7 +16,7 @@
 
 ## 直近の作業
 
-今回: P-Imageの実GPU工程別メモリを校正する。既存4MP記録はVAEで累積ピークが増えるため、denoise終了のみで予約を下げない。エンジンの現在footprintとMetal割当を工程境界・各step/layerで取得し、再利用可能な校正ツールで候補を算出する。GPU高負荷時は追加推論を避ける。
+今回: P-Imageの実画像生成13記録を再分析。6件でVAE中に累積footprintピークが増え、最大増分42.53MiB。残り7件も現在値や独立工程ピークは不明なので、denoise終了のみで予約減額しない。[過去の実測](assets/phase-memory-retrospective.json)。P-Image側に現在footprintとMetal割当の工程境界・完了済みstep/layer観測を実装し、release build成功。ai-runtimeのphase_memory.pyで旧新版の画像/latentハッシュ・工程観測・後続ピークを比較する。新規比較は入力アスペクト比修正後に空き512MiB未満で中止、再試行では第三者投入を検出して除外。新規GPUの工程観測値は未取得、実エンジン通知も未接続。次は同一構成の比較完了とFHD以上の反復、VAEからPNGエンコード境界の資源解放を検証する。
 
 今回: 不可逆な低メモリ終盤の通知と完全ツリー観測を組み合わせ、個別予約の減額を実装。CPU mmap 96MiBとsleepの制御試験、予約総予算640MiB・長512→64MiB・短256MiB、各3試行で実並列1→2、全完了中央値2876.919→2029.954ms、後続待機2036→765ms、12件全成功、swapout増分なし。再確保時に追加受付を停止する統合試験と、同一クラスの予約補正が別ジョブの開始時予約超過を隠さない回帰試験を通過。最初の統合試験は並列開始を確認できず、外部圧迫が観測された後に再試験で成功（初回の原因は未確定）。GPUエンジン未接続・既定無効。次はP-Imageのdenoise→VAE境界の残存メモリと後続VAEピークを実測し、エンジンのGPU完了と資源解放を確認した上で接続する。[実測](assets/tail-reservation-benchmark.json)。
 
@@ -33,6 +33,7 @@
 
 | 対象 | 根拠と制約 |
 | --- | --- |
+| [実画像生成の工程ピーク再分析](assets/phase-memory-retrospective.json) | 13記録、累積ピークが増えた6件。独立工程ピークは未校正。 |
 | [終盤の予約再配分](assets/tail-reservation-benchmark.json) | CPU制御試験、予約内での実並列・応答時間。 |
 | [ホスト観測の共有化](assets/shared-host-sampling-benchmark.json) | 6並列CPU制御試験、監視スレッド削減と観測回数。 |
 | [LLMの実生成と工程計測](assets/llm-completion-benchmark.json) | CPU限定2回、GPU単独3回、VAE混合5回。全出力一致、追加並列試行でswapout増加のため採用見送り。 |

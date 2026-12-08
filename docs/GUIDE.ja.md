@@ -367,3 +367,5 @@ GPU使用率が高い場合は `ai-runtime status` と `ai-runtime metrics --sam
 共有ホスト観測の比較は `python3 benchmarks/shared_sampling.py --before /path/to/old/ai-runtime --after target/release/ai-runtime` で再現できます。GPUタグ付きCPU sleepの6並列を各3回比較し、スレッド数・RSS・記録の観測数を確認します。実GPUの推論速度比較ではありません。稼働中のコホートで確認されたホストリスクは `ai-runtime policy` のobserved_host_riskと後続の待機理由を確認してください。
 
 終盤予約減額の制御試験は `python3 benchmarks/tail_reservation.py --runtime target/release/ai-runtime --output evidence.json` で再現できます。CPU mmap/sleepを用いるためGPU推論性能の比較ではありません。実エンジンで使う場合はSPECの不可逆な終盤契約に従い、工程別のメモリ上限を校正してください。
+
+P-Imageの工程別観測を比較するには `python3 benchmarks/phase_memory.py --before OLD_BINARY --after NEW_BINARY --components COMPONENT_DIR --checkpoint Q4_DIR --latent INPUT_F32 --source-width W --source-height H --output evidence.json` を使用します。元latentの縦横比を維持した小さい1-step refinementを通常brokerで実行し、画像・latentのハッシュと工程境界のfootprint/Metal割当、後続の累積ピーク増分を区別します。単独比較に外部ジョブが混ざった場合は採用せず、空き512MiB未満・圧力異常では開始しません。予約減額は実行しません。境界と完了step/layerのサンプルは真のピークの下限に過ぎず、この計測だけで上限契約を保証できません。
