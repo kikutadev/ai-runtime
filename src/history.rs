@@ -112,6 +112,8 @@ pub(crate) struct BrokerEvidence {
     pub declared_peak_mib: Option<u64>,
     #[serde(default)]
     pub live_reservation_credit_mib: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub policy_generation: Option<u64>,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub admission_shortfalls: std::collections::BTreeMap<String, crate::planner::MemoryShortfall>,
 }

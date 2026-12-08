@@ -144,3 +144,6 @@ memory_first の policy profile には任意の max_cohort_jobs（1〜8）を指
 履歴の interference.homogeneous_cohorts は同一ラベル・revision・開始時GPU負荷帯の1〜8件の独立した同時開始組を集計します。全ジョブの実行区間に共通の重複があり、観測ピーク数が組の件数と一致し、開始時刻の差が100ms以内かつ最短実行時間の10%以内の場合に限ります。正常な組の wall 時間中央値と jobs/s を出し、比較の双方が3組以上かつ全組正常な場合のみ、最良の小さい組との処理能力比を出します。rolling で連続した組を独立コホートとして数えません。
 
 追加GPU受付で予約予算・cohort_headroom・live_headroom・outstanding_reservation が不足した場合は、判定に使った required_mib / available_mib / cohort_jobs を理由別の最大不足時点だけ broker_evidence.admission_shortfalls に保持します。history は理由別にジョブ数と最大不足・その時点の値を集計します。欠測は推測せず、追加サンプリングや無制限のイベント保存は行いません。
+
+
+`ai-runtime reload` は起動時に指定した policy ファイルを再検証し、待機・実行・取消中ジョブが存在しない場合にのみ同じbrokerで更新します。読込・検証失敗時は旧設定を維持します。policy未指定で起動した場合は拒否します。完了ジョブID、ログ、セッションを維持し、採用した世代番号（セッション内1始まり）を GPU ジョブの broker_evidence.policy_generation に記録します。自動再読込は行いません。運用者はファイルをatomic renameしてから reload します。

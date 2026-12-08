@@ -829,3 +829,44 @@ fn memory_first_rejects_measured_interference_and_records_wait() {
     );
     b.shutdown();
 }
+
+#[test]
+fn reload_policy_is_atomic_idle_only_and_preserves_job_ids() {
+    let policy = json!({"admission":"memory_first","max_gpu_jobs":2,
+        "memory_budget_mib":256,"profiles":{"a":{"solo_ms":100,"peak_mib":64}},
+        "groups":[]});
+    let mut b = Broker::new(Some(policy.clone()));
+    let first = b.submit(&["--record", "a", "--", "/bin/sleep", ".5"]);
+    b.until(&first, "running");
+    let path = b.dir.join("policy.json");
+    let mut next = policy.clone();
+    next["profiles"] = json!({"b":{"solo_ms":100,"peak_mib":64}});
+    fs::write(&path, serde_json::to_vec(&next).unwrap()).unwrap();
+    assert!(!b.call(&["reload"]).status.success());
+    let done = b.get(&["wait", &first]);
+    assert_eq!(done["broker_evidence"]["policy_generation"], 1);
+    fs::write(&path, b"invalid json").unwrap();
+    assert!(!b.call(&["reload"]).status.success());
+    let old = b.submit(&["--class", "a", "--", "/usr/bin/true"]);
+    assert_eq!(
+        b.get(&["wait", &old])["broker_evidence"]["policy_generation"],
+        1
+    );
+    fs::write(&path, serde_json::to_vec(&next).unwrap()).unwrap();
+    assert_eq!(b.get(&["reload"])["policy_generation"], 2);
+    assert!(
+        !b.call(&["submit", "--class", "a", "--", "/usr/bin/true"])
+            .status
+            .success()
+    );
+    let new = b.submit(&["--record", "b", "--", "/usr/bin/true"]);
+    assert_eq!(new.parse::<u64>().unwrap(), old.parse::<u64>().unwrap() + 1);
+    let done = b.get(&["wait", &new]);
+    assert_eq!(done["class"], "b");
+    assert_eq!(done["broker_evidence"]["policy_generation"], 2);
+    assert_eq!(b.get(&["job", &first])["state"], "succeeded");
+    b.shutdown();
+    let mut b = Broker::new(None);
+    assert!(!b.call(&["reload"]).status.success());
+    b.shutdown();
+}

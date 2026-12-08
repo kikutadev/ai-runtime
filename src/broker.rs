@@ -113,6 +113,7 @@ enum Request {
     Cancel {
         id: u64,
     },
+    Reload,
     Shutdown,
 }
 struct Envelope {
@@ -188,12 +189,12 @@ pub fn command(action: &str, args: Vec<std::ffi::OsString>) -> io::Result<u8> {
         })
         .collect::<Result<_, _>>()?;
     if action == "serve" {
-        let policy = match args.as_slice() {
+        let policy_path = match args.as_slice() {
             [] => None,
-            [flag, path] if flag == "--policy" => Some(Policy::load(Path::new(path))?),
+            [flag, path] if flag == "--policy" => Some(Path::new(path)),
             _ => return Err(invalid("serve [--policy PROFILE.json]")),
         };
-        serve(&state_dir()?, policy.as_ref())?;
+        serve(&state_dir()?, policy_path)?;
         return Ok(0);
     }
     let id = || -> io::Result<u64> {
@@ -275,6 +276,7 @@ pub fn command(action: &str, args: Vec<std::ffi::OsString>) -> io::Result<u8> {
         "job" => Request::Job { id: id()? },
         "wait" => Request::Wait { id: id()? },
         "cancel" => Request::Cancel { id: id()? },
+        "reload" if args.is_empty() => Request::Reload,
         "shutdown" if args.is_empty() => Request::Shutdown,
         _ => return Err(invalid("invalid broker command")),
     };
@@ -752,7 +754,9 @@ fn mark_waiting(
     }
 }
 
-fn serve(dir: &Path, policy: Option<&Policy>) -> io::Result<()> {
+fn serve(dir: &Path, policy_path: Option<&Path>) -> io::Result<()> {
+    let mut active_policy = policy_path.map(Policy::load).transpose()?;
+    let mut policy_generation = 1u64;
     let singleton = GpuLease::open_named(dir, "broker.lock")?;
     if !singleton.acquire(true)? {
         return Err(io::Error::other("broker already running"));
@@ -842,6 +846,7 @@ fn serve(dir: &Path, policy: Option<&Policy>) -> io::Result<()> {
             lease = None;
         }
         for Envelope { request, reply } in rx.try_iter() {
+            let policy = active_policy.as_ref();
             let value = match request {
                 Request::Submit {
                     argv,
@@ -973,6 +978,28 @@ fn serve(dir: &Path, policy: Option<&Policy>) -> io::Result<()> {
                     }
                     None => error("unknown job"),
                 },
+                Request::Reload => {
+                    if stopping || jobs.values().any(|j| !j.state.terminal()) {
+                        error("reload requires an idle broker")
+                    } else if let Some(path) = policy_path {
+                        match Policy::load(path) {
+                            Ok(next) => {
+                                policy_generation = policy_generation.saturating_add(1);
+                                let result = ok(
+                                    json!({"reloaded":true,"policy_generation":policy_generation,
+                                    "max_gpu_jobs":next.max_gpu_jobs,"memory_budget_mib":next.memory_budget_mib,
+                                    "live_reservation_credit_pct":next.live_reservation_credit_pct}),
+                                );
+                                active_policy = Some(next);
+                                memory_at_group_start = None;
+                                result
+                            }
+                            Err(e) => error(e),
+                        }
+                    } else {
+                        error("broker started without --policy")
+                    }
+                }
                 Request::Shutdown => {
                     if jobs.values().any(|j| !j.state.terminal()) {
                         error("jobs outstanding; cancel or wait first")
@@ -998,6 +1025,7 @@ fn serve(dir: &Path, policy: Option<&Policy>) -> io::Result<()> {
             }
             return Ok(());
         }
+        let policy = active_policy.as_ref();
         let mut blocked = false;
         if !stopping {
             for resource in [Resource::Gpu, Resource::Cpu] {
@@ -1151,6 +1179,7 @@ fn serve(dir: &Path, policy: Option<&Policy>) -> io::Result<()> {
                     }
                     let job = jobs.get_mut(&id).unwrap();
                     if resource == Resource::Gpu {
+                        job.evidence.policy_generation = policy.map(|_| policy_generation);
                         job.evidence.live_reservation_credit_mib = allocated_credit;
                         job.evidence.class = job.class.as_ref().filter(|c| valid_label(c)).cloned();
                         job.evidence.declared_peak_mib = policy
