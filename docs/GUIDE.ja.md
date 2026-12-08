@@ -135,7 +135,20 @@ target/release/ai-runtime submit --class example -- /usr/bin/true
 }
 ```
 
-`serve --policy profile.json` と `submit --class example -- ENGINE ...` で使います。クラス指定なしは単独実行です。通常の run/ai-run にはまだ自動適用されません。 非対話の呼び出し元から同期的に利用するには `ai-runtime dispatch --class example --record example -- ENGINE ...` を使います。呼び出し元の環境と作業ディレクトリを維持し、完了後に stdout/stderr を出力して終了コードを返します。実行途中のログ表示とstdinを必要とする処理には従来の run を使ってください。グループ開始時または現在の空きページに全ジョブのピーク見積と予備容量が収まるか、現在の空きページに追加候補が収まるかを別々に確認します。swap がグループ開始時より増えた場合や圧力が正常でない場合、追加だけを抑制します。空きページ、申告予算、メモリ圧力は実メモリの予約や性能保証ではありません。空きメモリの履歴は successful_start_free_memory_bytes と successful_min_free_memory_bytes で確認できます。
+`serve --policy profile.json` と `submit --class example -- ENGINE ...` で使います。クラス指定なしは単独実行です。通常の run/ai-run にはまだ自動適用されません。 非対話の呼び出し元から同期的に利用するには `ai-runtime dispatch --class example --record example -- ENGINE ...` を使います。呼び出し元の環境と作業ディレクトリを維持し、完了後に stdout/stderr を出力して終了コードを返します。実行途中のログ表示とstdinを必要とする処理には従来の run を使ってください。
+
+実エンジンで並列性を検証する例（P-Image-OSS Metal の低レイヤー condition CLI を利用、短い固定プロンプトに限った検証）です。エンジンとモデルのパス、実測したクラス別ピークは各環境で指定してください。別の端末から同じ broker に以下の2件を投入し、完了後の出力ファイルをハッシュで比較します。
+
+```sh
+ai-runtime dispatch --class p-image-condition-short --record p-image-condition-short -- /usr/bin/time -l "$ENGINE" condition "$MODEL_ROOT" 'A blue ceramic cup' output-a.f32 &
+ai-runtime dispatch --class p-image-condition-short --record p-image-condition-short -- /usr/bin/time -l "$ENGINE" condition "$MODEL_ROOT" 'A blue ceramic cup' output-b.f32 &
+wait
+ai-runtime jobs
+shasum -a 256 output-a.f32 output-b.f32
+```
+
+クラス登録時は `solo_ms` と `peak_mib` を実測値から設定します。今回の4トークン条件生成では単独2.87秒、ピーク物理footprint約476MiB、反復時は最大約535MiBだったため、試験運用の申告値を1GiB/件、最大2件に設定しました。この数値は長いプロンプトや別エンジンへの保証ではありません。
+グループ開始時または現在の空きページに全ジョブのピーク見積と予備容量が収まるか、現在の空きページに追加候補が収まるかを別々に確認します。swap がグループ開始時より増えた場合や圧力が正常でない場合、追加だけを抑制します。空きページ、申告予算、メモリ圧力は実メモリの予約や性能保証ではありません。空きメモリの履歴は successful_start_free_memory_bytes と successful_min_free_memory_bytes で確認できます。
 
 IPC・常駐 RSS・ジョブ実行時間を比較するには、次のコマンドを使います。
 
