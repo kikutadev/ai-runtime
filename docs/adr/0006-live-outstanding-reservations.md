@@ -46,3 +46,7 @@ footprint は正確な現在の物理占有量ではない。共有・圧縮・�
 ## 追補: 実績を利用した段階的な並列復帰
 
 [Netflix AIMDLimit](https://github.com/Netflix/concurrency-limits/blob/main/concurrency-limits-core/src/main/java/com/netflix/concurrency/limits/limit/AIMDLimit.java) と [Google SRE の過負荷制御](https://sre.google/sre-book/handling-overload/) を参考に、異常時の縮退と正常時の段階的増加を分離します。ネットワーク要求とは異なり、同種GPUジョブでもメモリ帯域・入力・モデル状態で処理能力は変化します。2並列への復帰後は、現在の正常な同種独立コホートの反復と既存の有利な実測曲線を根拠に1枠ずつ復帰します。設定上限、総予算、既存の追加受付条件を維持し、未知構成の自動探索は採用しません。基準時間は過去の計測値であって次の並列数の性能保証ではなく、復帰先での継続性能の監視は次の課題です。制御試験の実測は adaptive-ramp-benchmark.json を参照します。
+
+## 追補: 実GPUでの復帰と基準の鮮度
+
+実モデルの過小予約試験は1→1024MiB、4→1→2並列に復帰し、3並列への拡張は過去の2並列基準1315msに対して実測中央値1962msであったため拒否しました。外部GPU負荷非統制なので原因は確定していません。[Netflix concurrency-limits](https://github.com/Netflix/concurrency-limits/blob/main/README.md) のGradient2は短期と長期の遅延傾向を比較します。[Understanding GPU Resource Interference One Level Deeper](https://doi.org/10.1145/3772052.3772270) は単純なGPU使用率・競合モデルが性能を誤評価し得ることを指摘しています。過去の基準値に合わせて無条件に閾値を緩めず、負荷帯や個別遅延を含む反復比較を次に優先します。拒否理由を明示し、状態不変の拒否では永続化を省略します。
