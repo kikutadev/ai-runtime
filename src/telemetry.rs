@@ -1,0 +1,204 @@
+//! Best-effort macOS host telemetry. No command subprocesses or privileged APIs.
+use std::ffi::{c_char, c_void};
+use std::io;
+use std::time::{Duration, Instant};
+
+type Cf = *const c_void;
+#[link(name = "CoreFoundation", kind = "framework")]
+unsafe extern "C" {
+    fn CFStringCreateWithCString(a: Cf, s: *const c_char, encoding: u32) -> Cf;
+    fn CFRelease(value: Cf);
+    fn CFGetTypeID(value: Cf) -> usize;
+    fn CFDictionaryGetTypeID() -> usize;
+    fn CFNumberGetTypeID() -> usize;
+    fn CFDictionaryGetValue(dict: Cf, key: Cf) -> Cf;
+    fn CFNumberGetValue(number: Cf, kind: i32, out: *mut c_void) -> u8;
+}
+#[link(name = "IOKit", kind = "framework")]
+unsafe extern "C" {
+    fn IOServiceMatching(name: *const c_char) -> Cf;
+    fn IOServiceGetMatchingService(port: u32, matching: Cf) -> u32;
+    fn IORegistryEntryCreateCFProperty(entry: u32, key: Cf, allocator: Cf, options: u32) -> Cf;
+    fn IOObjectRelease(object: u32) -> i32;
+}
+unsafe extern "C" {
+    fn mach_host_self() -> u32;
+    static mach_task_self_: u32;
+    fn mach_port_deallocate(task: u32, port: u32) -> i32;
+}
+struct OwnedCf(Cf);
+impl Drop for OwnedCf {
+    fn drop(&mut self) {
+        unsafe { CFRelease(self.0) }
+    }
+}
+impl OwnedCf {
+    fn string(s: &std::ffi::CStr) -> Option<Self> {
+        let value = unsafe { CFStringCreateWithCString(std::ptr::null(), s.as_ptr(), 0x08000100) };
+        (!value.is_null()).then(|| Self(value))
+    }
+}
+struct Gpu(u32);
+impl Drop for Gpu {
+    fn drop(&mut self) {
+        unsafe {
+            IOObjectRelease(self.0);
+        }
+    }
+}
+impl Gpu {
+    fn open() -> Option<Self> {
+        let matching = unsafe { IOServiceMatching(c"AGXAccelerator".as_ptr()) };
+        if matching.is_null() {
+            return None;
+        }
+        // Matching service consumes the dictionary reference.
+        let service = unsafe { IOServiceGetMatchingService(0, matching) };
+        (service != 0).then_some(Self(service))
+    }
+    fn sample(&self) -> Option<(Option<u64>, Option<u64>, Option<u64>)> {
+        let key = OwnedCf::string(c"PerformanceStatistics")?;
+        let value = unsafe { IORegistryEntryCreateCFProperty(self.0, key.0, std::ptr::null(), 0) };
+        if value.is_null() {
+            return None;
+        }
+        let dict = OwnedCf(value);
+        if unsafe { CFGetTypeID(dict.0) != CFDictionaryGetTypeID() } {
+            return None;
+        }
+        fn number(dict: Cf, key: &std::ffi::CStr) -> Option<u64> {
+            let key = OwnedCf::string(key)?;
+            let value = unsafe { CFDictionaryGetValue(dict, key.0) };
+            if value.is_null() || unsafe { CFGetTypeID(value) != CFNumberGetTypeID() } {
+                return None;
+            }
+            let mut result: i64 = 0;
+            let ok = unsafe { CFNumberGetValue(value, 4, (&mut result as *mut i64).cast()) };
+            if ok == 0 {
+                None
+            } else {
+                u64::try_from(result).ok()
+            }
+        }
+        Some((
+            number(dict.0, c"Device Utilization %").filter(|v| *v <= 100),
+            number(dict.0, c"Alloc system memory"),
+            number(dict.0, c"In use system memory"),
+        ))
+    }
+}
+fn sysctl<T: Copy>(name: &std::ffi::CStr) -> Option<T> {
+    let mut value = std::mem::MaybeUninit::<T>::uninit();
+    let mut len = std::mem::size_of::<T>();
+    let result = unsafe {
+        libc::sysctlbyname(
+            name.as_ptr(),
+            value.as_mut_ptr().cast(),
+            &mut len,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if result == 0 && len == std::mem::size_of::<T>() {
+        Some(unsafe { value.assume_init() })
+    } else {
+        None
+    }
+}
+fn cpu_ticks() -> Option<[u32; 4]> {
+    let host = unsafe { mach_host_self() };
+    let mut ticks = [0u32; 4];
+    let mut count = 4;
+    let result = unsafe {
+        let result = libc::host_statistics(
+            host,
+            libc::HOST_CPU_LOAD_INFO,
+            ticks.as_mut_ptr().cast(),
+            &mut count,
+        );
+        mach_port_deallocate(mach_task_self_, host);
+        result
+    };
+    (result == 0 && count == 4).then_some(ticks)
+}
+fn cpu_busy(previous: [u32; 4], current: [u32; 4]) -> Option<f64> {
+    let delta: [u32; 4] = std::array::from_fn(|i| current[i].wrapping_sub(previous[i]));
+    let total: u64 = delta.iter().map(|v| u64::from(*v)).sum();
+    (total != 0).then(|| 100.0 * (total - u64::from(delta[2])) as f64 / total as f64)
+}
+#[derive(serde::Serialize, Clone, Copy)]
+pub struct Snapshot {
+    pub elapsed_ms: u128,
+    pub gpu_busy_pct: Option<u64>,
+    pub gpu_allocated_bytes: Option<u64>,
+    pub gpu_in_use_bytes: Option<u64>,
+    pub cpu_busy_pct: Option<f64>,
+    pub memory_total_bytes: Option<u64>,
+    pub memory_pressure_raw: Option<u32>,
+    pub swap_used_bytes: Option<u64>,
+    pub sample_us: u128,
+}
+
+pub struct Sampler {
+    start: Instant,
+    gpu: Option<Gpu>,
+    previous: Option<[u32; 4]>,
+    mem: Option<u64>,
+}
+impl Sampler {
+    pub fn new() -> Self {
+        Self {
+            start: Instant::now(),
+            gpu: Gpu::open(),
+            previous: None,
+            mem: sysctl(c"hw.memsize"),
+        }
+    }
+    pub fn sample(&mut self) -> Snapshot {
+        let start = Instant::now();
+        let (busy, allocated, used) = self.gpu.as_ref().and_then(Gpu::sample).unwrap_or_default();
+        let ticks = cpu_ticks();
+        let cpu = self.previous.zip(ticks).and_then(|(a, b)| cpu_busy(a, b));
+        self.previous = ticks;
+        Snapshot {
+            elapsed_ms: self.start.elapsed().as_millis(),
+            gpu_busy_pct: busy,
+            gpu_allocated_bytes: allocated,
+            gpu_in_use_bytes: used,
+            cpu_busy_pct: cpu,
+            memory_total_bytes: self.mem,
+            memory_pressure_raw: sysctl(c"kern.memorystatus_vm_pressure_level"),
+            swap_used_bytes: sysctl::<libc::xsw_usage>(c"vm.swapusage").map(|v| v.xsu_used),
+            sample_us: start.elapsed().as_micros(),
+        }
+    }
+}
+pub fn pressure_normal() -> bool {
+    sysctl::<u32>(c"kern.memorystatus_vm_pressure_level") == Some(1)
+}
+pub fn stream(samples: u32, interval_ms: u64) -> io::Result<()> {
+    use std::io::Write;
+    let mut sampler = Sampler::new();
+    let stdout = io::stdout();
+    let mut out = stdout.lock();
+    for i in 0..samples {
+        let start = Instant::now();
+        serde_json::to_writer(&mut out, &sampler.sample())?;
+        writeln!(out)?;
+        out.flush()?;
+        if i + 1 < samples {
+            std::thread::sleep(Duration::from_millis(interval_ms).saturating_sub(start.elapsed()));
+        }
+    }
+    Ok(())
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn cpu_delta_and_wrap() {
+        assert_eq!(cpu_busy([0; 4], [10, 10, 20, 0]), Some(50.0));
+        assert_eq!(cpu_busy([0; 4], [0; 4]), None);
+        assert_eq!(cpu_busy([u32::MAX, 0, 0, 0], [0, 0, 1, 0]), Some(50.0));
+    }
+}

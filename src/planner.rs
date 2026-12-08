@@ -1,0 +1,383 @@
+//! Offline scheduler. Only measured, profitable groups are eligible.
+//! Exact minimum makespan for nonoverlapping waves of at most three jobs.
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsString;
+use std::io;
+use std::path::Path;
+
+const MAX_JOBS: usize = 20;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Manifest {
+    pub memory_budget_mib: u64,
+    pub profiles: BTreeMap<String, Profile>,
+    pub groups: Vec<Group>,
+    pub jobs: Vec<Job>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Profile {
+    pub solo_ms: f64,
+    pub peak_mib: u64,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Group {
+    pub classes: Vec<String>,
+    pub wall_ms: f64,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Job {
+    pub id: String,
+    pub class: String,
+    pub argv: Vec<String>,
+}
+#[derive(Serialize)]
+pub struct Plan {
+    pub predicted_ms: f64,
+    pub serial_ms: f64,
+    pub waves: Vec<Vec<String>>,
+}
+fn invalid(s: &str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidInput, s)
+}
+fn positive(n: f64) -> bool {
+    n.is_finite() && n > 0.0 && n <= 1e12
+}
+fn key(classes: impl Iterator<Item = String>) -> Vec<String> {
+    let mut key: Vec<_> = classes.collect();
+    key.sort_unstable();
+    key
+}
+fn load_json<T: serde::de::DeserializeOwned>(path: &Path) -> io::Result<T> {
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)?
+        .take(4 * 1024 * 1024 + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() > 4 * 1024 * 1024 {
+        return Err(invalid("profile file too large"));
+    }
+    serde_json::from_slice(&bytes).map_err(|e| invalid(&e.to_string()))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Policy {
+    pub memory_budget_mib: u64,
+    pub profiles: BTreeMap<String, Profile>,
+    pub groups: Vec<Group>,
+}
+impl Policy {
+    pub fn load(path: &Path) -> io::Result<Self> {
+        let policy: Self = load_json(path)?;
+        if policy.memory_budget_mib == 0 || policy.profiles.is_empty() {
+            return Err(invalid("policy requires profiles and positive budget"));
+        }
+        for (name, p) in &policy.profiles {
+            if name.is_empty()
+                || name.len() > 128
+                || !positive(p.solo_ms)
+                || p.peak_mib == 0
+                || p.peak_mib > policy.memory_budget_mib
+            {
+                return Err(invalid("invalid policy profile"));
+            }
+        }
+        let mut seen = BTreeSet::new();
+        for g in &policy.groups {
+            if !(2..=3).contains(&g.classes.len())
+                || !positive(g.wall_ms)
+                || g.classes.iter().any(|c| !policy.profiles.contains_key(c))
+                || !seen.insert(key(g.classes.iter().cloned()))
+            {
+                return Err(invalid("invalid or duplicate group measurement"));
+            }
+        }
+        Ok(policy)
+    }
+    pub fn allows(&self, classes: &[&str]) -> bool {
+        eligible_classes(
+            &self.profiles,
+            &self.groups,
+            self.memory_budget_mib,
+            classes,
+        )
+    }
+}
+fn eligible_classes(
+    profiles: &BTreeMap<String, Profile>,
+    groups: &[Group],
+    budget: u64,
+    classes: &[&str],
+) -> bool {
+    if !(1..=3).contains(&classes.len()) {
+        return false;
+    }
+    let Some(profiles): Option<Vec<_>> = classes.iter().map(|&c| profiles.get(c)).collect() else {
+        return false;
+    };
+    let memory = profiles
+        .iter()
+        .try_fold(0u64, |sum, p| sum.checked_add(p.peak_mib));
+    if memory.is_none_or(|m| m > budget) {
+        return false;
+    }
+    if classes.len() == 1 {
+        return true;
+    }
+    let classes = key(classes.iter().map(|c| c.to_string()));
+    let serial: f64 = profiles.iter().map(|p| p.solo_ms).sum();
+    let longest = profiles.iter().map(|p| p.solo_ms).fold(0.0, f64::max);
+    groups.iter().any(|g| {
+        key(g.classes.iter().cloned()) == classes
+            && g.wall_ms < 0.95 * serial
+            && g.wall_ms >= 0.5 * longest
+    })
+}
+
+impl Manifest {
+    pub fn load(path: &Path) -> io::Result<Self> {
+        load_json(path)
+    }
+    pub fn schedule(&self) -> io::Result<Plan> {
+        let n = self.jobs.len();
+        if n == 0 || n > MAX_JOBS || self.memory_budget_mib == 0 {
+            return Err(invalid("require 1..20 jobs and positive memory budget"));
+        }
+        let mut ids = BTreeSet::new();
+        let mut solo = Vec::new();
+        let mut memory = Vec::new();
+        for job in &self.jobs {
+            if job.id.is_empty()
+                || !ids.insert(&job.id)
+                || job.argv.first().is_none_or(|a| a.is_empty())
+                || job.argv.iter().any(|a| a.contains('\0'))
+            {
+                return Err(invalid("invalid job id or argv"));
+            }
+            let p = self
+                .profiles
+                .get(&job.class)
+                .ok_or_else(|| invalid("unknown job profile"))?;
+            if !positive(p.solo_ms) || p.peak_mib == 0 || p.peak_mib > self.memory_budget_mib {
+                return Err(invalid("invalid profile or job exceeds memory budget"));
+            }
+            solo.push(p.solo_ms);
+            memory.push(p.peak_mib);
+        }
+        let mut groups = BTreeMap::new();
+        for p in &self.groups {
+            if !(2..=3).contains(&p.classes.len())
+                || !positive(p.wall_ms)
+                || p.classes.iter().any(|c| !self.profiles.contains_key(c))
+                || groups
+                    .insert(key(p.classes.iter().cloned()), p.wall_ms)
+                    .is_some()
+            {
+                return Err(invalid("invalid or duplicate group measurement"));
+            }
+        }
+        let mut candidates = vec![Vec::new(); n];
+        for (i, list) in candidates.iter_mut().enumerate() {
+            list.push((1usize << i, solo[i]));
+            for j in i + 1..n {
+                for indices in std::iter::once(vec![i, j]).chain((j + 1..n).map(|k| vec![i, j, k]))
+                {
+                    let used = indices
+                        .iter()
+                        .try_fold(0u64, |sum, &k| sum.checked_add(memory[k]));
+                    if used.is_none_or(|m| m > self.memory_budget_mib) {
+                        continue;
+                    }
+                    let serial: f64 = indices.iter().map(|&k| solo[k]).sum();
+                    let longest = indices.iter().map(|&k| solo[k]).fold(0.0, f64::max);
+                    if let Some(&v) =
+                        groups.get(&key(indices.iter().map(|&k| self.jobs[k].class.clone())))
+                        && v < 0.95 * serial
+                        && v >= 0.5 * longest
+                    {
+                        let bits = indices.iter().fold(0usize, |m, &k| m | 1 << k);
+                        list.push((bits, v));
+                    }
+                }
+            }
+        }
+        // For each subset remove one measured group containing its first job.
+        // Only reachable masks are visited. 20 jobs bounds memory and latency.
+        let size = 1usize << n;
+        let mut memo = vec![f64::NAN; size];
+        let mut choice = vec![0u32; size];
+        memo[0] = 0.0;
+        fn solve(
+            mask: usize,
+            candidates: &[Vec<(usize, f64)>],
+            memo: &mut [f64],
+            choice: &mut [u32],
+        ) -> f64 {
+            if !memo[mask].is_nan() {
+                return memo[mask];
+            }
+            let i = mask.trailing_zeros() as usize;
+            let mut best = f64::INFINITY;
+            for &(group, time) in &candidates[i] {
+                if mask & group != group {
+                    continue;
+                }
+                let v = time + solve(mask ^ group, candidates, memo, choice);
+                if v < best {
+                    best = v;
+                    choice[mask] = group as u32;
+                }
+            }
+            memo[mask] = best;
+            best
+        }
+        let mut mask = size - 1;
+        let predicted_ms = solve(mask, &candidates, &mut memo, &mut choice);
+        let mut waves = Vec::new();
+        while mask != 0 {
+            let group = choice[mask] as usize;
+            let wave = (0..n)
+                .filter(|&i| group & (1 << i) != 0)
+                .map(|i| self.jobs[i].id.clone())
+                .collect();
+            mask ^= group;
+            waves.push(wave);
+        }
+        Ok(Plan {
+            predicted_ms,
+            serial_ms: solo.iter().sum(),
+            waves,
+        })
+    }
+    // Called only after schedule() has validated the manifest.
+    pub fn rolling_order(&self, plan: &Plan) -> Vec<usize> {
+        plan.waves
+            .iter()
+            .flatten()
+            .map(|id| self.jobs.iter().position(|j| &j.id == id).unwrap())
+            .collect()
+    }
+
+    pub fn admit(
+        &self,
+        order: &[usize],
+        pending: &[usize],
+        active: &[usize],
+        pressure_normal: bool,
+    ) -> Vec<usize> {
+        let mut selected = Vec::new();
+        let mut group = active.to_vec();
+        for &i in order {
+            if !pending.contains(&i) || group.len() >= 3 {
+                continue;
+            }
+            if !group.is_empty() && !pressure_normal {
+                break;
+            }
+            group.push(i);
+            if self.eligible(&group) {
+                selected.push(i);
+            } else {
+                group.pop();
+            }
+        }
+        selected
+    }
+
+    fn eligible(&self, group: &[usize]) -> bool {
+        let classes: Vec<_> = group.iter().map(|&i| self.jobs[i].class.as_str()).collect();
+        eligible_classes(
+            &self.profiles,
+            &self.groups,
+            self.memory_budget_mib,
+            &classes,
+        )
+    }
+
+    pub fn commands(&self, wave: &[String]) -> Vec<Vec<OsString>> {
+        wave.iter()
+            .map(|id| {
+                self.jobs
+                    .iter()
+                    .find(|j| &j.id == id)
+                    .unwrap()
+                    .argv
+                    .iter()
+                    .map(OsString::from)
+                    .collect()
+            })
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn fixture() -> Manifest {
+        serde_json::from_str(r#"{
+          "memory_budget_mib": 200,
+          "profiles":{"a":{"solo_ms":100,"peak_mib":100},"b":{"solo_ms":100,"peak_mib":100},"c":{"solo_ms":100,"peak_mib":100},"d":{"solo_ms":100,"peak_mib":100}},
+          "groups":[{"classes":["a","b"],"wall_ms":100},{"classes":["a","c"],"wall_ms":120},{"classes":["b","d"],"wall_ms":120}],
+          "jobs":[{"id":"a","class":"a","argv":["true"]},{"id":"b","class":"b","argv":["true"]},{"id":"c","class":"c","argv":["true"]},{"id":"d","class":"d","argv":["true"]}]
+        }"#).unwrap()
+    }
+    #[test]
+    fn exact_matching_beats_greedy() {
+        let p = fixture().schedule().unwrap();
+        assert_eq!(p.predicted_ms, 240.0);
+        assert_eq!(p.waves, vec![vec!["a", "c"], vec!["b", "d"]]);
+    }
+    #[test]
+    fn no_pair_when_memory_or_measurements_disallow() {
+        let mut f = fixture();
+        f.memory_budget_mib = 199;
+        assert_eq!(f.schedule().unwrap().waves.len(), 4);
+        f.memory_budget_mib = 200;
+        f.groups.clear();
+        assert_eq!(f.schedule().unwrap().predicted_ms, 400.0);
+        f.memory_budget_mib = 99;
+        assert!(f.schedule().is_err());
+    }
+    #[test]
+    fn rejects_duplicate_and_unprofitable_pairs() {
+        let mut f = fixture();
+        f.groups[0].wall_ms = 199.0;
+        f.groups.truncate(1);
+        assert_eq!(f.schedule().unwrap().waves.len(), 4);
+        f.groups.push(Group {
+            classes: vec!["b".into(), "a".into()],
+            wall_ms: 150.0,
+        });
+        assert!(f.schedule().is_err());
+    }
+    #[test]
+    fn triple_is_selected_only_when_measured_and_budget_allows() {
+        let mut f = fixture();
+        f.memory_budget_mib = 300;
+        f.groups.push(Group {
+            classes: vec!["a".into(), "b".into(), "c".into()],
+            wall_ms: 110.0,
+        });
+        let plan = f.schedule().unwrap();
+        assert_eq!(plan.predicted_ms, 210.0);
+        assert_eq!(plan.waves, vec![vec!["a", "b", "c"], vec!["d"]]);
+        f.memory_budget_mib = 299;
+        assert_eq!(f.schedule().unwrap().predicted_ms, 240.0);
+    }
+    #[test]
+    fn rolling_admission_checks_live_group_and_memory_pressure() {
+        let mut f = fixture();
+        let order = vec![0, 2, 1, 3];
+        assert_eq!(f.admit(&order, &[1, 2, 3], &[0], true), vec![2]);
+        assert!(f.admit(&order, &[1, 2, 3], &[0], false).is_empty());
+        assert_eq!(f.admit(&order, &[1, 2, 3], &[], false), vec![2]);
+        assert!(f.admit(&order, &[1, 3], &[0, 2], true).is_empty());
+        f.memory_budget_mib = 199;
+        assert!(f.admit(&order, &[1, 2, 3], &[0], true).is_empty());
+    }
+}

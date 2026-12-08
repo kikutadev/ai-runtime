@@ -1,0 +1,326 @@
+#![cfg(target_os = "macos")]
+use serde_json::{Value, json};
+use std::fs;
+use std::os::unix::fs::DirBuilderExt;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Output, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
+
+struct Broker {
+    dir: PathBuf,
+    child: Child,
+}
+impl Broker {
+    fn new(policy: Option<Value>) -> Self {
+        static N: AtomicUsize = AtomicUsize::new(0);
+        let dir = PathBuf::from(format!(
+            "/tmp/air-broker-{}-{}",
+            std::process::id(),
+            N.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+        let mut cmd = Self::command(&dir);
+        cmd.arg("serve").stdout(Stdio::null()).stderr(Stdio::null());
+        if let Some(policy) = policy {
+            let path = dir.join("policy.json");
+            fs::write(&path, serde_json::to_vec(&policy).unwrap()).unwrap();
+            cmd.arg("--policy").arg(path);
+        }
+        let child = cmd.spawn().unwrap();
+        let mut broker = Self { dir, child };
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            if broker.call(&["jobs"]).status.success() {
+                break;
+            }
+            assert!(broker.child.try_wait().unwrap().is_none(), "broker exited");
+            assert!(Instant::now() < deadline, "broker startup timeout");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        broker
+    }
+    fn command(dir: &Path) -> Command {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_ai-runtime"));
+        cmd.env("AI_RUNTIME_STATE_DIR", dir);
+        cmd
+    }
+    fn call(&self, args: &[&str]) -> Output {
+        Self::command(&self.dir).args(args).output().unwrap()
+    }
+    fn get(&self, args: &[&str]) -> Value {
+        let out = self.call(args);
+        assert!(
+            out.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        serde_json::from_slice(&out.stdout).unwrap()
+    }
+    fn submit(&self, args: &[&str]) -> String {
+        let mut argv = vec!["submit"];
+        argv.extend_from_slice(args);
+        self.get(&argv)["id"].as_u64().unwrap().to_string()
+    }
+    fn until(&self, id: &str, state: &str) {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while self.get(&["job", id])["state"] != state {
+            assert!(Instant::now() < deadline, "job {id} did not reach {state}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+    fn shutdown(&mut self) {
+        assert_eq!(self.get(&["shutdown"])["stopped"], true);
+        assert!(self.child.wait().unwrap().success());
+        assert!(!self.dir.join("broker.sock").exists());
+    }
+}
+impl Drop for Broker {
+    fn drop(&mut self) {
+        if matches!(self.child.try_wait(), Ok(None)) {
+            unsafe {
+                libc::kill(self.child.id() as i32, libc::SIGTERM);
+            }
+            let deadline = Instant::now() + Duration::from_secs(4);
+            loop {
+                if !matches!(self.child.try_wait(), Ok(None)) {
+                    break;
+                }
+                if Instant::now() >= deadline {
+                    let _ = self.child.kill();
+                    let _ = self.child.wait();
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+        let _ = fs::remove_dir_all(&self.dir);
+    }
+}
+
+#[test]
+fn priority_logs_wait_cancel_and_singleton() {
+    let mut b = Broker::new(None);
+    assert!(!b.call(&["serve"]).status.success());
+    let marker = b.dir.join("release");
+    let marker = marker.to_str().unwrap();
+    let first = b.submit(&[
+        "--",
+        "/bin/sh",
+        "-c",
+        "i=0; while [ ! -e \"$1\" ]; do i=$((i+1)); [ $i -lt 250 ] || exit 9; sleep .02; done",
+        "sh",
+        marker,
+    ]);
+    b.until(&first, "running");
+    let low = b.submit(&["--", "/bin/sh", "-c", "printf low"]);
+    let high = b.submit(&[
+        "--priority",
+        "9",
+        "--",
+        "/bin/sh",
+        "-c",
+        "printf high; printf err >&2; sleep .1",
+    ]);
+    let queued = b.submit(&["--", "/usr/bin/true"]);
+    assert_eq!(b.get(&["cancel", &queued])["state"], "cancelled");
+    assert_eq!(b.call(&["wait", &queued]).status.code(), Some(130));
+    assert!(!b.call(&["shutdown"]).status.success());
+    fs::write(marker, b"").unwrap();
+    b.until(&high, "running");
+    assert_eq!(b.get(&["job", &low])["state"], "queued");
+    let result = b.get(&["wait", &high]);
+    assert_eq!(
+        fs::read_to_string(result["stdout"].as_str().unwrap()).unwrap(),
+        "high"
+    );
+    assert_eq!(
+        fs::read_to_string(result["stderr"].as_str().unwrap()).unwrap(),
+        "err"
+    );
+    assert_eq!(b.get(&["wait", &low])["state"], "succeeded");
+    assert_eq!(b.get(&["wait", &first])["state"], "succeeded");
+    let running = b.submit(&["--", "/bin/sleep", "10"]);
+    b.until(&running, "running");
+    b.get(&["cancel", &running]);
+    let cancelled = b.call(&["wait", &running]);
+    assert_eq!(cancelled.status.code(), Some(130));
+    assert_eq!(
+        serde_json::from_slice::<Value>(&cancelled.stdout).unwrap()["state"],
+        "cancelled"
+    );
+    let missing = b.submit(&["--", "/nonexistent-ai-runtime-engine"]);
+    assert_eq!(b.call(&["wait", &missing]).status.code(), Some(127));
+    b.shutdown();
+}
+
+#[test]
+fn external_lease_is_respected_and_cpu_bypasses() {
+    let mut b = Broker::new(None);
+    let mut external = Broker::command(&b.dir)
+        .args(["run", "--", "/bin/sleep", ".6"])
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while String::from_utf8_lossy(&b.call(&["status"]).stdout).trim() != "busy" {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let gpu = b.submit(&["--", "/usr/bin/true"]);
+    let cpu = b.submit(&["--resource", "cpu", "--", "/usr/bin/true"]);
+    assert_eq!(b.get(&["wait", &cpu])["state"], "succeeded");
+    assert_eq!(b.get(&["job", &gpu])["state"], "queued");
+    assert!(external.wait().unwrap().success());
+    assert_eq!(b.get(&["wait", &gpu])["state"], "succeeded");
+    b.shutdown();
+}
+
+#[test]
+fn profiled_jobs_from_distinct_clients_overlap() {
+    let policy = json!({
+        "memory_budget_mib":200,
+        "profiles":{"a":{"solo_ms":1000,"peak_mib":100},"b":{"solo_ms":100,"peak_mib":100}},
+        "groups":[{"classes":["a","b"],"wall_ms":1000}]
+    });
+    let mut b = Broker::new(Some(policy));
+    assert!(
+        !b.call(&["submit", "--class", "unknown", "--", "/usr/bin/true"])
+            .status
+            .success()
+    );
+    let pressure: Value = serde_json::from_slice(&b.call(&["metrics"]).stdout).unwrap();
+    if pressure["memory_pressure_raw"] != 1 {
+        b.shutdown();
+        return;
+    }
+    let marker = b.dir.join("overlap");
+    let marker = marker.to_str().unwrap();
+    let first = b.submit(&[
+        "--class",
+        "a",
+        "--",
+        "/bin/sh",
+        "-c",
+        "i=0; while [ ! -e \"$1\" ]; do i=$((i+1)); [ $i -lt 150 ] || exit 9; sleep .02; done",
+        "sh",
+        marker,
+    ]);
+    b.until(&first, "running");
+    let second = b.submit(&["--class", "b", "--", "/usr/bin/touch", marker]);
+    assert_eq!(b.get(&["wait", &second])["state"], "succeeded");
+    assert_eq!(b.get(&["wait", &first])["state"], "succeeded");
+    assert!(Path::new(marker).exists());
+    b.shutdown();
+}
+
+#[test]
+fn slow_socket_client_can_send_after_accept() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::net::UnixStream;
+    let mut b = Broker::new(None);
+    for _ in 0..10 {
+        let mut stream = UnixStream::connect(b.dir.join("broker.sock")).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(5));
+        stream.write_all(b"{\"op\":\"jobs\"}\n").unwrap();
+        let mut line = String::new();
+        BufReader::new(stream).read_line(&mut line).unwrap();
+        let response: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(response["ok"], true);
+    }
+    b.shutdown();
+}
+
+#[test]
+fn broker_advertises_engine_mode() {
+    let mut b = Broker::new(None);
+    let gpu = b.submit(&[
+        "--",
+        "/bin/sh",
+        "-c",
+        "test \"$AI_RUNTIME_GPU_LEASE_HELD\" = 1",
+    ]);
+    assert_eq!(b.get(&["wait", &gpu])["state"], "succeeded");
+    let cooperative = b.submit(&[
+        "--resource",
+        "cooperative",
+        "--",
+        "/bin/sh",
+        "-c",
+        "test \"$AI_RUNTIME_COOPERATIVE\" = 1 && test \"$AI_RUNTIME_GPU_LEASE_HELD\" != 1",
+    ]);
+    assert_eq!(b.get(&["wait", &cooperative])["state"], "succeeded");
+    b.shutdown();
+}
+
+#[test]
+fn broker_persists_individual_history_across_shutdown() {
+    let mut b = Broker::new(None);
+    let first = b.submit(&["--record", "profile-a", "--", "/bin/sleep", ".3"]);
+    b.until(&first, "running");
+    let cancelled = b.submit(&["--record", "profile-b", "--", "/usr/bin/true"]);
+    b.get(&["cancel", &cancelled]);
+    assert_eq!(b.call(&["wait", &cancelled]).status.code(), Some(130));
+    assert_eq!(b.get(&["wait", &first])["state"], "succeeded");
+    let failed = b.submit(&["--record", "profile-a", "--", "/bin/sh", "-c", "exit 42"]);
+    assert_eq!(b.call(&["wait", &failed]).status.code(), Some(42));
+    b.shutdown();
+    let h = b.get(&["history"]);
+    let groups = h["groups"].as_array().unwrap();
+    let a = groups.iter().find(|g| g["label"] == "profile-a").unwrap();
+    assert_eq!(a["source"], "broker");
+    assert_eq!(a["succeeded"], 1);
+    assert_eq!(a["failed"], 1);
+    assert!(a["max_child_peak_rss_bytes"].as_u64().unwrap() > 0);
+    assert!(a["successful_median_run_ms"].as_u64().unwrap() >= 250);
+    let c = groups.iter().find(|g| g["label"] == "profile-b").unwrap();
+    assert_eq!(c["cancelled"], 1);
+    assert_eq!(c["failed"], 0);
+    assert_eq!(h["unreadable_records"], 0);
+}
+
+#[test]
+fn disconnected_waiters_release_capacity_without_cancelling_job() {
+    use std::io::Write;
+    use std::os::unix::net::UnixStream;
+    let mut b = Broker::new(None);
+    let marker = b.dir.join("release-wait");
+    let id = b.submit(&[
+        "--",
+        "/bin/sh",
+        "-c",
+        "while [ ! -e \"$1\" ]; do sleep .05; done",
+        "sh",
+        marker.to_str().unwrap(),
+    ]);
+    b.until(&id, "running");
+    for _ in 0..3 {
+        let mut sockets = Vec::new();
+        for _ in 0..45 {
+            let mut stream = UnixStream::connect(b.dir.join("broker.sock")).unwrap();
+            writeln!(
+                stream,
+                "{}",
+                json!({"op":"wait","id":id.parse::<u64>().unwrap()})
+            )
+            .unwrap();
+            sockets.push(stream);
+        }
+        std::thread::sleep(Duration::from_millis(100));
+        drop(sockets);
+        std::thread::sleep(Duration::from_millis(600));
+        assert_eq!(b.get(&["job", &id])["state"], "running");
+    }
+    let mut waiter = Broker::command(&b.dir)
+        .args(["wait", &id])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(waiter.try_wait().unwrap().is_none());
+    fs::write(marker, b"").unwrap();
+    assert!(waiter.wait_with_output().unwrap().status.success());
+    b.shutdown();
+}

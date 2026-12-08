@@ -1,0 +1,189 @@
+#!/usr/bin/env python3
+"""Measure broker IPC, resident RSS and batch performance on macOS."""
+import argparse
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+from itertools import combinations_with_replacement
+import json
+import os
+from pathlib import Path
+import random
+import socket
+import statistics
+import subprocess
+import tempfile
+import time
+
+
+def rpc(path, request):
+    with socket.socket(socket.AF_UNIX) as sock:
+        sock.settimeout(30)
+        sock.connect(str(path))
+        sock.sendall(json.dumps(request).encode() + b"\n")
+        with sock.makefile("rb") as stream:
+            response = json.loads(stream.readline(1024 * 1024 + 1))
+    if not response["ok"]:
+        raise RuntimeError(response["error"])
+    return response["result"]
+
+
+@contextmanager
+def server(runtime, policy=None):
+    with tempfile.TemporaryDirectory(prefix="air-bench-", dir="/tmp") as root:
+        root = Path(root)
+        path = root / "broker.sock"
+        env = {**os.environ, "AI_RUNTIME_STATE_DIR": str(root)}
+        argv = [runtime, "serve"]
+        if policy is not None:
+            profile = root / "policy.json"
+            profile.write_text(json.dumps(policy))
+            argv += ["--policy", str(profile)]
+        proc = subprocess.Popen(argv, env=env, stdout=subprocess.DEVNULL)
+        try:
+            deadline = time.monotonic() + 5
+            while True:
+                try:
+                    rpc(path, {"op": "jobs"})
+                    break
+                except (FileNotFoundError, ConnectionRefusedError):
+                    if proc.poll() is not None or time.monotonic() > deadline:
+                        raise RuntimeError("broker startup failed")
+                    time.sleep(.01)
+            yield path, env, proc
+        finally:
+            if proc.poll() is None:
+                try:
+                    rpc(path, {"op": "shutdown"})
+                except (OSError, RuntimeError):
+                    proc.terminate()
+                try:
+                    proc.wait(timeout=8)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait()
+            if proc.returncode != 0:
+                raise RuntimeError(f"broker exit {proc.returncode}")
+
+
+def elapsed_ms(start):
+    return (time.perf_counter() - start) * 1000
+
+
+def direct(commands, parallel):
+    def one(argv):
+        return subprocess.run(argv, capture_output=True, check=True, timeout=30).stdout
+    start = time.perf_counter()
+    if parallel:
+        with ThreadPoolExecutor(max_workers=len(commands)) as pool:
+            outputs = list(pool.map(one, commands))
+    else:
+        outputs = [one(cmd) for cmd in commands]
+    return elapsed_ms(start), outputs
+
+
+def broker_batch(path, commands, classes=None):
+    start = time.perf_counter()
+    ids = [rpc(path, {"op": "submit", "argv": cmd, "cwd": os.getcwd(),
+                      "resource": "gpu", "priority": 0,
+                      "class": classes[i] if classes else None})["id"]
+           for i, cmd in enumerate(commands)]
+    done = [rpc(path, {"op": "wait", "id": id_}) for id_ in ids]
+    wall = elapsed_ms(start)
+    if any(job["state"] != "succeeded" for job in done):
+        raise RuntimeError("job failed")
+    return wall, [Path(job["stdout"]).read_bytes() for job in done], done
+
+
+def distribution(values):
+    ordered = sorted(values)
+    return {"median_ms": statistics.median(values),
+            "p95_ms": ordered[(len(ordered) * 95 + 99) // 100 - 1],
+            "min_ms": ordered[0], "max_ms": ordered[-1]}
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--runtime", type=Path, required=True)
+    p.add_argument("--probe", type=Path)
+    p.add_argument("--repeats", type=int, default=5)
+    args = p.parse_args()
+    if not 3 <= args.repeats <= 20:
+        p.error("repeats must be 3..20")
+    runtime = str(args.runtime.resolve(strict=True))
+    rng = random.Random(7)
+    def metrics():
+        return json.loads(subprocess.check_output([runtime, "metrics"], timeout=5))
+    initial = metrics()
+    if args.probe:
+        probe = str(args.probe.resolve(strict=True))
+        settings = {"low": (64, 64, 1), "high": (32, 64, 128)}
+        commands = {k: [probe, *map(str, v)] for k, v in settings.items()}
+        cases = [(k,) for k in settings] + list(combinations_with_replacement(settings, 2)) + list(combinations_with_replacement(settings, 3))
+        samples = {case: [] for case in cases}
+        for cmd in commands.values():
+            direct([cmd], False)
+        for _ in range(args.repeats):
+            order = cases[:]
+            rng.shuffle(order)
+            for case in order:
+                wall, outputs = direct([commands[k] for k in case], len(case) > 1)
+                for out in outputs:
+                    assert json.loads(out)["max_abs_error"] < .0001
+                samples[case].append(wall)
+        profiles = {k: {"solo_ms": statistics.median(samples[(k,)]),
+                        "peak_mib": 2 * v[0] + 128} for k, v in settings.items()}
+        groups = [{"classes": list(case), "wall_ms": statistics.median(samples[case])}
+                  for case in cases if len(case) > 1]
+        policy = {"memory_budget_mib": 1024, "profiles": profiles, "groups": groups}
+        classes = ["low", "high", "low", "high", "low", "high"]
+    else:
+        commands = {"long": ["/bin/sleep", ".4"], "short": ["/bin/sleep", ".12"]}
+        profiles = {"long": {"solo_ms": 400, "peak_mib": 100},
+                    "short": {"solo_ms": 120, "peak_mib": 100}}
+        policy = {"memory_budget_mib": 200, "profiles": profiles,
+                  "groups": [{"classes": ["long", "short"], "wall_ms": 400}]}
+        classes = ["long", "short", "short", "short", "long", "short"]
+    workload = [commands[k] for k in classes]
+    with server(runtime) as (serial, env, proc), server(runtime, policy) as (profiled, _, _):
+        ipc = []
+        cli = []
+        for _ in range(100):
+            start = time.perf_counter()
+            rpc(serial, {"op": "jobs"})
+            ipc.append(elapsed_ms(start))
+        for _ in range(30):
+            start = time.perf_counter()
+            subprocess.run([runtime, "jobs"], env=env, check=True,
+                           stdout=subprocess.DEVNULL, timeout=5)
+            cli.append(elapsed_ms(start))
+        rss = int(subprocess.check_output(["/bin/ps", "-o", "rss=", "-p", str(proc.pid)]).strip())
+        modes = {"direct_serial": lambda: (*direct(workload, False), None),
+                 "direct_all_parallel": lambda: (*direct(workload, True), None),
+                 "broker_serial": lambda: broker_batch(serial, workload),
+                 "broker_profiled": lambda: broker_batch(profiled, workload, classes)}
+        results = {mode: [] for mode in modes}
+        for _ in range(args.repeats):
+            order = list(modes)
+            rng.shuffle(order)
+            for mode in order:
+                pre = metrics()
+                wall, outputs, jobs = modes[mode]()
+                post = metrics()
+                if len(outputs) != len(workload):
+                    raise RuntimeError("missing outputs")
+                max_error = max(json.loads(out)["max_abs_error"] for out in outputs) if args.probe else None
+                results[mode].append({"wall_ms": wall, "max_error": max_error,
+                                      "queue_ms": [j["queue_ms"] for j in jobs] if jobs else None,
+                                      "gpu_before": pre["gpu_busy_pct"], "gpu_after": post["gpu_busy_pct"]})
+        rss_after = int(subprocess.check_output(["/bin/ps", "-o", "rss=", "-p", str(proc.pid)]).strip())
+    print(json.dumps({
+        "workload": "synthetic_metal" if args.probe else "synthetic_sleep_not_gpu",
+        "policy": policy, "ipc": distribution(ipc), "cli": distribution(cli),
+        "broker_rss_kib_idle": rss, "broker_rss_kib_after": rss_after,
+        "results": {k: distribution([r["wall_ms"] for r in v]) for k,v in results.items()},
+        "samples": results, "metrics_before": initial, "metrics_after": metrics(),
+    }, indent=2))
+
+
+if __name__ == "__main__":
+    main()
