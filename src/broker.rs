@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{
     Arc,
-    atomic::{AtomicBool, AtomicUsize, Ordering},
+    atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering},
     mpsc,
 };
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -100,6 +100,8 @@ enum Request {
         class: Option<String>,
         #[serde(default)]
         record: Option<String>,
+        #[serde(default)]
+        environment: Option<BTreeMap<String, String>>,
     },
     Jobs,
     Job {
@@ -195,7 +197,7 @@ pub fn command(action: &str, args: Vec<std::ffi::OsString>) -> io::Result<u8> {
         args[0].parse().map_err(|_| invalid("invalid job ID"))
     };
     let request = match action {
-        "submit" => {
+        "submit" | "dispatch" => {
             let mut resource = Resource::Gpu;
             let mut priority = 0;
             let mut class = None;
@@ -232,6 +234,26 @@ pub fn command(action: &str, args: Vec<std::ffi::OsString>) -> io::Result<u8> {
                     }
                 }
             };
+            let environment = if action == "dispatch" {
+                if std::env::var_os("AI_RUNTIME_GPU_LEASE_HELD").as_deref()
+                    == Some(std::ffi::OsStr::new("1"))
+                {
+                    return Err(invalid("dispatch cannot run inside a GPU lease"));
+                }
+                let vars = std::env::vars_os()
+                    .map(|(k, v)| {
+                        Ok((
+                            k.into_string()
+                                .map_err(|_| invalid("non-UTF-8 environment key"))?,
+                            v.into_string()
+                                .map_err(|_| invalid("non-UTF-8 environment value"))?,
+                        ))
+                    })
+                    .collect::<io::Result<BTreeMap<_, _>>>()?;
+                Some(vars)
+            } else {
+                None
+            };
             Request::Submit {
                 argv,
                 cwd: std::env::current_dir()?,
@@ -239,6 +261,7 @@ pub fn command(action: &str, args: Vec<std::ffi::OsString>) -> io::Result<u8> {
                 priority,
                 class,
                 record,
+                environment,
             }
         }
         "jobs" if args.is_empty() => Request::Jobs,
@@ -248,6 +271,9 @@ pub fn command(action: &str, args: Vec<std::ffi::OsString>) -> io::Result<u8> {
         "shutdown" if args.is_empty() => Request::Shutdown,
         _ => return Err(invalid("invalid broker command")),
     };
+    if action == "dispatch" {
+        return dispatch(request);
+    }
     let result = client(request)?;
     println!("{}", serde_json::to_string(&result)?);
     if action == "wait" {
@@ -259,6 +285,68 @@ pub fn command(action: &str, args: Vec<std::ffi::OsString>) -> io::Result<u8> {
     } else {
         Ok(0)
     }
+}
+
+// Dispatch is explicitly noninteractive. It preserves the caller environment
+// and returns the child's exit status, replaying private logs at completion.
+static DISPATCH_SIGNAL: AtomicI32 = AtomicI32::new(0);
+extern "C" fn dispatch_signal(sig: i32) {
+    DISPATCH_SIGNAL.store(sig, Ordering::Relaxed);
+}
+fn dispatch(request: Request) -> io::Result<u8> {
+    let mut signals = SignalGuard(Vec::new());
+    for sig in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
+        let mut action: libc::sigaction = unsafe { std::mem::zeroed() };
+        let mut old: libc::sigaction = unsafe { std::mem::zeroed() };
+        action.sa_sigaction = dispatch_signal as *const () as usize;
+        action.sa_flags = libc::SA_RESTART;
+        unsafe { libc::sigemptyset(&mut action.sa_mask) };
+        if unsafe { libc::sigaction(sig, &action, &mut old) } < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        signals.0.push((sig, old));
+    }
+    // Never retry a submission after an ambiguous transport error.
+    let mut row = client(request)?;
+    let id = row["id"]
+        .as_u64()
+        .ok_or_else(|| invalid("missing job id"))?;
+    let mut cancelled = false;
+    loop {
+        if matches!(
+            row["state"].as_str(),
+            Some("succeeded" | "failed" | "cancelled")
+        ) {
+            break;
+        }
+        if !cancelled && DISPATCH_SIGNAL.load(Ordering::Relaxed) != 0 {
+            row = client(Request::Cancel { id })?;
+            cancelled = true;
+            continue;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+        row = client(Request::Job { id })?;
+    }
+    for (key, mut dest) in [
+        ("stdout", Box::new(io::stdout().lock()) as Box<dyn Write>),
+        ("stderr", Box::new(io::stderr().lock()) as Box<dyn Write>),
+    ] {
+        if let Some(path) = row[key].as_str() {
+            match File::open(path) {
+                Ok(mut file) => {
+                    io::copy(&mut file, &mut dest)?;
+                }
+                Err(e) if e.kind() == io::ErrorKind::NotFound && row["started_us"].is_null() => (),
+                Err(e) => return Err(e),
+            }
+        }
+        dest.flush()?;
+    }
+    Ok(if row["state"] == "cancelled" {
+        130
+    } else {
+        row["exit_code"].as_u64().unwrap_or(1).min(255) as u8
+    })
 }
 
 #[derive(Clone, Copy, PartialEq, Serialize)]
@@ -280,6 +368,7 @@ struct Job {
     id: u64,
     argv: Vec<String>,
     cwd: PathBuf,
+    environment: Option<BTreeMap<String, String>>,
     resource: Resource,
     priority: u8,
     class: Option<String>,
@@ -329,6 +418,7 @@ impl Job {
         }
         self.argv.clear();
         self.cwd.clear();
+        self.environment = None;
         let value = ok(self.view());
         for waiter in self.waiters.drain(..) {
             let _ = waiter.send(value.clone());
@@ -431,6 +521,11 @@ fn launch(job: &mut Job, fd: i32) -> io::Result<()> {
     let out = open_log(&job.log_dir.join("stdout.log"))?;
     let err = open_log(&job.log_dir.join("stderr.log"))?;
     let mut command = Command::new(&job.argv[0]);
+    if let Some(environment) = job.environment.take() {
+        command.env_clear().envs(environment);
+        command.env_remove("AI_RUNTIME_GPU_LEASE_HELD");
+        command.env_remove("AI_RUNTIME_COOPERATIVE");
+    }
     ai_runtime::configure_engine(
         &mut command,
         job.resource == Resource::Gpu,
@@ -589,6 +684,7 @@ fn serve(dir: &Path, policy: Option<&Policy>) -> io::Result<()> {
                     priority,
                     class,
                     record,
+                    environment,
                 } => {
                     if stopping {
                         error("broker stopping")
@@ -597,6 +693,11 @@ fn serve(dir: &Path, policy: Option<&Policy>) -> io::Result<()> {
                         || argv.iter().any(|a| a.contains('\0'))
                         || !cwd.is_absolute()
                         || priority > 9
+                        || environment.as_ref().is_some_and(|vars| {
+                            vars.iter().any(|(k, v)| {
+                                k.is_empty() || k.contains(['=', '\0']) || v.contains('\0')
+                            })
+                        })
                     {
                         error("invalid job")
                     } else if record.as_ref().is_some_and(|r| !valid_label(r)) {
@@ -637,6 +738,7 @@ fn serve(dir: &Path, policy: Option<&Policy>) -> io::Result<()> {
                                 id,
                                 argv,
                                 cwd,
+                                environment,
                                 resource,
                                 priority,
                                 class,

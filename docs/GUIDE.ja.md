@@ -135,7 +135,7 @@ target/release/ai-runtime submit --class example -- /usr/bin/true
 }
 ```
 
-`serve --policy profile.json` と `submit --class example -- ENGINE ...` で使います。クラス指定なしは単独実行です。通常の run/ai-run にはまだ自動適用されません。グループ開始時または現在の空きページに全ジョブのピーク見積と予備容量が収まるか、現在の空きページに追加候補が収まるかを別々に確認します。swap がグループ開始時より増えた場合や圧力が正常でない場合、追加だけを抑制します。空きページ、申告予算、メモリ圧力は実メモリの予約や性能保証ではありません。空きメモリの履歴は successful_start_free_memory_bytes と successful_min_free_memory_bytes で確認できます。
+`serve --policy profile.json` と `submit --class example -- ENGINE ...` で使います。クラス指定なしは単独実行です。通常の run/ai-run にはまだ自動適用されません。 非対話の呼び出し元から同期的に利用するには `ai-runtime dispatch --class example --record example -- ENGINE ...` を使います。呼び出し元の環境と作業ディレクトリを維持し、完了後に stdout/stderr を出力して終了コードを返します。実行途中のログ表示とstdinを必要とする処理には従来の run を使ってください。グループ開始時または現在の空きページに全ジョブのピーク見積と予備容量が収まるか、現在の空きページに追加候補が収まるかを別々に確認します。swap がグループ開始時より増えた場合や圧力が正常でない場合、追加だけを抑制します。空きページ、申告予算、メモリ圧力は実メモリの予約や性能保証ではありません。空きメモリの履歴は successful_start_free_memory_bytes と successful_min_free_memory_bytes で確認できます。
 
 IPC・常駐 RSS・ジョブ実行時間を比較するには、次のコマンドを使います。
 

@@ -14,7 +14,7 @@ use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Command, ExitCode};
 
-const USAGE: &str = "Usage: ai-runtime run [--resource gpu|cpu|cooperative] [--try] [--supervise] [--record LABEL] -- COMMAND [ARGS...]\n       ai-runtime --version\n       ai-runtime status\n       ai-runtime history [--since-hours N]\n       ai-runtime serve [--policy PROFILE.json] | jobs | shutdown\n       ai-runtime submit [--resource gpu|cpu|cooperative] [--priority 0..9] [--class CLASS] [--record LABEL] -- COMMAND [ARGS...]\n       ai-runtime job|wait|cancel ID\n       ai-runtime plan MANIFEST.json\n       ai-runtime batch [--rolling] MANIFEST.json\n       ai-runtime metrics [--samples N] [--interval-ms MS]\n\nGPU jobs share one per-user advisory lock; CPU jobs bypass it.\nAI_RUNTIME_STATE_DIR overrides the private state directory.";
+const USAGE: &str = "Usage: ai-runtime run [--resource gpu|cpu|cooperative] [--try] [--supervise] [--record LABEL] -- COMMAND [ARGS...]\n       ai-runtime --version\n       ai-runtime status\n       ai-runtime history [--since-hours N]\n       ai-runtime serve [--policy PROFILE.json] | jobs | shutdown\n       ai-runtime submit [--resource gpu|cpu|cooperative] [--priority 0..9] [--class CLASS] [--record LABEL] -- COMMAND [ARGS...]\n       ai-runtime dispatch [--class CLASS] [--record LABEL] -- COMMAND [ARGS...]\n       ai-runtime job|wait|cancel ID\n       ai-runtime plan MANIFEST.json\n       ai-runtime batch [--rolling] MANIFEST.json\n       ai-runtime metrics [--samples N] [--interval-ms MS]\n\nGPU jobs share one per-user advisory lock; CPU jobs bypass it.\nAI_RUNTIME_STATE_DIR overrides the private state directory.";
 
 #[derive(Clone, Copy, PartialEq)]
 enum Resource {
@@ -413,8 +413,10 @@ fn recorded_run(
 fn main() -> ExitCode {
     let args: Vec<_> = env::args_os().skip(1).collect();
     #[cfg(target_os = "macos")]
-    if let Some(action @ ("serve" | "submit" | "jobs" | "job" | "wait" | "cancel" | "shutdown")) =
-        args.first().and_then(|s| s.to_str())
+    if let Some(
+        action
+        @ ("serve" | "submit" | "dispatch" | "jobs" | "job" | "wait" | "cancel" | "shutdown"),
+    ) = args.first().and_then(|s| s.to_str())
     {
         return match broker::command(action, args[1..].to_vec()) {
             Ok(code) => ExitCode::from(code),

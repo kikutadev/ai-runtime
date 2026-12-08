@@ -472,3 +472,78 @@ fn memory_first_runs_four_unmeasured_jobs_and_blocks_fifth() {
     assert!(fifth["started_us"].as_u64().unwrap() >= first_end);
     b.shutdown();
 }
+
+#[test]
+fn dispatch_preserves_environment_cwd_output_and_exit() {
+    let mut b = Broker::new(None);
+    let out = Broker::command(&b.dir)
+        .current_dir(&b.dir)
+        .env("AIR_DISPATCH_TEST", "caller value")
+        .args([
+            "dispatch",
+            "--resource",
+            "cpu",
+            "--record",
+            "dispatch-test",
+            "--",
+            "/bin/sh",
+            "-c",
+            "printf '%s|%s' \"$AIR_DISPATCH_TEST\" \"$(pwd -P)\"; printf 'stderr' >&2; exit 7",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(7));
+    assert_eq!(
+        String::from_utf8(out.stdout).unwrap(),
+        format!("caller value|{}", b.dir.canonicalize().unwrap().display())
+    );
+    assert_eq!(out.stderr, b"stderr");
+    b.shutdown();
+}
+
+#[test]
+fn dispatch_signal_cancels_managed_job() {
+    let mut b = Broker::new(None);
+    let mut child = Broker::command(&b.dir)
+        .args(["dispatch", "--resource", "cpu", "--", "/bin/sleep", "30"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        let jobs = b.get(&["jobs"]);
+        if jobs
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["state"] == "running")
+        {
+            break;
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("dispatch did not start");
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    unsafe {
+        libc::kill(child.id() as i32, libc::SIGTERM);
+    }
+    let deadline = Instant::now() + Duration::from_secs(4);
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("dispatch did not cancel");
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    assert_eq!(status.code(), Some(130));
+    assert_eq!(b.get(&["job", "1"])["state"], "cancelled");
+    b.shutdown();
+}
