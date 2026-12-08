@@ -858,5 +858,82 @@
         }
       ]
     }
-  ]
+  ],
+  "final_deployment": {
+    "runtime_revision": "681f6a2",
+    "standard_entrypoint": "ai-run",
+    "sha256": "b6444a081d97287fbbcc30663b2b68ad6f501326dfc0bbf5559d42bcb4a990a5",
+    "metrics_before": {
+      "elapsed_ms": 0,
+      "gpu_busy_pct": 36,
+      "gpu_allocated_bytes": 4384964608,
+      "gpu_in_use_bytes": 2971107328,
+      "cpu_busy_pct": null,
+      "memory_total_bytes": 34359738368,
+      "memory_free_bytes": 600702976,
+      "memory_file_backed_bytes": 6461571072,
+      "memory_inactive_bytes": 13768130560,
+      "swapout_pages": 151491202,
+      "memory_pressure_raw": 1,
+      "swap_used_bytes": 1324613632,
+      "sample_us": 91
+    },
+    "metrics_after": {
+      "elapsed_ms": 0,
+      "gpu_busy_pct": 38,
+      "gpu_allocated_bytes": 4470882304,
+      "gpu_in_use_bytes": 2982133760,
+      "cpu_busy_pct": null,
+      "memory_total_bytes": 34359738368,
+      "memory_free_bytes": 717012992,
+      "memory_file_backed_bytes": 10627612672,
+      "memory_inactive_bytes": 13697286144,
+      "swapout_pages": 151491202,
+      "memory_pressure_raw": 1,
+      "swap_used_bytes": 1324613632,
+      "sample_us": 118
+    },
+    "job": {
+      "class": "p-image-condition-short",
+      "state": "succeeded",
+      "queue_ms": 225,
+      "run_ms": 13114,
+      "broker_evidence": {
+        "class": "p-image-condition-short",
+        "declared_peak_mib": 1152,
+        "gpu_children_at_start": 1,
+        "live_reservation_credit_mib": null,
+        "peak_gpu_children": 1,
+        "policy_generation": 1,
+        "queue_reason_us": {
+          "scheduling": 106
+        }
+      }
+    },
+    "effective_policy": {
+      "adaptive_memory": true,
+      "checkpoint_error": false,
+      "drain_after_risk": false,
+      "max_gpu_jobs": 6,
+      "memory_budget_mib": 6912,
+      "policy_generation": 1,
+      "profiles": {
+        "illustrious-wai-v17-clip-default-6bc012f": {
+          "max_cohort_jobs": 2,
+          "peak_mib": 256,
+          "solo_ms": 1248.0
+        },
+        "p-image-condition-short": {
+          "max_cohort_jobs": 6,
+          "peak_mib": 1152,
+          "solo_ms": 1445.0
+        },
+        "p-image-vae-1248x1824-half8-b4-o64": {
+          "max_cohort_jobs": 2,
+          "peak_mib": 1152,
+          "solo_ms": 15779.0
+        }
+      }
+    }
+  }
 }
