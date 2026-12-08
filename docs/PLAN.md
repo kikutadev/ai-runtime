@@ -16,7 +16,7 @@
 
 ## 直近の作業
 
-今回: 既存のプロセス観測にI/O・ページイン・CPU時間を追加し、遅延と対応づける。GPU稼働中はCPU制御試験のみ実施し、受付補助関数を分離する。
+今回: 既存のプロセス観測にディスクI/O・ページイン・CPU時間を追加し、読み込み量別の実行時間分布と最終観測から終了までの時間を集計する。CPUのみの9件の制御試験で8MiB書込み・読込みと250ms CPU処理を検証済み。Mach時刻をホストのtimebaseで変換する。GPU稼働中のため実モデルの遅延原因特定と常駐broker更新は未実施。受付補助関数をbroker/admission.rsへ分離。
 
 
 1. 実モデルの適応制御を反復する。P-Image conditionの試験ラベルで予約1→1024MiB、上限4→1→2を確認済み。2並列の観測wall中央値1962msが既存1315msの基準を25%以上超え、3並列復帰を3回拒否した。出力10件一致・圧力正常・swap/swapout増分なし。外部GPU負荷非統制。通常クラスは既存上限6を維持しadaptive_memoryを有効化。最新版の通常ai-runでも出力一致・swap増分なし。ただし単独run_ms=13114（開始時GPU36%、ファイルキャッシュ量変化あり）で過去基準を大幅に超えた。原因未確定のためcold/warmと外部負荷の切り分けを優先する。初回のみの実証なので3以上への実GPU復帰と再起動後の実GPU反復は未達。
@@ -39,6 +39,7 @@
 | [永続化](assets/adaptive-checkpoint-benchmark.json) | CPU確保・再起動9回。 |
 | [段階的復帰](assets/adaptive-ramp-benchmark.json) | CPU確保・4並列への復帰3反復、再起動21回。 |
 | [実モデルの適応](assets/real-engine-adaptation-benchmark.json) | 実GPUで自動補正・2並列への復帰、基準退行による拡張拒否。 |
+| [I/O・CPU観測](assets/sampled-work-benchmark.json) | CPUのみの9件で読み書き量・CPU時間を検証。実モデルの遅延原因は未確定。 |
 | [工程粒度](assets/stage-benchmark.json) | 合成Metal負荷での制御方式・粒度の比較。 |
 
 各実測JSONに比較条件・成果物ハッシュ・記録された指標を保存しています。制御試験はGPU推論ベンチマークではありません。旧計画の時系列記録はGit履歴に残しています。
@@ -49,6 +50,7 @@
 | --- | --- |
 | src/main.rs | CLIの入口 |
 | src/broker.rs | IPC・受付・子プロセスのライフサイクル |
+| src/broker/admission.rs | 待機理由の記録、制限付きbackfill候補の選択 |
 | src/broker/client.rs | CLI要求構築、同期dispatch、出力転送 |
 | src/planner.rs | 予算、競合判定、実行計画 |
 | src/planner/adaptive.rs | 観測に基づくメモリ補正と段階的復帰、checkpoint |
