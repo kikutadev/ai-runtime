@@ -2,7 +2,8 @@
 use crate::{
     GpuLease,
     history::{BrokerEvidence, Recorder, valid_label},
-    planner::{Policy, RecoveryCohort},
+    planner::{MemoryHeadroom, Policy, RecoveryCohort},
+    telemetry::Sampler,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -23,7 +24,9 @@ use std::sync::{
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 mod admission;
-use admission::{BackfillSearch, backfill_candidate, mark_waiting, parallel_overrun, queue_rank};
+use admission::{
+    BackfillSearch, HostRisk, backfill_candidate, mark_waiting, parallel_overrun, queue_rank,
+};
 mod client;
 pub(crate) use client::command;
 
@@ -280,7 +283,13 @@ impl Job {
             let _ = waiter.send(value.clone());
         }
     }
-    fn reap(&mut self, adaptation: Option<(&mut Policy, &mut RecoveryCohort)>) -> io::Result<()> {
+    fn reap(
+        &mut self,
+        adaptation: Option<(&mut Policy, &mut RecoveryCohort)>,
+        sampler: &mut Sampler,
+        host_risk: &mut HostRisk,
+        initial: Option<MemoryHeadroom>,
+    ) -> io::Result<()> {
         if let Some(child) = &self.child {
             if let Some(recorder) = &mut self.recorder {
                 recorder.observe_child(child.id());
@@ -300,6 +309,13 @@ impl Job {
                     return Ok(());
                 }
                 return Err(e);
+            }
+            let snapshot = sampler.sample();
+            if self.resource == Resource::Gpu {
+                host_risk.observe(snapshot, initial);
+            }
+            if let Some(recorder) = &mut self.recorder {
+                recorder.observe_host(snapshot);
             }
             let status = std::process::ExitStatus::from_raw(raw);
             self.peak_rss = (usage.ru_maxrss > 0).then_some(usage.ru_maxrss as u64);
@@ -376,7 +392,7 @@ fn open_log(path: &Path) -> io::Result<File> {
         .mode(0o600)
         .open(path)
 }
-fn launch(job: &mut Job, fd: i32, gpu_children: usize) -> io::Result<()> {
+fn launch(job: &mut Job, fd: i32, gpu_children: usize, sampler: &mut Sampler) -> io::Result<()> {
     job.close_wait(Instant::now());
     fs::DirBuilder::new().mode(0o700).create(&job.log_dir)?;
     let out = open_log(&job.log_dir.join("stdout.log"))?;
@@ -396,7 +412,7 @@ fn launch(job: &mut Job, fd: i32, gpu_children: usize) -> io::Result<()> {
         recorder.set_broker_evidence(job.evidence.clone());
     }
     if let Some(recorder) = &mut job.recorder
-        && let Err(e) = recorder.start()
+        && let Err(e) = recorder.start_broker(sampler.sample())
     {
         eprintln!("ai-runtime: could not start broker record: {e}");
     }
@@ -528,13 +544,39 @@ fn serve(dir: &Path, policy_path: Option<&Path>) -> io::Result<()> {
     let mut stopping = false;
     let mut shutdown_reply = None;
     let mut recovery_cohort = RecoveryCohort::default();
+    let mut host_sampler = Sampler::new();
+    let mut last_host_sample: Option<Instant> = None;
+    let mut host_risk = HostRisk::default();
     loop {
+        if jobs.values().any(|j| j.child.is_some()) {
+            if last_host_sample.is_none_or(|t| t.elapsed() >= Duration::from_millis(200)) {
+                let snapshot = host_sampler.sample();
+                last_host_sample = Some(Instant::now());
+                if jobs
+                    .values()
+                    .any(|j| j.resource == Resource::Gpu && j.child.is_some())
+                {
+                    host_risk.observe(snapshot, memory_at_group_start);
+                }
+                for job in jobs.values_mut().filter(|j| j.child.is_some()) {
+                    if let Some(recorder) = &mut job.recorder {
+                        recorder.observe_host(snapshot);
+                    }
+                }
+            }
+        } else {
+            last_host_sample = None;
+            host_sampler.reset_cpu_baseline();
+        }
         for job in jobs.values_mut() {
             job.reap(
                 active_policy
                     .as_mut()
                     .filter(|p| p.adaptive_memory)
                     .map(|p| (p, &mut recovery_cohort)),
+                &mut host_sampler,
+                &mut host_risk,
+                memory_at_group_start,
             )?;
             if job.state == State::Cancelling
                 && job
@@ -553,6 +595,7 @@ fn serve(dir: &Path, policy_path: Option<&Path>) -> io::Result<()> {
         {
             lease = None;
             recovery_cohort = RecoveryCohort::default();
+            host_risk = HostRisk::default();
             if let Some(p) = active_policy.as_mut() {
                 p.drain_after_risk = false;
             }
@@ -822,6 +865,10 @@ fn serve(dir: &Path, policy_path: Option<&Path>) -> io::Result<()> {
                     }
                     let mut allocated_credit = None;
                     if resource == Resource::Gpu && running > 0 {
+                        if let Some(reason) = host_risk.reason() {
+                            mark_waiting(&mut jobs, resource, id, reason, true);
+                            break;
+                        }
                         if policy.is_some_and(|p| p.checkpoint_error) {
                             mark_waiting(
                                 &mut jobs,
@@ -953,6 +1000,7 @@ fn serve(dir: &Path, policy_path: Option<&Path>) -> io::Result<()> {
                         lease = Some(candidate);
                     }
                     if resource == Resource::Gpu && running == 0 {
+                        host_risk = HostRisk::default();
                         memory_at_group_start = policy
                             .filter(|p| p.admission == crate::planner::Admission::MemoryFirst)
                             .and_then(|_| crate::telemetry::memory_headroom());
@@ -970,7 +1018,7 @@ fn serve(dir: &Path, policy_path: Option<&Path>) -> io::Result<()> {
                             .filter(|p| !p.cache_files.is_empty())
                             .map(|p| crate::cache::probe(&p.cache_files));
                     }
-                    if let Err(e) = launch(job, fd, running + 1) {
+                    if let Err(e) = launch(job, fd, running + 1, &mut host_sampler) {
                         if let Some(mut child) = job.child.take() {
                             if matches!(child.try_wait(), Ok(None)) {
                                 unsafe {

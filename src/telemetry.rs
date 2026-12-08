@@ -390,6 +390,9 @@ impl Sampler {
             mem: sysctl(c"hw.memsize"),
         }
     }
+    pub(crate) fn reset_cpu_baseline(&mut self) {
+        self.previous = None;
+    }
     pub fn sample(&mut self) -> Snapshot {
         let start = Instant::now();
         let gpu = self.gpu.as_ref().and_then(Gpu::sample).unwrap_or_default();

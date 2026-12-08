@@ -349,6 +349,7 @@ pub struct Recorder {
     sampler: Option<std::thread::JoinHandle<Aggregate>>,
     last_footprint_sample: Option<Instant>,
     latest_complete_footprint_bytes: Option<u64>,
+    last_host_checkpoint: Option<Instant>,
 }
 impl Recorder {
     pub fn new(root: &Path, label: &str, resource: &str) -> io::Result<Self> {
@@ -403,6 +404,7 @@ impl Recorder {
             sampler: None,
             last_footprint_sample: None,
             latest_complete_footprint_bytes: None,
+            last_host_checkpoint: None,
         };
         recorder.persist()?;
         Ok(recorder)
@@ -478,15 +480,44 @@ impl Recorder {
     pub(crate) fn set_broker_evidence(&mut self, evidence: BrokerEvidence) {
         self.record.broker_evidence = Some(evidence);
     }
-    pub fn start(&mut self) -> io::Result<()> {
+    fn begin(&mut self, snapshot: Snapshot) -> io::Result<()> {
         self.record.state = "running".into();
         self.record.queue_ms = Some(self.queued.elapsed().as_millis() as u64);
         self.record.started_unix_ms = Some(now_ms());
         self.running = Some(Instant::now());
         self.record.last_checkpoint_unix_ms = Some(now_ms());
+        self.record.at_start = Some(snapshot.into());
+        self.persist()
+    }
+    /// Broker-owned host samples; no per-job telemetry thread.
+    pub(crate) fn start_broker(&mut self, snapshot: Snapshot) -> io::Result<()> {
+        self.begin(snapshot)?;
+        self.last_host_checkpoint = Some(Instant::now());
+        self.observe_host(snapshot);
+        Ok(())
+    }
+    pub(crate) fn observe_host(&mut self, snapshot: Snapshot) {
+        if self.running.is_none() {
+            return;
+        }
+        self.record
+            .during_run
+            .get_or_insert_with(Aggregate::default)
+            .add(snapshot);
+        if self
+            .last_host_checkpoint
+            .is_some_and(|t| t.elapsed() >= Duration::from_secs(10))
+        {
+            self.record.last_checkpoint_unix_ms = Some(now_ms());
+            if let Err(e) = self.persist() {
+                eprintln!("ai-runtime: could not checkpoint execution record: {e}");
+            }
+            self.last_host_checkpoint = Some(Instant::now());
+        }
+    }
+    pub fn start(&mut self) -> io::Result<()> {
         let mut sampler = Sampler::new();
-        self.record.at_start = Some(sampler.sample().into());
-        self.persist()?;
+        self.begin(sampler.sample())?;
         let (tx, rx) = mpsc::channel();
         let path = self.path.clone();
         let mut checkpoint = self.record.clone();

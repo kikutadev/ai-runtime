@@ -16,6 +16,45 @@ pub(super) fn queue_rank(j: &Job, now: Instant) -> u64 {
     u64::from(j.priority) + now.saturating_duration_since(j.submitted).as_secs() / 5
 }
 
+/// A confirmed risk remains a veto until the current GPU cohort drains.
+/// Host-wide evidence, never attributed to a particular process.
+#[derive(Default)]
+pub(super) struct HostRisk(Option<&'static str>);
+impl HostRisk {
+    pub(super) fn observe(
+        &mut self,
+        snapshot: crate::telemetry::Snapshot,
+        initial: Option<crate::planner::MemoryHeadroom>,
+    ) {
+        self.update(
+            snapshot.memory_pressure_raw,
+            snapshot.swap_used_bytes,
+            snapshot.swapout_pages,
+            initial,
+        );
+    }
+    fn update(
+        &mut self,
+        pressure: Option<u32>,
+        swap: Option<u64>,
+        swapouts: Option<u64>,
+        initial: Option<crate::planner::MemoryHeadroom>,
+    ) {
+        if self.0.is_some() {
+            return;
+        }
+        if pressure.is_some_and(|p| p != 1) {
+            self.0 = Some("observed_host_pressure");
+        } else if initial.is_some_and(|m| {
+            swap.is_some_and(|v| v > m.swap_bytes) || swapouts.is_some_and(|v| v > m.swapouts)
+        }) {
+            self.0 = Some("observed_host_swap_growth");
+        }
+    }
+    pub(super) fn reason(&self) -> Option<&'static str> {
+        self.0
+    }
+}
 /// Called only when a GPU candidate could occupy a free slot. Preserve
 /// running work and stop refilling until the overdue member finishes.
 pub(super) fn parallel_overrun(
@@ -201,5 +240,33 @@ pub(super) fn mark_waiting(
             },
             now,
         );
+    }
+}
+
+#[cfg(test)]
+mod risk_tests {
+    use super::*;
+    #[test]
+    fn transient_risk_latches_until_cohort_drains() {
+        let baseline = Some(crate::planner::MemoryHeadroom {
+            free_mib: 4096,
+            cache_proxy_mib: 0,
+            swap_bytes: 100,
+            swapouts: 10,
+        });
+        let mut risk = HostRisk::default();
+        risk.update(Some(1), Some(100), Some(10), baseline);
+        risk.update(None, None, None, baseline);
+        assert_eq!(risk.reason(), None);
+        risk.update(Some(1), Some(101), Some(10), baseline);
+        risk.update(Some(1), Some(90), Some(10), baseline);
+        assert_eq!(risk.reason(), Some("observed_host_swap_growth"));
+        let mut risk = HostRisk::default();
+        risk.update(Some(2), None, None, baseline);
+        risk.update(Some(1), Some(100), Some(10), baseline);
+        assert_eq!(risk.reason(), Some("observed_host_pressure"));
+        let mut risk = HostRisk::default();
+        risk.update(Some(1), None, Some(11), baseline);
+        assert_eq!(risk.reason(), Some("observed_host_swap_growth"));
     }
 }
