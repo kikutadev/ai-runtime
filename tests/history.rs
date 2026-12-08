@@ -196,3 +196,103 @@ fn rejects_untrusted_history_directory() {
             .success()
     );
 }
+
+#[test]
+fn history_separates_versions_time_windows_and_missing_start_samples() {
+    let s = Scratch::new();
+    assert!(
+        s.cmd()
+            .args([
+                "run",
+                "--record",
+                "compare",
+                "--resource",
+                "cpu",
+                "--",
+                "/usr/bin/true"
+            ])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let dir = s.0.join("history");
+    let record = s.records().pop().unwrap();
+    assert!(record["at_start"].is_object());
+    let mut old = record.clone();
+    old.as_object_mut().unwrap().remove("at_start");
+    old["runtime_version"] = "older".into();
+    old["submitted_unix_ms"] = 1.into();
+    fs::write(dir.join("old.json"), serde_json::to_vec(&old).unwrap()).unwrap();
+    let mut sample = record.clone();
+    sample["at_start"]["gpu_busy_pct"] = 90.into();
+    sample["run_ms"] = 123.into();
+    fs::write(dir.join("high.json"), serde_json::to_vec(&sample).unwrap()).unwrap();
+    let report = s.history();
+    let groups = report["groups"].as_array().unwrap();
+    assert_eq!(groups.len(), 2);
+    let old_group = groups
+        .iter()
+        .find(|g| g["runtime_version"] == "older")
+        .unwrap();
+    assert_eq!(
+        old_group["successful_run_by_start_gpu"]["unknown"]["count"],
+        1
+    );
+    let new_group = groups
+        .iter()
+        .find(|g| g["runtime_version"] != "older")
+        .unwrap();
+    assert_eq!(new_group["successful_run_samples"], 2);
+    assert!(
+        new_group["successful_run_by_start_gpu"]["high_80_100"]["count"]
+            .as_u64()
+            .unwrap()
+            >= 1
+    );
+    let filtered = s
+        .cmd()
+        .args(["history", "--since-hours", "1"])
+        .output()
+        .unwrap();
+    assert!(filtered.status.success());
+    let filtered: Value = serde_json::from_slice(&filtered.stdout).unwrap();
+    assert_eq!(filtered["groups"].as_array().unwrap().len(), 1);
+    assert_eq!(filtered["since_hours"], 1);
+    assert_eq!(
+        s.cmd()
+            .args(["history", "--since-hours", "0"])
+            .output()
+            .unwrap()
+            .status
+            .code(),
+        Some(2)
+    );
+}
+
+#[test]
+fn history_separates_build_revisions_with_same_version() {
+    let s = Scratch::new();
+    assert!(
+        s.cmd()
+            .args([
+                "run",
+                "--record",
+                "revision",
+                "--resource",
+                "cpu",
+                "--",
+                "/usr/bin/true"
+            ])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let mut record = s.records().pop().unwrap();
+    record["runtime_revision"] = "different-build".into();
+    fs::write(
+        s.0.join("history").join("revision.json"),
+        serde_json::to_vec(&record).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(s.history()["groups"].as_array().unwrap().len(), 2);
+}

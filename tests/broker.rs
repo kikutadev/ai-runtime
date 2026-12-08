@@ -52,7 +52,9 @@ impl Broker {
         let out = self.call(args);
         assert!(
             out.status.success(),
-            "{args:?}: {}",
+            "{args:?}: status={} stdout={} stderr={}",
+            out.status,
+            String::from_utf8_lossy(&out.stdout),
             String::from_utf8_lossy(&out.stderr)
         );
         serde_json::from_slice(&out.stdout).unwrap()
@@ -322,5 +324,32 @@ fn disconnected_waiters_release_capacity_without_cancelling_job() {
     assert!(waiter.try_wait().unwrap().is_none());
     fs::write(marker, b"").unwrap();
     assert!(waiter.wait_with_output().unwrap().status.success());
+    b.shutdown();
+}
+
+#[test]
+fn broker_reaps_short_lived_jobs_without_losing_exit_status() {
+    let mut b = Broker::new(None);
+    for i in 0..40 {
+        let expected = if i % 3 == 0 { 42 } else { 0 };
+        let code = expected.to_string();
+        let id = b.submit(&[
+            "--record",
+            "fast-exit",
+            "--",
+            "/bin/sh",
+            "-c",
+            "exit \"$1\"",
+            "sh",
+            &code,
+        ]);
+        let out = b.call(&["wait", &id]);
+        assert_eq!(
+            out.status.code(),
+            Some(expected),
+            "{}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+    }
     b.shutdown();
 }

@@ -197,8 +197,10 @@ argv は利用する実エンジンに合わせる（上記は形式例）。各
 
 ```sh
 ai-runtime run --record model-profile -- ENGINE ARGS...
-ai-runtime history
+ai-runtime history --since-hours 24
 ai-runtime submit --record model-profile -- ENGINE ARGS...
 ```
 
 ラベルは設定・モデル・実装版を区別できる非機密のASCII英数字と . _ - （1〜96文字）。foregroundはsupervisor、brokerは子プロセス単位のwait4でRSSを記録する。約1秒ごとのホスト統計を集約し、約10秒ごとに途中経過を保存する。未完了の記録は起動元の生存・消滅・不明に分類し、自動再試行しない。詳細な記録形式、プロセス終了や継承FDの制約は[仕様](SPEC.md)を参照。通常のbatchにはまだ共通履歴はない。
+
+履歴のグループは label/resource/source/ランタイム版/ビルドrevision を分離する。同じラベルでもエンジン設定が異なるデータを混ぜない。開始時GPU負荷別の件数・中央値・P95、CPU/GPUサンプル件数を確認し、少数・欠測の記録を速度改善の根拠にしない。revision を記録するビルド方法は [CONTRIBUTING](../CONTRIBUTING.md) を参照。

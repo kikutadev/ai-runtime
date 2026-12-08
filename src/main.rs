@@ -14,7 +14,7 @@ use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Command, ExitCode};
 
-const USAGE: &str = "Usage: ai-runtime run [--resource gpu|cpu|cooperative] [--try] [--supervise] [--record LABEL] -- COMMAND [ARGS...]\n       ai-runtime --version\n       ai-runtime status\n       ai-runtime history\n       ai-runtime serve [--policy PROFILE.json] | jobs | shutdown\n       ai-runtime submit [--resource gpu|cpu|cooperative] [--priority 0..9] [--class CLASS] [--record LABEL] -- COMMAND [ARGS...]\n       ai-runtime job|wait|cancel ID\n       ai-runtime plan MANIFEST.json\n       ai-runtime batch [--rolling] MANIFEST.json\n       ai-runtime metrics [--samples N] [--interval-ms MS]\n\nGPU jobs share one per-user advisory lock; CPU jobs bypass it.\nAI_RUNTIME_STATE_DIR overrides the private state directory.";
+const USAGE: &str = "Usage: ai-runtime run [--resource gpu|cpu|cooperative] [--try] [--supervise] [--record LABEL] -- COMMAND [ARGS...]\n       ai-runtime --version\n       ai-runtime status\n       ai-runtime history [--since-hours N]\n       ai-runtime serve [--policy PROFILE.json] | jobs | shutdown\n       ai-runtime submit [--resource gpu|cpu|cooperative] [--priority 0..9] [--class CLASS] [--record LABEL] -- COMMAND [ARGS...]\n       ai-runtime job|wait|cancel ID\n       ai-runtime plan MANIFEST.json\n       ai-runtime batch [--rolling] MANIFEST.json\n       ai-runtime metrics [--samples N] [--interval-ms MS]\n\nGPU jobs share one per-user advisory lock; CPU jobs bypass it.\nAI_RUNTIME_STATE_DIR overrides the private state directory.";
 
 #[derive(Clone, Copy, PartialEq)]
 enum Resource {
@@ -32,7 +32,9 @@ enum Action {
         argv: Vec<OsString>,
     },
     Status,
-    History,
+    History {
+        since_hours: Option<u64>,
+    },
     Batch {
         manifest: PathBuf,
         dry_run: bool,
@@ -50,7 +52,28 @@ fn parse(args: Vec<OsString>) -> Result<Action, String> {
     let mut iter = args.into_iter();
     let action = iter.next();
     match action.as_deref().and_then(OsStr::to_str) {
-        Some("history") if iter.next().is_none() => Ok(Action::History),
+        Some("history") => {
+            let since_hours = match iter.next() {
+                None => None,
+                Some(arg) if arg == "--since-hours" => {
+                    let hours: u64 = iter
+                        .next()
+                        .and_then(|s| s.into_string().ok())
+                        .ok_or("missing hour count")?
+                        .parse()
+                        .map_err(|_| "invalid hour count")?;
+                    if hours == 0 {
+                        return Err("hour count must be positive".into());
+                    }
+                    Some(hours)
+                }
+                _ => return Err("unknown history option".into()),
+            };
+            if iter.next().is_some() {
+                return Err("unexpected extra arguments".into());
+            }
+            Ok(Action::History { since_hours })
+        }
         Some("status") if iter.next().is_none() => Ok(Action::Status),
         Some("--version" | "-V") if iter.next().is_none() => Ok(Action::Version),
         Some("--help" | "-h" | "help") if iter.next().is_none() => Ok(Action::Help),
@@ -165,14 +188,15 @@ fn execute(action: Action) -> io::Result<u8> {
             println!("{USAGE}");
             Ok(0)
         }
-        Action::History => {
+        Action::History { since_hours } => {
             #[cfg(target_os = "macos")]
             {
-                history::report(&state_dir()?)?;
+                history::report(&state_dir()?, since_hours)?;
                 Ok(0)
             }
             #[cfg(not(target_os = "macos"))]
             {
+                let _ = since_hours;
                 Err(io::Error::other("history requires macOS"))
             }
         }

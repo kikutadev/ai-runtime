@@ -2,9 +2,10 @@
 //! environment, prompts, or output. Atomic replacement makes incomplete runs
 //! distinguishable from completed ones.
 use crate::telemetry::{Sampler, Snapshot};
+mod report;
+pub use report::report;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::os::unix::process::ExitStatusExt;
@@ -88,6 +89,8 @@ impl Aggregate {
 struct Record {
     schema: u32,
     runtime_version: String,
+    #[serde(default)]
+    runtime_revision: Option<String>,
     label: String,
     resource: String,
     launcher_pid: u32,
@@ -106,6 +109,8 @@ struct Record {
     signal: Option<i32>,
     child_peak_rss_bytes: Option<u64>,
     before_queue: SnapshotRecord,
+    #[serde(default)]
+    at_start: Option<SnapshotRecord>,
     during_run: Option<Aggregate>,
 }
 #[derive(Clone, Serialize, Deserialize)]
@@ -219,6 +224,7 @@ impl Recorder {
             record: Record {
                 schema: 1,
                 runtime_version: env!("CARGO_PKG_VERSION").into(),
+                runtime_revision: option_env!("AI_RUNTIME_REVISION").map(str::to_owned),
                 label: label.into(),
                 resource: resource.into(),
                 launcher_pid: pid,
@@ -235,6 +241,7 @@ impl Recorder {
                 signal: None,
                 child_peak_rss_bytes: None,
                 before_queue: Sampler::new().sample().into(),
+                at_start: None,
                 during_run: None,
             },
             queued: Instant::now(),
@@ -254,6 +261,8 @@ impl Recorder {
         self.record.started_unix_ms = Some(now_ms());
         self.running = Some(Instant::now());
         self.record.last_checkpoint_unix_ms = Some(now_ms());
+        let mut sampler = Sampler::new();
+        self.record.at_start = Some(sampler.sample().into());
         self.persist()?;
         let (tx, rx) = mpsc::channel();
         let path = self.path.clone();
@@ -261,7 +270,6 @@ impl Recorder {
         let worker = std::thread::Builder::new()
             .name("runtime-telemetry".into())
             .spawn(move || {
-                let mut sampler = Sampler::new();
                 let mut agg = Aggregate::default();
                 agg.add(sampler.sample());
                 let mut last_checkpoint = Instant::now();
@@ -360,147 +368,4 @@ impl Drop for Recorder {
     fn drop(&mut self) {
         self.stop_sampling();
     }
-}
-
-#[derive(Default, Serialize)]
-struct Summary {
-    completed: u64,
-    succeeded: u64,
-    failed: u64,
-    busy: u64,
-    unfinished: u64,
-    active: u64,
-    orphaned: u64,
-    unknown_unfinished: u64,
-    cancelled: u64,
-    successful_run_ms: Vec<u64>,
-    max_swap_growth_bytes: Option<u64>,
-    pressure_events: u64,
-    gpu_samples: u64,
-    gpu_sum: u64,
-    queue_ms: Vec<u64>,
-    run_ms: Vec<u64>,
-    max_child_peak_rss_bytes: Option<u64>,
-    max_system_gpu_allocated_bytes: Option<u64>,
-    max_system_pressure_raw: Option<u32>,
-}
-fn quantiles(v: &mut [u64]) -> (Option<u64>, Option<u64>) {
-    v.sort_unstable();
-    if v.is_empty() {
-        return (None, None);
-    }
-    let median = v[(v.len() - 1) / 2].midpoint(v[v.len() / 2]);
-    (Some(median), Some(v[(v.len() * 95).div_ceil(100) - 1]))
-}
-pub fn report(root: &Path) -> io::Result<()> {
-    let dir = directory(root)?;
-    let mut groups = BTreeMap::<(String, String, String), Summary>::new();
-    let mut unreadable = 0;
-    for entry in fs::read_dir(dir)? {
-        let entry = entry?;
-        if entry.path().extension().and_then(|e| e.to_str()) != Some("json") {
-            continue;
-        }
-        if !entry.file_type()?.is_file() {
-            unreadable += 1;
-            continue;
-        }
-        let parsed = (|| -> io::Result<Record> {
-            let file = File::open(entry.path())?;
-            if file.metadata()?.len() > 64 * 1024 {
-                return Err(io::Error::other("record too large"));
-            }
-            Ok(serde_json::from_reader(file)?)
-        })();
-        let Ok(r) = parsed else {
-            unreadable += 1;
-            continue;
-        };
-        if r.schema != 1 {
-            unreadable += 1;
-            continue;
-        }
-        let kind = if matches!(r.state.as_str(), "queued" | "running") {
-            Some(unfinished_kind(&r))
-        } else {
-            None
-        };
-        let s = groups.entry((r.label, r.resource, r.source)).or_default();
-        match r.state.as_str() {
-            "queued" | "running" => {
-                s.unfinished += 1;
-                match kind {
-                    Some("active") => s.active += 1,
-                    Some("orphaned") => s.orphaned += 1,
-                    _ => s.unknown_unfinished += 1,
-                }
-                continue;
-            }
-            "busy" => {
-                s.busy += 1;
-                continue;
-            }
-            "succeeded" => {
-                s.succeeded += 1;
-                if let Some(t) = r.run_ms {
-                    s.successful_run_ms.push(t);
-                }
-            }
-            "cancelled" => s.cancelled += 1,
-            _ => s.failed += 1,
-        }
-        s.completed += 1;
-        if let Some(q) = r.queue_ms {
-            s.queue_ms.push(q);
-        }
-        if let Some(t) = r.run_ms {
-            s.run_ms.push(t);
-        }
-        s.max_child_peak_rss_bytes = s.max_child_peak_rss_bytes.max(r.child_peak_rss_bytes);
-        if let Some(a) = r.during_run {
-            s.max_system_gpu_allocated_bytes = s
-                .max_system_gpu_allocated_bytes
-                .max(a.max_gpu_allocated_bytes);
-            s.max_system_pressure_raw = s.max_system_pressure_raw.max(a.max_pressure_raw);
-            if a.max_pressure_raw.is_some_and(|v| v > 1) {
-                s.pressure_events += 1;
-            }
-            s.max_swap_growth_bytes = s.max_swap_growth_bytes.max(
-                a.first_swap_bytes
-                    .zip(a.max_swap_bytes)
-                    .map(|(first, max)| max.saturating_sub(first)),
-            );
-            s.gpu_samples = s.gpu_samples.saturating_add(a.gpu_samples);
-            s.gpu_sum = s.gpu_sum.saturating_add(a.gpu_busy_sum);
-        }
-    }
-    let rows: Vec<_> = groups.into_iter().map(|((label, resource, source), mut s)| {
-        let (median_queue, p95_queue) = quantiles(&mut s.queue_ms);
-        let (median_run, p95_run) = quantiles(&mut s.run_ms);
-        let (successful_median, successful_p95) = quantiles(&mut s.successful_run_ms);
-        serde_json::json!({
-            "label": label, "resource": resource, "source": source,
-            "completed": s.completed, "succeeded": s.succeeded,
-            "failed": s.failed, "cancelled": s.cancelled, "busy": s.busy,
-            "unfinished": s.unfinished, "active": s.active,
-            "orphaned": s.orphaned, "unknown_unfinished": s.unknown_unfinished,
-            "median_queue_ms": median_queue, "p95_queue_ms": p95_queue,
-            "median_run_ms": median_run, "p95_run_ms": p95_run,
-            "successful_median_run_ms": successful_median,
-            "successful_p95_run_ms": successful_p95,
-            "max_child_peak_rss_bytes": s.max_child_peak_rss_bytes,
-            "max_system_gpu_allocated_bytes": s.max_system_gpu_allocated_bytes,
-            "max_system_pressure_raw": s.max_system_pressure_raw,
-            "max_swap_growth_bytes": s.max_swap_growth_bytes,
-            "pressure_events": s.pressure_events,
-            "mean_sampled_gpu_busy_pct": (s.gpu_samples > 0).then(|| s.gpu_sum as f64 / s.gpu_samples as f64)
-        })
-    }).collect();
-    println!(
-        "{}",
-        serde_json::to_string_pretty(
-            &serde_json::json!({"groups":rows,"unreadable_records":unreadable})
-        )?
-    );
-    Ok(())
 }

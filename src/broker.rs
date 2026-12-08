@@ -432,6 +432,11 @@ fn launch(job: &mut Job, fd: i32) -> io::Result<()> {
         job.resource == Resource::Gpu,
         job.resource == Resource::Cooperative,
     );
+    if let Some(recorder) = &mut job.recorder
+        && let Err(e) = recorder.start()
+    {
+        eprintln!("ai-runtime: could not start broker record: {e}");
+    }
     let child = command
         .args(&job.argv[1..])
         .current_dir(&job.cwd)
@@ -444,15 +449,15 @@ fn launch(job: &mut Job, fd: i32) -> io::Result<()> {
     job.child = Some(child);
     job.started = Some(Instant::now());
     job.state = State::Running;
-    if let Some(recorder) = &mut job.recorder
-        && let Err(e) = recorder.start()
-    {
-        eprintln!("ai-runtime: could not start broker record: {e}");
-    }
     if let Err(e) = register(fd, event(pid as usize, libc::EVFILT_PROC, libc::NOTE_EXIT)) {
         job.reap()?;
         if job.child.is_some() {
-            return Err(e);
+            // The periodic reap watchdog also handles a failed registration
+            // (e.g. a child exiting concurrently with NOTE_EXIT registration).
+            eprintln!(
+                "ai-runtime: process notification unavailable for job {}: {e}",
+                job.id
+            );
         }
     }
     Ok(())
