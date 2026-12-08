@@ -51,8 +51,8 @@ def trial(runtime, probe, mode, chunk, target_us=0):
             long += ["direct"]
             short += ["direct"]
             if mode == "whole":
-                long = [runtime, "run", "--supervise", "--", *long]
-                short = [runtime, "run", "--supervise", "--", *short]
+                long = [runtime, "direct", "--supervise", "--", *long]
+                short = [runtime, "direct", "--supervise", "--", *short]
         start = time.monotonic()
         with child(long, dict(env, AIR_PROBE_READY_FILE=str(ready), AIR_PROBE_TARGET_US=str(target_us))) as p:
             deadline = start + 20

@@ -56,7 +56,7 @@ fn records_success_failure_signal_and_no_arguments() {
     let out = s
         .cmd()
         .args([
-            "run",
+            "direct",
             "--record",
             "test",
             "--",
@@ -72,7 +72,7 @@ fn records_success_failure_signal_and_no_arguments() {
     assert_eq!(out.stdout, secret.as_bytes());
     assert!(
         s.cmd()
-            .args(["run", "--record", "test", "--", "/bin/sleep", "1.1"])
+            .args(["direct", "--record", "test", "--", "/bin/sleep", "1.1"])
             .status()
             .unwrap()
             .success()
@@ -80,7 +80,7 @@ fn records_success_failure_signal_and_no_arguments() {
     let signal = s
         .cmd()
         .args([
-            "run",
+            "direct",
             "--record",
             "test",
             "--",
@@ -114,7 +114,7 @@ fn concurrent_recording_and_busy_state() {
     let s = Scratch::new();
     let mut first = s
         .cmd()
-        .args(["run", "--record", "pair", "--", "/bin/sleep", ".4"])
+        .args(["direct", "--record", "pair", "--", "/bin/sleep", ".4"])
         .spawn()
         .unwrap();
     let deadline = Instant::now() + Duration::from_secs(3);
@@ -124,13 +124,13 @@ fn concurrent_recording_and_busy_state() {
     }
     let busy = s
         .cmd()
-        .args(["run", "--record", "pair", "--try", "--", "/usr/bin/true"])
+        .args(["direct", "--record", "pair", "--try", "--", "/usr/bin/true"])
         .output()
         .unwrap();
     assert_eq!(busy.status.code(), Some(75));
     let second = s
         .cmd()
-        .args(["run", "--record", "pair", "--", "/usr/bin/true"])
+        .args(["direct", "--record", "pair", "--", "/usr/bin/true"])
         .status()
         .unwrap();
     assert!(second.success() && first.wait().unwrap().success());
@@ -150,7 +150,7 @@ fn killed_supervisor_leaves_incomplete_record_and_child_lease() {
     let mut p = s
         .cmd()
         .args([
-            "run",
+            "direct",
             "--record",
             "crash",
             "--",
@@ -173,7 +173,7 @@ fn killed_supervisor_leaves_incomplete_record_and_child_lease() {
     p.wait().unwrap();
     assert_eq!(
         s.cmd()
-            .args(["run", "--try", "--", "/usr/bin/true"])
+            .args(["direct", "--try", "--", "/usr/bin/true"])
             .output()
             .unwrap()
             .status
@@ -196,7 +196,7 @@ fn rejects_untrusted_history_directory() {
     fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
     assert!(
         !s.cmd()
-            .args(["run", "--record", "test", "--", "/usr/bin/true"])
+            .args(["direct", "--record", "test", "--", "/usr/bin/true"])
             .status()
             .unwrap()
             .success()
@@ -209,7 +209,7 @@ fn history_separates_versions_time_windows_and_missing_start_samples() {
     assert!(
         s.cmd()
             .args([
-                "run",
+                "direct",
                 "--record",
                 "compare",
                 "--resource",
@@ -281,7 +281,7 @@ fn history_separates_build_revisions_with_same_version() {
     assert!(
         s.cmd()
             .args([
-                "run",
+                "direct",
                 "--record",
                 "revision",
                 "--resource",
@@ -309,7 +309,7 @@ fn workload_evidence_preserves_missing_values_and_excludes_failures() {
     assert!(
         s.cmd()
             .args([
-                "run",
+                "direct",
                 "--record",
                 "evidence",
                 "--resource",
@@ -367,7 +367,7 @@ fn records_nested_process_tree_footprint() {
     let status = s
         .cmd()
         .args([
-            "run",
+            "direct",
             "--resource",
             "cpu",
             "--record",
@@ -410,7 +410,7 @@ fn reservation_evidence_distinguishes_missing_failure_and_changed_budget() {
     assert!(
         s.cmd()
             .args([
-                "run",
+                "direct",
                 "--record",
                 "calibration",
                 "--resource",
@@ -472,7 +472,7 @@ fn queue_overlap_includes_earlier_foreground_and_excludes_unfinished() {
     assert!(
         s.cmd()
             .args([
-                "run",
+                "direct",
                 "--resource",
                 "cpu",
                 "--record",

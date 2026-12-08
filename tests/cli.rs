@@ -41,7 +41,7 @@ fn preserves_argv_streams_exit_and_signal() {
     let result = s
         .cmd()
         .args([
-            "run",
+            "direct",
             "--",
             "/bin/sh",
             "-c",
@@ -56,7 +56,7 @@ fn preserves_argv_streams_exit_and_signal() {
     assert_eq!(result.status.code(), Some(42));
     let signal = s
         .cmd()
-        .args(["run", "--", "/bin/sh", "-c", "kill -TERM $$"])
+        .args(["direct", "--", "/bin/sh", "-c", "kill -TERM $$"])
         .status()
         .unwrap();
     assert_eq!(signal.signal(), Some(libc::SIGTERM));
@@ -68,7 +68,7 @@ fn exclusive_gpu_cpu_bypass_and_crash_releases() {
     let s = Scratch::new();
     let mut first = s
         .cmd()
-        .args(["run", "--", "/bin/sleep", "10"])
+        .args(["direct", "--", "/bin/sleep", "10"])
         .stdout(Stdio::null())
         .spawn()
         .unwrap();
@@ -79,20 +79,20 @@ fn exclusive_gpu_cpu_bypass_and_crash_releases() {
     }
     let busy = s
         .cmd()
-        .args(["run", "--try", "--", "/usr/bin/true"])
+        .args(["direct", "--try", "--", "/usr/bin/true"])
         .output()
         .unwrap();
     assert_eq!(busy.status.code(), Some(75));
     assert!(
         s.cmd()
-            .args(["run", "--resource", "cpu", "--", "/usr/bin/true"])
+            .args(["direct", "--resource", "cpu", "--", "/usr/bin/true"])
             .status()
             .unwrap()
             .success()
     );
     let mut waiting = s
         .cmd()
-        .args(["run", "--", "/usr/bin/true"])
+        .args(["direct", "--", "/usr/bin/true"])
         .spawn()
         .unwrap();
     std::thread::sleep(Duration::from_millis(50));
@@ -120,15 +120,15 @@ fn rejects_insecure_directory_and_symlink_lock() {
 fn validates_arguments_and_exec_errors() {
     let s = Scratch::new();
     for args in [
-        &["run"][..],
-        &["run", "--resource", "other", "--", "true"][..],
+        &["direct"][..],
+        &["direct", "--resource", "other", "--", "true"][..],
         &["status", "extra"][..],
     ] {
         assert_eq!(s.cmd().args(args).output().unwrap().status.code(), Some(2));
     }
     assert_eq!(
         s.cmd()
-            .args(["run", "--", "/nonexistent-ai-runtime-command"])
+            .args(["direct", "--", "/nonexistent-ai-runtime-command"])
             .output()
             .unwrap()
             .status
@@ -146,7 +146,7 @@ fn supervisor_retains_lease_after_engine_closes_fds() {
     let mut first = s
         .cmd()
         .args([
-            "run",
+            "direct",
             "--supervise",
             "--",
             "/bin/sh",
@@ -164,7 +164,7 @@ fn supervisor_retains_lease_after_engine_closes_fds() {
     assert_eq!(s.status(), "busy");
     assert_eq!(
         s.cmd()
-            .args(["run", "--try", "--", "/usr/bin/true"])
+            .args(["direct", "--try", "--", "/usr/bin/true"])
             .output()
             .unwrap()
             .status
@@ -195,7 +195,7 @@ fn supervisor_handles_fast_exit_and_errors() {
     for _ in 0..20 {
         assert_eq!(
             s.cmd()
-                .args(["run", "--supervise", "--", "/bin/sh", "-c", "exit 42"])
+                .args(["direct", "--supervise", "--", "/bin/sh", "-c", "exit 42"])
                 .status()
                 .unwrap()
                 .code(),
@@ -205,7 +205,7 @@ fn supervisor_handles_fast_exit_and_errors() {
     assert_eq!(
         s.cmd()
             .args([
-                "run",
+                "direct",
                 "--supervise",
                 "--",
                 "/nonexistent-ai-runtime-command"

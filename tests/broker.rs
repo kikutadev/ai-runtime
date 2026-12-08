@@ -160,7 +160,7 @@ fn priority_logs_wait_cancel_and_singleton() {
 fn external_lease_is_respected_and_cpu_bypasses() {
     let mut b = Broker::new(None);
     let mut external = Broker::command(&b.dir)
-        .args(["run", "--", "/bin/sleep", ".6"])
+        .args(["direct", "--", "/bin/sleep", ".6"])
         .spawn()
         .unwrap();
     let deadline = Instant::now() + Duration::from_secs(3);
@@ -198,7 +198,7 @@ fn profiled_jobs_from_distinct_clients_overlap() {
     let marker = b.dir.join("overlap");
     let marker = marker.to_str().unwrap();
     let first = b.submit(&[
-        "--class",
+        "--record",
         "a",
         "--",
         "/bin/sh",
@@ -208,8 +208,11 @@ fn profiled_jobs_from_distinct_clients_overlap() {
         marker,
     ]);
     b.until(&first, "running");
-    let second = b.submit(&["--class", "b", "--", "/usr/bin/touch", marker]);
-    assert_eq!(b.get(&["wait", &second])["state"], "succeeded");
+    assert_eq!(b.get(&["job", &first])["class"], "a");
+    let second = b.submit(&["--record", "b", "--", "/usr/bin/touch", marker]);
+    let second = b.get(&["wait", &second]);
+    assert_eq!(second["state"], "succeeded");
+    assert_eq!(second["class"], "b");
     assert_eq!(b.get(&["wait", &first])["state"], "succeeded");
     assert!(Path::new(marker).exists());
     b.shutdown();
@@ -514,7 +517,7 @@ fn dispatch_preserves_environment_cwd_output_and_exit() {
         .current_dir(&b.dir)
         .env("AIR_DISPATCH_TEST", "caller value")
         .args([
-            "dispatch",
+            "run",
             "--resource",
             "cpu",
             "--record",
@@ -539,7 +542,7 @@ fn dispatch_preserves_environment_cwd_output_and_exit() {
 fn dispatch_signal_cancels_managed_job() {
     let mut b = Broker::new(None);
     let mut child = Broker::command(&b.dir)
-        .args(["dispatch", "--resource", "cpu", "--", "/bin/sleep", "30"])
+        .args(["run", "--resource", "cpu", "--", "/bin/sleep", "30"])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
@@ -611,7 +614,7 @@ fn dispatch_uses_one_completion_wait() {
         ops
     });
     let out = Broker::command(&dir)
-        .args(["dispatch", "--resource", "cpu", "--", "/usr/bin/true"])
+        .args(["run", "--resource", "cpu", "--", "/usr/bin/true"])
         .output()
         .unwrap();
     let ops = worker.join().unwrap();
@@ -713,5 +716,61 @@ while not pathlib.Path(sys.argv[2]).exists() and time.monotonic()<end:
         report["insights"]["reservation_exceeded_groups"][0]["reservation"]["class"],
         "underestimated"
     );
+    b.shutdown();
+}
+
+#[test]
+fn run_unknown_label_uses_same_queue_and_does_not_require_profile() {
+    let policy = json!({
+        "memory_budget_mib":256,
+        "profiles":{"known":{"solo_ms":1000,"peak_mib":64}},
+        "groups":[]
+    });
+    let mut b = Broker::new(Some(policy));
+    let first = b.submit(&["--record", "unknown", "--", "/bin/sleep", ".6"]);
+    b.until(&first, "running");
+    let second = b.submit(&["--record", "known", "--", "/bin/sleep", ".1"]);
+    assert_eq!(b.get(&["job", &first])["class"], Value::Null);
+    assert_eq!(b.get(&["job", &second])["class"], "known");
+    assert_eq!(b.get(&["job", &second])["state"], "queued");
+    let first = b.get(&["wait", &first]);
+    let second = b.get(&["wait", &second]);
+    assert!(second["started_us"].as_u64().unwrap() >= first["ended_us"].as_u64().unwrap());
+    let cpu = b.submit(&[
+        "--resource",
+        "cpu",
+        "--record",
+        "known",
+        "--",
+        "/usr/bin/true",
+    ]);
+    assert_eq!(b.get(&["wait", &cpu])["class"], Value::Null);
+    b.shutdown();
+}
+
+#[test]
+fn run_streams_before_completion_without_duplicate_output() {
+    use std::io::{BufRead, BufReader};
+    let mut b = Broker::new(None);
+    let release = b.dir.join("release");
+    let mut child=Broker::command(&b.dir).args(["run","--resource","cpu","--","/bin/sh","-c",
+        "printf 'first\n'; i=0; while [ ! -e \"$1\" ]; do i=$((i+1)); [ $i -lt 100 ] || exit 9; sleep .03; done; printf 'last\n'",
+        "sh",release.to_str().unwrap()]).stdout(Stdio::piped()).spawn().unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let out = child.stdout.take().unwrap();
+    let reader = std::thread::spawn(move || {
+        for line in BufReader::new(out).lines() {
+            if tx.send(line.unwrap()).is_err() {
+                break;
+            }
+        }
+    });
+    let first = rx.recv_timeout(Duration::from_secs(2));
+    fs::write(release, b"").unwrap();
+    let status = child.wait().unwrap();
+    reader.join().unwrap();
+    assert_eq!(first.unwrap(), "first");
+    assert!(status.success());
+    assert_eq!(rx.into_iter().collect::<Vec<_>>(), ["last"]);
     b.shutdown();
 }

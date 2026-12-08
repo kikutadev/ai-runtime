@@ -202,8 +202,9 @@ pub fn command(action: &str, args: Vec<std::ffi::OsString>) -> io::Result<u8> {
         }
         args[0].parse().map_err(|_| invalid("invalid job ID"))
     };
+    let synchronous = matches!(action, "run" | "dispatch");
     let request = match action {
-        "submit" | "dispatch" => {
+        "submit" | "run" | "dispatch" => {
             let mut resource = Resource::Gpu;
             let mut priority = 0;
             let mut class = None;
@@ -240,11 +241,11 @@ pub fn command(action: &str, args: Vec<std::ffi::OsString>) -> io::Result<u8> {
                     }
                 }
             };
-            let environment = if action == "dispatch" {
+            let environment = if synchronous {
                 if std::env::var_os("AI_RUNTIME_GPU_LEASE_HELD").as_deref()
                     == Some(std::ffi::OsStr::new("1"))
                 {
-                    return Err(invalid("dispatch cannot run inside a GPU lease"));
+                    return Err(invalid("run cannot submit inside a GPU lease"));
                 }
                 let vars = std::env::vars_os()
                     .map(|(k, v)| {
@@ -277,7 +278,7 @@ pub fn command(action: &str, args: Vec<std::ffi::OsString>) -> io::Result<u8> {
         "shutdown" if args.is_empty() => Request::Shutdown,
         _ => return Err(invalid("invalid broker command")),
     };
-    if action == "dispatch" {
+    if synchronous {
         return dispatch(request);
     }
     let result = client(request)?;
@@ -293,8 +294,8 @@ pub fn command(action: &str, args: Vec<std::ffi::OsString>) -> io::Result<u8> {
     }
 }
 
-// Dispatch is explicitly noninteractive. It preserves the caller environment
-// and returns the child's exit status, replaying private logs at completion.
+// The synchronous client preserves caller environment and exit status,
+// and follows the private logs while waiting for completion.
 static DISPATCH_SIGNAL: AtomicI32 = AtomicI32::new(0);
 extern "C" fn dispatch_signal(sig: i32) {
     DISPATCH_SIGNAL.store(sig, Ordering::Relaxed);
@@ -304,6 +305,39 @@ fn terminal_row(row: &Value) -> bool {
         row["state"].as_str(),
         Some("succeeded" | "failed" | "cancelled")
     )
+}
+struct OutputTail {
+    path: Option<PathBuf>,
+    file: Option<File>,
+}
+impl OutputTail {
+    fn new(path: Option<&str>) -> Self {
+        Self {
+            path: path.map(PathBuf::from),
+            file: None,
+        }
+    }
+    fn drain(&mut self, dest: &mut impl Write, finished: bool, started: bool) -> io::Result<()> {
+        if self.file.is_none() {
+            let Some(path) = &self.path else {
+                return Ok(());
+            };
+            match File::open(path) {
+                Ok(file) => self.file = Some(file),
+                Err(e) if e.kind() == io::ErrorKind::NotFound && (!finished || !started) => {
+                    return Ok(());
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        let file = self.file.as_mut().unwrap();
+        if finished {
+            io::copy(file, dest)?;
+        } else {
+            io::copy(&mut file.take(64 * 1024), dest)?;
+        }
+        dest.flush()
+    }
 }
 fn dispatch(request: Request) -> io::Result<u8> {
     let mut signals = SignalGuard(Vec::new());
@@ -323,6 +357,9 @@ fn dispatch(request: Request) -> io::Result<u8> {
     let id = row["id"]
         .as_u64()
         .ok_or_else(|| invalid("missing job id"))?;
+    let mut stdout = OutputTail::new(row["stdout"].as_str());
+    let mut stderr = OutputTail::new(row["stderr"].as_str());
+    let mut output_error = None;
     if !terminal_row(&row) {
         let mut cancelled = false;
         // One pending Wait instead of repeatedly asking the broker for Job.
@@ -331,7 +368,15 @@ fn dispatch(request: Request) -> io::Result<u8> {
         // for saturation without ever resubmitting the command.
         let stream = request_stream(&Request::Wait { id })?;
         loop {
-            if !cancelled && DISPATCH_SIGNAL.load(Ordering::Relaxed) != 0 {
+            if output_error.is_none() {
+                output_error = stdout
+                    .drain(&mut io::stdout().lock(), false, false)
+                    .and_then(|_| stderr.drain(&mut io::stderr().lock(), false, false))
+                    .err();
+            }
+            if !cancelled
+                && (DISPATCH_SIGNAL.load(Ordering::Relaxed) != 0 || output_error.is_some())
+            {
                 client(Request::Cancel { id })?;
                 cancelled = true;
             }
@@ -359,7 +404,16 @@ fn dispatch(request: Request) -> io::Result<u8> {
                 Err(e) if e.to_string() == "too many outstanding waits" => {
                     drop(stream);
                     loop {
-                        if !cancelled && DISPATCH_SIGNAL.load(Ordering::Relaxed) != 0 {
+                        if output_error.is_none() {
+                            output_error = stdout
+                                .drain(&mut io::stdout().lock(), false, false)
+                                .and_then(|_| stderr.drain(&mut io::stderr().lock(), false, false))
+                                .err();
+                        }
+                        if !cancelled
+                            && (DISPATCH_SIGNAL.load(Ordering::Relaxed) != 0
+                                || output_error.is_some())
+                        {
                             client(Request::Cancel { id })?;
                             cancelled = true;
                         }
@@ -375,20 +429,14 @@ fn dispatch(request: Request) -> io::Result<u8> {
             }
         }
     }
-    for (key, mut dest) in [
-        ("stdout", Box::new(io::stdout().lock()) as Box<dyn Write>),
-        ("stderr", Box::new(io::stderr().lock()) as Box<dyn Write>),
-    ] {
-        if let Some(path) = row[key].as_str() {
-            match File::open(path) {
-                Ok(mut file) => {
-                    io::copy(&mut file, &mut dest)?;
-                }
-                Err(e) if e.kind() == io::ErrorKind::NotFound && row["started_us"].is_null() => (),
-                Err(e) => return Err(e),
-            }
-        }
-        dest.flush()?;
+    if let Some(error) = output_error {
+        return Err(error);
+    }
+    let started = !row["started_us"].is_null();
+    stdout.drain(&mut io::stdout().lock(), true, started)?;
+    stderr.drain(&mut io::stderr().lock(), true, started)?;
+    if let Some(message) = row["error"].as_str() {
+        eprintln!("ai-runtime: {message}");
     }
     Ok(if row["state"] == "cancelled" {
         130
@@ -837,6 +885,19 @@ fn serve(dir: &Path, policy: Option<&Policy>) -> io::Result<()> {
                         if jobs.len() >= MAX_JOBS {
                             error("queue full")
                         } else {
+                            // Exact label match only; unknown configurations remain
+                            // unclassified in the same queue and execute alone.
+                            let class = class.or_else(|| {
+                                if resource != Resource::Gpu {
+                                    return None;
+                                }
+                                record
+                                    .as_ref()
+                                    .filter(|label| {
+                                        policy.is_some_and(|p| p.profiles.contains_key(*label))
+                                    })
+                                    .cloned()
+                            });
                             let id = next;
                             next += 1;
                             let label = record

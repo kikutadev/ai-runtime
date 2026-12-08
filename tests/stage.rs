@@ -38,7 +38,7 @@ fn gate_shares_lease_with_cli_and_releases_on_drop() {
     assert!(b.try_enter().unwrap().is_none());
     assert_eq!(
         s.cmd()
-            .args(["run", "--try", "--", "/usr/bin/true"])
+            .args(["direct", "--try", "--", "/usr/bin/true"])
             .output()
             .unwrap()
             .status
@@ -52,7 +52,7 @@ fn gate_shares_lease_with_cli_and_releases_on_drop() {
     }
     assert!(
         s.cmd()
-            .args(["run", "--try", "--", "/usr/bin/true"])
+            .args(["direct", "--try", "--", "/usr/bin/true"])
             .status()
             .unwrap()
             .success()
@@ -103,7 +103,7 @@ fn launchers_configure_stage_mode_and_reject_self_deadlock() {
             ("cpu", "disabled"),
         ] {
             let mut cmd = s.cmd();
-            cmd.args(["run", "--resource", resource]);
+            cmd.args(["direct", "--resource", resource]);
             if supervise {
                 cmd.arg("--supervise");
             }

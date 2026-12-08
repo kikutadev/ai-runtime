@@ -10,17 +10,18 @@ Rust の最低バージョンは 1.89 としています（動作確認は 1.96 
 
 ```sh
 cargo build --release --locked
+# 別ターミナル: target/release/ai-runtime serve
 target/release/ai-runtime run -- /usr/bin/true
 target/release/ai-runtime run --resource cpu -- /bin/sleep 1
 target/release/ai-runtime status
 target/release/ai-runtime metrics --samples 5 --interval-ms 250
-target/release/ai-runtime run --supervise -- /usr/bin/true
-target/release/ai-runtime run --try -- /usr/bin/true
+target/release/ai-runtime direct --supervise -- /usr/bin/true
+target/release/ai-runtime direct --try -- /usr/bin/true
 ```
 
-GPU ジョブは同じ状態ディレクトリを使う利用者間で排他になります。待機しない場合は `--try` を指定してください（競合時の終了コード 75）。`status` はこの基盤のロック状態を示すもので、実 GPU の使用率ではありません。デフォルトは GPU で、CPU 指定は排他対象外です。状態ディレクトリは `$HOME/.ai-runtime` です（`AI_RUNTIME_STATE_DIR` で変更できます）。実行中のロックファイルは削除・置換しないでください。
+GPU ジョブは同じ状態ディレクトリを使う利用者間で排他になります。比較実験で待機しない場合は `direct --try` を指定してください（競合時の終了コード 75）。`status` はこの基盤のロック状態を示すもので、実 GPU の使用率ではありません。デフォルトは GPU で、CPU 指定は排他対象外です。状態ディレクトリは `$HOME/.ai-runtime` です（`AI_RUNTIME_STATE_DIR` で変更できます）。実行中のロックファイルは削除・置換しないでください。
 
-デフォルトの exec 方式はコマンドが継承 FD を維持することが前提です。FD を閉じるエンジンには `--supervise` を使うと、直接の子プロセスが終了するまで親が実行権を保持します。独立したバックグラウンドサービス・子孫プロセスの完全な監督には未対応です。基盤外からの GPU 利用は制御しません。
+明示的な direct の exec 方式はコマンドが継承 FD を維持することが前提です。FD を閉じるエンジンには `--supervise` を使うと、直接の子プロセスが終了するまで親が実行権を保持します。独立したバックグラウンドサービス・子孫プロセスの完全な監督には未対応です。基盤外からの GPU 利用は制御しません。
 
 `metrics` は GPU 使用率、ドライバーのメモリ統計、CPU tick 差分、物理メモリ容量、メモリ圧力、swap を JSON Lines で出力します。取得できない値は null です。GPU の統計は OS バージョンによって変わり得る I/O Registry の値であり、GPU 帯域やプロセス別 GPU 時間ではありません。最初の CPU サンプルと tick が進まないサンプルは null です。
 
@@ -135,13 +136,13 @@ target/release/ai-runtime submit --class example -- /usr/bin/true
 }
 ```
 
-`serve --policy profile.json` と `submit --class example -- ENGINE ...` で使います。クラス指定なしは単独実行です。通常の run/ai-run にはまだ自動適用されません。 非対話の呼び出し元から同期的に利用するには `ai-runtime dispatch --class example --record example -- ENGINE ...` を使います。呼び出し元の環境と作業ディレクトリを維持し、完了後に stdout/stderr を出力して終了コードを返します。実行途中のログ表示とstdinを必要とする処理には従来の run を使ってください。
+`serve --policy profile.json` を起動し、`ai-runtime run --record example -- ENGINE ...` で利用します。登録済みラベルはクラスを自動選択し、未登録ラベルは同じキューで単独実行します。呼び出し元の環境・作業ディレクトリを維持し、実行中のログと終了コードを返します。対話 stdin が必要な場合のみ明示的に `direct` を使います。
 
 実エンジンで並列性を検証する例（P-Image-OSS Metal の低レイヤー condition CLI を利用、短い固定プロンプトに限った検証）です。エンジンとモデルのパス、実測したクラス別ピークは各環境で指定してください。別の端末から同じ broker に以下の2件を投入し、完了後の出力ファイルをハッシュで比較します。
 
 ```sh
-ai-runtime dispatch --class p-image-condition-short --record p-image-condition-short -- /usr/bin/time -l "$ENGINE" condition "$MODEL_ROOT" 'A blue ceramic cup' output-a.f32 &
-ai-runtime dispatch --class p-image-condition-short --record p-image-condition-short -- /usr/bin/time -l "$ENGINE" condition "$MODEL_ROOT" 'A blue ceramic cup' output-b.f32 &
+ai-runtime run --record p-image-condition-short -- /usr/bin/time -l "$ENGINE" condition "$MODEL_ROOT" 'A blue ceramic cup' output-a.f32 &
+ai-runtime run --record p-image-condition-short -- /usr/bin/time -l "$ENGINE" condition "$MODEL_ROOT" 'A blue ceramic cup' output-b.f32 &
 wait
 ai-runtime jobs
 shasum -a 256 output-a.f32 output-b.f32
@@ -261,10 +262,10 @@ python3 -m unittest discover -s benchmarks -p 'test_replay_queue.py'
 cargo build --release --locked
 mkdir -p target/benchmarks
 xcrun swiftc -O -I include benchmarks/stage_probe.swift target/release/libai_runtime.a -o target/benchmarks/stage-probe
-ai-runtime run --try -- python3 benchmarks/stage_latency.py --runtime target/release/ai-runtime --probe target/benchmarks/stage-probe --repeats 5 --chunks 1 4 16 32
+ai-runtime direct --try -- python3 benchmarks/stage_latency.py --runtime target/release/ai-runtime --probe target/benchmarks/stage-probe --repeats 5 --chunks 1 4 16 32
 ```
 
-外側の lease は他の協調ジョブとの排他用で、各試行は隔離した内側の lease を使用します。外部負荷なしの比較では busy の場合は実験を開始しません。外部推論と競合する条件を測る場合は外側の ai-runtime run --try -- を省いてベンチマークを直接実行します。内側の lease は維持します。外部ジョブは停止せず、GPU driver の外部負荷を別途記録し、排他条件の結果と混ぜません。これは合成 Metal 処理であり実モデルの性能ではありません。
+外側の lease は他の協調ジョブとの排他用で、各試行は隔離した内側の lease を使用します。外部負荷なしの比較では busy の場合は実験を開始しません。外部推論と競合する条件を測る場合は外側の ai-runtime direct --try -- を省いてベンチマークを直接実行します。内側の lease は維持します。外部ジョブは停止せず、GPU driver の外部負荷を別途記録し、排他条件の結果と混ぜません。これは合成 Metal 処理であり実モデルの性能ではありません。
 
 粒度の適応制御を比較するには `--targets-us 5000 15000` を追加します。長時間プローブが4演算から開始し、直前の command buffer の完了までの時間（lease 待機を除く）を使って次の演算数を1〜32に調整します。短時間プローブは固定です。各構成は試行ごとに順序を混ぜ、中央値・P95・最大保持時間と実際の演算数を記録します。5回のP95は最大値に相当し、長期的なテール性能の推定には標本数が不足しています。目標時間は制御の目安であり、強制的な時間上限ではありません。実運用でこの関数を使う場合も、同種の演算で比較し、GPU の完了を確認してから lease を解放してください。
 
@@ -283,13 +284,12 @@ P-Image-OSS Metal の既存 1664×2432 latent を使う例です。MODEL_ROOT �
 "$ENGINE" resize-latent "$LATENT" 1664 2432 1248 1824 input.f32
 export P_IMAGE_VAE_BATCH=4 P_IMAGE_VAE_HALF=8 P_IMAGE_VAE_OVERLAP=64
 export P_IMAGE_VAE_PREFETCH=0
-ai-runtime dispatch --record p-image-vae-1248x1824-half8-b4-o64 \
-  --class p-image-vae-1248x1824-half8-b4-o64 -- "$ENGINE" decode \
+ai-runtime run --record p-image-vae-1248x1824-half8-b4-o64 -- "$ENGINE" decode \
   "$MODEL_ROOT/vae/diffusion_pytorch_model.safetensors" "$MODEL_ROOT/vae/config.json" \
   input.f32 1248 1824 image.png &
 long_pid=$!
 sleep 1
-ai-runtime dispatch --record p-image-condition-short --class p-image-condition-short -- \
+ai-runtime run --record p-image-condition-short -- \
   "$ENGINE" condition "$MODEL_ROOT" 'A blue ceramic cup' text.f32
 wait "$long_pid"
 ai-runtime jobs

@@ -13,10 +13,10 @@ import tempfile
 import time
 
 
-def run_job(job, runtime, env, supervise=False, record=False):
+def run_job(job, runtime, env, supervise=False, record=False, command="direct"):
     argv = job["argv"]
     if runtime:
-        argv = [str(runtime), "run", "--resource", job["resource"],
+        argv = [str(runtime), command, "--resource", job["resource"],
                 *(["--supervise"] if supervise else []),
                 *(["--record", "launch-probe"] if record else []), "--", *argv]
     start = time.perf_counter()
@@ -46,6 +46,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--runtime", type=Path, required=True)
     parser.add_argument("--previous-runtime", type=Path, help="interleave recorded launch measurements with a previous executable")
+    parser.add_argument("--previous-command", choices=("run", "direct"), default="run", help="direct execution command of the previous runtime")
     source = parser.add_mutually_exclusive_group()
     source.add_argument("--metal-probe", type=Path, help="compiled deterministic Metal benchmark executable")
     source.add_argument("--workload", type=Path, help="JSON list of {argv, resource}; commands must be repeatable and safe to run concurrently")
@@ -90,7 +91,8 @@ def main():
             rng.shuffle(modes)
             for mode in modes:
                 result = run_job(job, previous_runtime if mode == "previous_recorded" else (runtime if mode != "direct" else None), env,
-                                 mode == "supervisor", mode in ("recorded", "previous_recorded"))
+                                 mode == "supervisor", mode in ("recorded", "previous_recorded"),
+                                 args.previous_command if mode == "previous_recorded" else "direct")
                 if result["exit_code"]:
                     raise RuntimeError("launch benchmark failed")
                 launch[mode].append(result["elapsed_ms"])

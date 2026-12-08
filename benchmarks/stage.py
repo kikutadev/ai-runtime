@@ -49,7 +49,7 @@ def main():
                     [probe, "64", "32", "32", str(chunk), "8000000"]]
             direct = [b+["direct"] for b in base]
             gated = [b+["cooperative"] for b in base]
-            leased = [[runtime,"run","--supervise","--",*b] for b in direct]
+            leased = [[runtime,"direct","--supervise","--",*b] for b in direct]
             with server(runtime) as (path, _, _):
                 def broker_stage():
                     start = time.perf_counter()

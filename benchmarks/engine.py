@@ -56,9 +56,9 @@ def run_case(runtime, jobs, root, mode, timeout):
         argv = [arg.replace("{output}", str(artifact)) for arg in job["argv"]]
         command = ["/usr/bin/time", "-l", *argv]
         if mode == "whole_lease":
-            command = [runtime, "run", "--", *command]
+            command = [runtime, "direct", "--", *command]
         elif mode == "cooperative":
-            command = [runtime, "run", "--resource", "cooperative", "--", *command]
+            command = [runtime, "direct", "--resource", "cooperative", "--", *command]
         row = timed(command, env, timeout)
         finished = time.perf_counter()
         row["id"] = job["id"]

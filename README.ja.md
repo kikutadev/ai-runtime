@@ -14,9 +14,9 @@
 
 ![GPU実行権・CPU処理・性能履歴の共通管理](docs/assets/architecture.svg)
 
-- OSのadvisory lockでGPU実行権を共有します。常駐サーバーやモデル変換は不要です。
+- OSのadvisory lockでGPU実行権を共有します。モデル変換は不要です。
 - 待機時間、実行時間、終了状態、ピークRSS、GPU/CPU負荷、メモリ圧力、スワップ増加量を記録します。
-- 常駐brokerは優先度、待ち行列、キャンセル、実測プロファイルによる並列化に対応します。GPUジョブは標準で1並列です。
+- 統一されたbrokerは優先度、待ち行列、キャンセル、実測プロファイルによる並列化に対応します。GPUジョブは標準で1並列です。
 - Rust/C APIを組み込むと、MetalのGPU処理が完了するごとに実行権を解放し、別のエンジンのCPU処理を重ねられます。
 
 ## インストール
@@ -31,7 +31,11 @@ cargo install --path . --locked
 
 ## 使い方
 
-既存コマンドを `ai-runtime run` 経由で実行します。
+別のターミナルでbrokerを起動し、既存コマンドを `ai-runtime run` 経由で実行します。
+
+```sh
+ai-runtime serve
+```
 
 ```sh
 ai-runtime run --record image-job -- ./generate.sh
@@ -39,7 +43,7 @@ ai-runtime run --record llm-job -- llama-cli -m model.gguf \
   -p "Explain unified memory." -n 64 -ngl 99 --single-turn
 ```
 
-異なるターミナルでもGPU実行権を共有し、引数・標準入出力・終了状態を維持します。推論エンジンとモデルは別途用意してください。
+全ジョブを同一キューで管理します。登録済みラベルはメモリ予算を自動選択し、未登録ラベルは単独実行します。非対話CLIの引数・環境・作業ディレクトリ・実行中の出力・終了状態を維持します。推論エンジンとモデルは別途用意してください。
 
 ```sh
 ai-runtime status
@@ -56,7 +60,7 @@ ai-runtime run --record demo-a -- /bin/sleep 5
 ai-runtime run --record demo-b -- /bin/sleep 1
 ```
 
-2つ目はGPU実行権が空くまで待ちます。CPU専用処理には `--resource cpu`、待機せずに終了するには `--try` を指定します（競合時の終了コード75）。
+2つ目はGPU実行権が空くまで待ちます。CPU専用処理には `--resource cpu`、待機せずに終了するには 比較研究用の `direct --try` を指定します（競合時の終了コード75）。
 
 ## ベンチマーク
 
@@ -109,8 +113,9 @@ python3 benchmarks/stage.py --runtime target/release/ai-runtime \
 
 | モード | 用途 |
 | :--- | :--- |
-| `run --record LABEL -- ...` | 独立した推論CLI、常駐不要 |
-| `serve` + `submit` | 複数クライアント、優先度、キャンセル |
+| `run --record LABEL -- ...` | 標準の同期brokerクライアント |
+| `submit` | 同じbrokerへの非同期受付 |
+| `direct` | 比較研究・対話端末用の明示的な直接実行 |
 | `plan` / `batch --rolling` | 実測プロファイルによる最大3 GPUジョブの並列化 |
 | `StageGate` / C ABI | GPU工程単位の協調 |
 

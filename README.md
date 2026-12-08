@@ -14,9 +14,9 @@ Coordinate image generation, video generation and local LLMs on the same Mac. Ke
 
 ![Shared GPU lease, CPU work and local performance records](docs/assets/architecture.svg)
 
-- **GPU lease:** OS-level advisory lock shared across existing CLIs. No server or model conversion required.
+- **GPU lease:** OS-level advisory lock shared across existing CLIs. No model conversion required.
 - **Performance records:** Queue time, run time, exit status, peak RSS, GPU/CPU load, memory pressure and swap growth.
-- **Optional broker:** Priority queues, cancellation and measured-profile-based admission. GPU jobs run serially by default.
+- **Unified broker:** Priority queues, cancellation and measured-profile-based admission. GPU jobs run serially by default.
 - **Metal stage coordination:** An opt-in Rust/C API releases the GPU between completed command buffers so CPU work can overlap.
 
 ## Install
@@ -31,13 +31,19 @@ cargo install --path . --locked
 
 ## Usage
 
+Start the broker in a separate terminal (optionally with `--policy profile.json`).
+
+```sh
+ai-runtime serve
+```
+
 ```sh
 ai-runtime run --record image-job -- ./generate.sh
 ai-runtime run --record llm-job -- llama-cli -m model.gguf \
   -p "Explain unified memory." -n 64 -ngl 99 --single-turn
 ```
 
-Commands share the GPU lease across terminals, preserving arguments, standard streams and exit status. Install the corresponding engines and models separately.
+All jobs enter the same queue. Registered workload labels automatically select their memory profile; unknown labels run alone. Noninteractive commands preserve arguments, environment, working directory, live stdout/stderr and exit status. Install the corresponding engines and models separately.
 
 ```sh
 ai-runtime status
@@ -54,7 +60,7 @@ ai-runtime run --record demo-a -- /bin/sleep 5
 ai-runtime run --record demo-b -- /bin/sleep 1
 ```
 
-The second job waits for the GPU lease. Use `--resource cpu` for CPU-only work or `--try` to return immediately if busy (exit code 75).
+The second job waits in the same queue. Use `--resource cpu` for CPU-only work.
 
 ## Benchmarks
 
@@ -107,8 +113,9 @@ History excludes arguments, prompts, environment values and engine outputs. Brok
 
 | Mode | Use |
 | :--- | :--- |
-| `run --record LABEL -- ...` | Independent inference CLI; no broker |
-| `serve` + `submit` | Multiple clients, priority, cancellation |
+| `run --record LABEL -- ...` | Standard synchronous broker client |
+| `submit` | Asynchronous submission to the same broker |
+| `direct` | Explicit standalone benchmark or interactive terminal command |
 | `plan` / `batch --rolling` | Measured profiles; up to three GPU jobs |
 | `StageGate` / C ABI | Engine-level GPU stage coordination |
 
