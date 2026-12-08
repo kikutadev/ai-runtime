@@ -1192,3 +1192,81 @@ fn cache_residency_is_recorded_without_paths_and_missing_is_not_cold() {
     );
     b.shutdown();
 }
+
+#[test]
+fn cache_aware_backfill_uses_warm_cost_only_when_pages_are_resident() {
+    let mut b = Broker::new(Some(json!({"admission":"memory_first","max_gpu_jobs":3,
+        "memory_budget_mib":256,"reserve_free_mib":0,"cache_credit_pct":25,"backfill_max_jobs":1,
+        "profiles":{"leader":{"solo_ms":12000,"peak_mib":64},
+                    "short":{"solo_ms":100,"peak_mib":64}},"groups":[]})));
+    if b.get(&["metrics"])["memory_pressure_raw"] != 1 {
+        b.shutdown();
+        return;
+    }
+    let path = b.dir.join("cache.bin");
+    fs::File::create(&path)
+        .unwrap()
+        .set_len(8 * 1024 * 1024)
+        .unwrap();
+    let policy = b.dir.join("policy.json");
+    let mut p: Value = serde_json::from_slice(&fs::read(&policy).unwrap()).unwrap();
+    p["profiles"]["short"]["cache_files"] = json!([path]);
+    p["profiles"]["short"]["cache_timing"] = json!({"cold_solo_ms":4000,"warm_min_pct":80});
+    fs::write(&policy, serde_json::to_vec(&p).unwrap()).unwrap();
+    b.get(&["reload"]);
+    let marker = b.dir.join("release");
+    let leader = b.submit(&[
+        "--record",
+        "leader",
+        "--",
+        "/bin/sh",
+        "-c",
+        "i=0; while [ ! -e \"$1\" ]; do i=$((i+1)); [ $i -lt 250 ] || exit 9; sleep .02; done",
+        "sh",
+        marker.to_str().unwrap(),
+    ]);
+    b.until(&leader, "running");
+    let head = b.submit(&["--record", "exclusive", "--", "/bin/sleep", ".1"]);
+    let short = b.submit(&["--record", "short", "--", "/bin/sleep", ".1"]);
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        let row = b.get(&["job", &short]);
+        assert_eq!(row["state"], "queued");
+        if row["broker_evidence"]["backfill_cache_vetoed"] == true {
+            break;
+        }
+        assert!(Instant::now() < deadline, "{row}");
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    fs::write(&path, vec![42; 8 * 1024 * 1024]).unwrap();
+    // A new request wakes scheduling without adding another GPU job.
+    let row = b.get(&["wait", &short]);
+    assert_eq!(row["state"], "succeeded");
+    assert_eq!(
+        row["broker_evidence"]["backfilled"]["cache_cost_basis"],
+        "resident"
+    );
+    assert_eq!(
+        row["broker_evidence"]["backfilled"]["estimated_cost_ms"],
+        400
+    );
+    assert_eq!(
+        row["broker_evidence"]["backfilled"]["cache_at_selection"]["pages_resident"],
+        128
+    );
+    assert_eq!(row["broker_evidence"]["backfill_cache_vetoed"], true);
+    assert_eq!(b.get(&["job", &head])["state"], "queued");
+    assert_eq!(b.get(&["job", &leader])["state"], "running");
+    fs::write(&marker, b"").unwrap();
+    assert_eq!(b.get(&["wait", &leader])["state"], "succeeded");
+    assert_eq!(b.get(&["wait", &head])["state"], "succeeded");
+    let h = b.get(&["history"]);
+    let row = h["groups"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["label"] == "short")
+        .unwrap();
+    assert_eq!(row["broker_evidence"]["backfill_cache_vetoed_runs"], 1);
+    b.shutdown();
+}

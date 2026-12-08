@@ -31,6 +31,14 @@ pub struct Profile {
     pub max_cohort_jobs: Option<usize>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub cache_files: Vec<std::path::PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_timing: Option<CacheTiming>,
+}
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct CacheTiming {
+    pub cold_solo_ms: f64,
+    pub warm_min_pct: u8,
 }
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -222,6 +230,12 @@ impl Policy {
                 || p.cache_files.len() > 8
                 || p.cache_files.iter().any(|f| !f.is_absolute())
                 || p.cache_files.iter().collect::<BTreeSet<_>>().len() != p.cache_files.len()
+                || p.cache_timing.as_ref().is_some_and(|t| {
+                    p.cache_files.is_empty()
+                        || !positive(t.cold_solo_ms)
+                        || t.cold_solo_ms < p.solo_ms
+                        || !(1..=100).contains(&t.warm_min_pct)
+                })
             {
                 return Err(invalid("invalid policy profile"));
             }

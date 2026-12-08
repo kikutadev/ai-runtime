@@ -124,6 +124,8 @@ pub(crate) struct BrokerEvidence {
     pub backfilled: Option<BackfillEvidence>,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub bypassed_by_jobs: u64,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub backfill_cache_vetoed: bool,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub admission_shortfalls: std::collections::BTreeMap<String, crate::planner::MemoryShortfall>,
 }
@@ -137,6 +139,10 @@ pub(crate) struct BackfillEvidence {
     pub blocked_reason: String,
     pub estimated_window_ms: u64,
     pub estimated_cost_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_cost_basis: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_at_selection: Option<crate::cache::CacheProbe>,
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]

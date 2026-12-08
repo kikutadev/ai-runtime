@@ -23,7 +23,7 @@ use std::sync::{
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 mod admission;
-use admission::{backfill_candidate, mark_waiting};
+use admission::{BackfillSearch, backfill_candidate, mark_waiting};
 mod client;
 pub(crate) use client::command;
 
@@ -857,7 +857,7 @@ fn serve(dir: &Path, policy_path: Option<&Path>) -> io::Result<()> {
                             .filter(|j| j.resource == Resource::Gpu && j.child.is_some())
                             .map(|j| j.class.as_deref())
                             .collect();
-                        let mut backfill = None;
+                        let mut backfill = BackfillSearch::default();
                         let reason = match (running_classes, policy) {
                             (Some(mut classes), Some(p)) => {
                                 let current =
@@ -928,7 +928,13 @@ fn serve(dir: &Path, policy_path: Option<&Path>) -> io::Result<()> {
                                 }
                             }
                             mark_waiting(&mut jobs, resource, id, block.reason, false);
-                            if let Some((next, evidence)) = backfill {
+                            for vetoed in backfill.cache_vetoes {
+                                jobs.get_mut(&vetoed)
+                                    .unwrap()
+                                    .evidence
+                                    .backfill_cache_vetoed = true;
+                            }
+                            if let Some((next, evidence)) = backfill.selected {
                                 jobs.get_mut(&id).unwrap().evidence.bypassed_by_jobs += 1;
                                 jobs.get_mut(&next).unwrap().evidence.backfilled = Some(evidence);
                                 id = next;

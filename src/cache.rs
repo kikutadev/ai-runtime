@@ -23,6 +23,22 @@ pub(crate) struct CacheProbe {
     pub sample_us: u64,
 }
 
+impl CacheProbe {
+    pub(crate) fn resident_pct(&self) -> Option<u8> {
+        if self.files_requested == 0
+            || self.files_requested != self.files_observed
+            || self.bytes_observed == 0
+            || self.pages_sampled == 0
+        {
+            return None;
+        }
+        Some(
+            (u128::from(self.estimated_resident_bytes) * 100 / u128::from(self.bytes_observed))
+                .min(100) as u8,
+        )
+    }
+}
+
 struct Mapping(*mut libc::c_void, usize);
 impl Drop for Mapping {
     fn drop(&mut self) {
