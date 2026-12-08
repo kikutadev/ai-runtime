@@ -149,10 +149,40 @@ pub fn memory_headroom() -> Option<crate::planner::MemoryHeadroom> {
         swapouts: vm.swapouts,
     })
 }
+/// Cumulative counters of the processes observed alive in one tree sample.
+/// A sum can decrease when a descendant exits; it is not a job total.
+#[derive(Clone, Copy, Debug, Default, serde::Serialize, serde::Deserialize)]
+pub struct SampledWork {
+    pub disk_read_bytes: u64,
+    pub disk_write_bytes: u64,
+    pub pageins: u64,
+    pub cpu_ns: u64,
+}
+impl SampledWork {
+    fn add(&mut self, u: &libc::rusage_info_v4) {
+        self.disk_read_bytes = self.disk_read_bytes.saturating_add(u.ri_diskio_bytesread);
+        self.disk_write_bytes = self
+            .disk_write_bytes
+            .saturating_add(u.ri_diskio_byteswritten);
+        self.pageins = self.pageins.saturating_add(u.ri_pageins);
+        self.cpu_ns = self
+            .cpu_ns
+            .saturating_add(u.ri_user_time)
+            .saturating_add(u.ri_system_time);
+    }
+    pub fn merge_max(&mut self, other: Self) {
+        self.disk_read_bytes = self.disk_read_bytes.max(other.disk_read_bytes);
+        self.disk_write_bytes = self.disk_write_bytes.max(other.disk_write_bytes);
+        self.pageins = self.pageins.max(other.pageins);
+        self.cpu_ns = self.cpu_ns.max(other.cpu_ns);
+    }
+}
+
 /// A bounded observation of the live process tree rooted at the direct child.
 #[derive(Default)]
 pub struct TreeFootprint {
     pub root_lifetime_peak: Option<u64>,
+    pub work: Option<SampledWork>,
     pub current_sum: Option<u64>,
     pub largest_lifetime_peak: Option<u64>,
     pub processes: u64,
@@ -210,6 +240,10 @@ pub fn tree_footprint(root: u32) -> TreeFootprint {
             result.root_lifetime_peak = Some(usage.ri_lifetime_max_phys_footprint);
         }
         result.processes += 1;
+        result
+            .work
+            .get_or_insert_with(SampledWork::default)
+            .add(&usage);
         result.current_sum = Some(
             result
                 .current_sum

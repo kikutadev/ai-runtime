@@ -55,6 +55,51 @@ struct ShortfallSummary {
 }
 
 #[derive(Default)]
+struct WorkSummary {
+    read: Vec<u64>,
+    write: Vec<u64>,
+    pageins: Vec<u64>,
+    cpu_ns: Vec<u64>,
+    last_sample_gap_ms: Vec<u64>,
+    run_by_read_band: [Vec<u64>; 3],
+}
+impl WorkSummary {
+    fn add(&mut self, t: &super::TreeEvidence, run_ms: Option<u64>) {
+        let Some(w) = t.sampled_work else {
+            return;
+        };
+        self.read.push(w.disk_read_bytes);
+        self.write.push(w.disk_write_bytes);
+        self.pageins.push(w.pageins);
+        self.cpu_ns.push(w.cpu_ns);
+        if let Some((last, run)) = t.last_work_sample_run_ms.zip(run_ms) {
+            self.last_sample_gap_ms.push(run.saturating_sub(last));
+            let band = match w.disk_read_bytes {
+                0 => 0,
+                1..=67_108_863 => 1,
+                _ => 2,
+            };
+            self.run_by_read_band[band].push(run);
+        }
+    }
+    fn json(&mut self) -> serde_json::Value {
+        serde_json::json!({
+            "observed_runs": self.read.len(),
+            "max_sampled_live_tree_disk_read_bytes": counter_distribution(&mut self.read),
+            "max_sampled_live_tree_disk_write_bytes": counter_distribution(&mut self.write),
+            "max_sampled_live_tree_pageins": counter_distribution(&mut self.pageins),
+            "max_sampled_live_tree_cpu_ns": counter_distribution(&mut self.cpu_ns),
+            "last_sample_to_finish_ms": distribution(&mut self.last_sample_gap_ms),
+            "run_ms_by_sampled_read_bytes": {
+                "zero": distribution(&mut self.run_by_read_band[0]),
+                "positive_under_64_mib": distribution(&mut self.run_by_read_band[1]),
+                "at_least_64_mib": distribution(&mut self.run_by_read_band[2]),
+            },
+        })
+    }
+}
+
+#[derive(Default)]
 struct Summary {
     completed: u64,
     succeeded: u64,
@@ -71,6 +116,7 @@ struct Summary {
     successful_observed_child_peak_footprint_bytes: Vec<u64>,
     successful_child_footprint_samples: u64,
     tree_observed_runs: u64,
+    work: WorkSummary,
     tree_samples: u64,
     tree_incomplete_samples: u64,
     tree_max_processes: u64,
@@ -130,6 +176,14 @@ fn quantiles(v: &mut [u64]) -> (Option<u64>, Option<u64>) {
     }
     let median = v[(v.len() - 1) / 2].midpoint(v[v.len() / 2]);
     (Some(median), Some(v[(v.len() * 95).div_ceil(100) - 1]))
+}
+fn distribution(v: &mut [u64]) -> serde_json::Value {
+    let (median, p95) = quantiles(v);
+    serde_json::json!({"count": v.len(), "median_ms": median, "p95_ms": p95})
+}
+fn counter_distribution(v: &mut [u64]) -> serde_json::Value {
+    let (median, p95) = quantiles(v);
+    serde_json::json!({"count":v.len(),"median":median,"p95":p95,"max":v.last()})
 }
 pub fn report(root: &Path, since_hours: Option<u64>) -> io::Result<()> {
     let cutoff = since_hours.map(|h| now_ms().saturating_sub(h.saturating_mul(3_600_000)));
@@ -288,6 +342,7 @@ pub fn report(root: &Path, since_hours: Option<u64>) -> io::Result<()> {
                 s.succeeded += 1;
                 if let Some(t) = &r.tree_footprint {
                     s.tree_observed_runs += 1;
+                    s.work.add(t, r.run_ms);
                     s.tree_samples += t.samples;
                     s.tree_incomplete_samples += t.incomplete_samples;
                     s.tree_max_processes = s.tree_max_processes.max(t.max_processes);
@@ -396,10 +451,6 @@ pub fn report(root: &Path, since_hours: Option<u64>) -> io::Result<()> {
             s.cpu_sum += a.cpu_busy_sum_pct;
         }
     }
-    fn distribution(v: &mut [u64]) -> serde_json::Value {
-        let (median, p95) = quantiles(v);
-        serde_json::json!({"count": v.len(), "median_ms": median, "p95_ms": p95})
-    }
     let rows: Vec<_> = groups.into_iter().map(|((label, resource, source, runtime_version, runtime_revision), mut s)| {
         let (median_queue, p95_queue) = quantiles(&mut s.queue_ms);
         let (median_run, p95_run) = quantiles(&mut s.run_ms);
@@ -486,6 +537,7 @@ pub fn report(root: &Path, since_hours: Option<u64>) -> io::Result<()> {
         row["broker_evidence"] = broker;
         let (tree_median, tree_p95) = quantiles(&mut s.tree_peak_sums);
         let (largest_median, largest_p95) = quantiles(&mut s.tree_largest_peaks);
+        row["successful_sampled_work"] = s.work.json();
         row["successful_tree_footprint"] = serde_json::json!({
             "observed_runs": s.tree_observed_runs, "samples": s.tree_samples,
             "incomplete_samples": s.tree_incomplete_samples, "max_processes": s.tree_max_processes,

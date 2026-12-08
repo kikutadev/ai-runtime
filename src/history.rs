@@ -146,6 +146,12 @@ struct TreeEvidence {
     incomplete_samples: u64,
     total_sample_us: u64,
     max_sample_us: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sampled_work: Option<crate::telemetry::SampledWork>,
+    #[serde(default)]
+    work_samples: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    last_work_sample_run_ms: Option<u64>,
 }
 impl TreeEvidence {
     fn observed_peak_bytes(&self) -> Option<u64> {
@@ -403,6 +409,17 @@ impl Recorder {
         tree.max_processes = tree.max_processes.max(sample.processes);
         tree.total_sample_us = tree.total_sample_us.saturating_add(sample.sample_us);
         tree.max_sample_us = tree.max_sample_us.max(sample.sample_us);
+        // Only complete tree observations are comparable. These maxima are
+        // lower bounds of lifetime work, not exact exit-time counters.
+        if !sample.incomplete
+            && let Some(work) = sample.work
+        {
+            tree.sampled_work
+                .get_or_insert_with(Default::default)
+                .merge_max(work);
+            tree.work_samples += 1;
+            tree.last_work_sample_run_ms = self.running.map(|t| t.elapsed().as_millis() as u64);
+        }
     }
     pub(crate) fn fresh_footprint_mib(&self) -> u64 {
         if self

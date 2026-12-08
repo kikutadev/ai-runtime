@@ -101,12 +101,20 @@ fn records_success_failure_signal_and_no_arguments() {
     assert!(ok["child_peak_rss_bytes"].as_u64().unwrap() > 0);
     assert!(ok["child_footprint_samples"].as_u64().unwrap() >= 2);
     assert!(ok["observed_child_peak_footprint_bytes"].as_u64().unwrap() > 0);
+    assert!(ok["tree_footprint"]["work_samples"].as_u64().unwrap() > 0);
+    assert!(ok["tree_footprint"]["sampled_work"]["cpu_ns"].is_u64());
+    assert!(ok["tree_footprint"]["last_work_sample_run_ms"].is_u64());
 
     let report = s.history();
     assert_eq!(report["groups"][0]["completed"], 3);
     assert_eq!(report["groups"][0]["failed"], 2);
     let footprint = &report["groups"][0]["successful_observed_child_peak_footprint_bytes"];
     assert_eq!(footprint["count"], 1);
+    assert_eq!(
+        report["groups"][0]["successful_sampled_work"]["observed_runs"],
+        1
+    );
+
     assert!(footprint["max"].as_u64().unwrap() > 0);
 }
 #[test]
