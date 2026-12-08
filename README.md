@@ -12,8 +12,6 @@ Coordinate image generation, video generation and local LLMs on the same Mac. Ke
 
 ## Features
 
-Even with free unified memory, independent inference processes can compete for GPU compute and memory bandwidth.
-
 ![Shared GPU lease, CPU work and local performance records](docs/assets/architecture.svg)
 
 - **GPU lease:** OS-level advisory lock shared across existing CLIs. No server or model conversion required.
