@@ -21,7 +21,14 @@ unsafe extern "C" {
     fn IORegistryEntryCreateCFProperty(entry: u32, key: Cf, allocator: Cf, options: u32) -> Cf;
     fn IOObjectRelease(object: u32) -> i32;
 }
+#[repr(C)]
+#[derive(Default)]
+struct MachTimebase {
+    numer: u32,
+    denom: u32,
+}
 unsafe extern "C" {
+    fn mach_timebase_info(info: *mut MachTimebase) -> i32;
     fn mach_host_self() -> u32;
     static mach_task_self_: u32;
     fn mach_port_deallocate(task: u32, port: u32) -> i32;
@@ -149,6 +156,19 @@ pub fn memory_headroom() -> Option<crate::planner::MemoryHeadroom> {
         swapouts: vm.swapouts,
     })
 }
+fn mach_ticks_to_ns(ticks: u64) -> Option<u64> {
+    static TIMEBASE: std::sync::OnceLock<Option<(u32, u32)>> = std::sync::OnceLock::new();
+    let (numer, denom) = (*TIMEBASE.get_or_init(|| {
+        let mut info = MachTimebase::default();
+        (unsafe { mach_timebase_info(&mut info) } == 0 && info.denom > 0)
+            .then_some((info.numer, info.denom))
+    }))?;
+    Some(
+        ((u128::from(ticks) * u128::from(numer)) / u128::from(denom)).min(u128::from(u64::MAX))
+            as u64,
+    )
+}
+
 /// Cumulative counters of the processes observed alive in one tree sample.
 /// A sum can decrease when a descendant exits; it is not a job total.
 #[derive(Clone, Copy, Debug, Default, serde::Serialize, serde::Deserialize)]
@@ -156,7 +176,7 @@ pub struct SampledWork {
     pub disk_read_bytes: u64,
     pub disk_write_bytes: u64,
     pub pageins: u64,
-    pub cpu_ns: u64,
+    pub cpu_ns: Option<u64>,
 }
 impl SampledWork {
     fn add(&mut self, u: &libc::rusage_info_v4) {
@@ -165,10 +185,9 @@ impl SampledWork {
             .disk_write_bytes
             .saturating_add(u.ri_diskio_byteswritten);
         self.pageins = self.pageins.saturating_add(u.ri_pageins);
-        self.cpu_ns = self
-            .cpu_ns
-            .saturating_add(u.ri_user_time)
-            .saturating_add(u.ri_system_time);
+        if let Some(ns) = mach_ticks_to_ns(u.ri_user_time.saturating_add(u.ri_system_time)) {
+            self.cpu_ns = Some(self.cpu_ns.unwrap_or(0).saturating_add(ns));
+        }
     }
     pub fn merge_max(&mut self, other: Self) {
         self.disk_read_bytes = self.disk_read_bytes.max(other.disk_read_bytes);

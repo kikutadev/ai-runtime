@@ -71,7 +71,9 @@ impl WorkSummary {
         self.read.push(w.disk_read_bytes);
         self.write.push(w.disk_write_bytes);
         self.pageins.push(w.pageins);
-        self.cpu_ns.push(w.cpu_ns);
+        if let Some(ns) = w.cpu_ns {
+            self.cpu_ns.push(ns);
+        }
         if let Some((last, run)) = t.last_work_sample_run_ms.zip(run_ms) {
             self.last_sample_gap_ms.push(run.saturating_sub(last));
             let band = match w.disk_read_bytes {
