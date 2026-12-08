@@ -4,6 +4,7 @@ import hashlib
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from engine import run_case
 
@@ -32,6 +33,21 @@ class EngineBenchmarkTest(unittest.TestCase):
         for result in results.values():
             self.assertEqual(result["makespan_ms"], max(r["completed_ms"] for r in result["jobs"]))
             self.assertGreaterEqual(result["wall_ms_including_hash"], result["makespan_ms"])
+
+    def test_broker_modes_use_shared_state_and_record_label(self):
+        jobs = [{"id":"a","label":"known","suffix":".txt","argv":["engine","{output}"]}]
+        for mode in ("broker_serial","broker_parallel"):
+            with tempfile.TemporaryDirectory() as d, patch.dict("os.environ", {"AI_RUNTIME_STATE_DIR":"/example/shared","AI_RUNTIME_GPU_LEASE_HELD":"1"}):
+                def fake(argv, env, timeout, broker=False):
+                    self.assertEqual(argv[:7], ["runtime","run","--record","known","--","/usr/bin/time","-l"])
+                    self.assertEqual(env["AI_RUNTIME_STATE_DIR"],"/example/shared")
+                    self.assertNotIn("AI_RUNTIME_GPU_LEASE_HELD",env)
+                    self.assertTrue(broker)
+                    Path(argv[-1]).write_text("output")
+                    return {"wall_ms":1,"peak_rss_bytes":None,"peak_footprint_bytes":None}
+                with patch("engine.timed",side_effect=fake):
+                    row=run_case("runtime",jobs,Path(d),mode,5)
+                    self.assertEqual(row["jobs"][0]["sha256"],hashlib.sha256(b"output").hexdigest())
 
 
 if __name__ == "__main__":
