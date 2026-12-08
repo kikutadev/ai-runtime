@@ -5,6 +5,9 @@ Manifest: {"jobs":[{"id":"name","argv":["engine", "...", "{output}"],
                     "suffix":".png","arrival_ms":0}]}. Each command must create exactly one
 specified output, be repeatable and safe to run concurrently. The engine must
 honor AI_RUNTIME_COOPERATIVE=1 for cooperative trials.
+Explicit broker_serial/broker_parallel modes use the existing broker and each
+job requires a label matching the workload profile. They do not bypass the
+shared GPU lease. Other broker clients can affect the measured times.
 """
 import argparse
 from concurrent.futures import ThreadPoolExecutor
@@ -21,17 +24,27 @@ import tempfile
 import time
 
 MODES = ("serial", "parallel", "whole_lease", "cooperative")
+BROKER_MODES = ("broker_serial", "broker_parallel")
 
 
-def timed(argv, env, timeout):
+def timed(argv, env, timeout, broker=False):
     start = time.perf_counter()
     with subprocess.Popen(argv, env=env, stdout=subprocess.DEVNULL,
                           stderr=subprocess.PIPE, start_new_session=True) as proc:
         try:
             _, stderr = proc.communicate(timeout=timeout)
         except subprocess.TimeoutExpired:
-            os.killpg(proc.pid, signal.SIGKILL)
-            proc.communicate()
+            if broker:
+                # Give the synchronous client time to cancel its own job.
+                os.killpg(proc.pid, signal.SIGTERM)
+                try:
+                    proc.communicate(timeout=5)
+                except subprocess.TimeoutExpired:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                    proc.communicate()
+            else:
+                os.killpg(proc.pid, signal.SIGKILL)
+                proc.communicate()
             raise
     if proc.returncode:
         raise RuntimeError(f"engine exited {proc.returncode}")
@@ -44,8 +57,10 @@ def timed(argv, env, timeout):
 
 
 def run_case(runtime, jobs, root, mode, timeout):
-    env = {**os.environ, "AI_RUNTIME_STATE_DIR": str(root / "state"),
-           "AI_RUNTIME_COOPERATIVE": "0"}
+    broker = mode in BROKER_MODES
+    env = {**os.environ, "AI_RUNTIME_COOPERATIVE": "0"}
+    if not broker:
+        env["AI_RUNTIME_STATE_DIR"] = str(root / "state")
     env.pop("AI_RUNTIME_GPU_LEASE_HELD", None)
     start = time.perf_counter()
     def one(job):
@@ -59,7 +74,9 @@ def run_case(runtime, jobs, root, mode, timeout):
             command = [runtime, "direct", "--", *command]
         elif mode == "cooperative":
             command = [runtime, "direct", "--resource", "cooperative", "--", *command]
-        row = timed(command, env, timeout)
+        elif broker:
+            command = [runtime, "run", "--record", job["label"], "--", *command]
+        row = timed(command, env, timeout, broker=broker)
         finished = time.perf_counter()
         row["id"] = job["id"]
         row["arrival_ms"] = job.get("arrival_ms", 0)
@@ -67,7 +84,7 @@ def run_case(runtime, jobs, root, mode, timeout):
         row["response_ms"] = (finished - arrival) * 1000
         row["completed_ms"] = (finished - start) * 1000
         return row
-    if mode == "serial":
+    if mode in ("serial", "broker_serial"):
         rows = [one(job) for job in sorted(jobs, key=lambda j: j.get("arrival_ms", 0))]
     else:
         with ThreadPoolExecutor(max_workers=len(jobs)) as pool:
@@ -94,7 +111,7 @@ def main():
     p.add_argument("--manifest", required=True, type=Path)
     p.add_argument("--repeats", type=int, default=3)
     p.add_argument("--timeout", type=int, default=600)
-    p.add_argument("--modes", nargs="+", choices=MODES, default=list(MODES))
+    p.add_argument("--modes", nargs="+", choices=MODES + BROKER_MODES, default=list(MODES))
     args = p.parse_args()
     if not 1 <= args.repeats <= 30 or not 1 <= args.timeout <= 3600:
         p.error("repeats must be 1..30; timeout 1..3600")
@@ -113,6 +130,11 @@ def main():
         if not re.fullmatch(r"\.[A-Za-z0-9]{1,12}",j.get("suffix","")) or not isinstance(j.get("argv"),list) or not j["argv"] or not all(isinstance(a,str) and "\0" not in a for a in j["argv"]) or sum(a.count("{output}") for a in j["argv"]) != 1:
             p.error("invalid argv, suffix, or output placeholder")
     modes = list(dict.fromkeys(args.modes))
+    if any(m in BROKER_MODES for m in modes):
+        if not all(re.fullmatch(r"[A-Za-z0-9._-]{1,96}",j.get("label","")) for j in jobs):
+            p.error("broker modes require an exact non-sensitive workload label for each job")
+        if any(m not in BROKER_MODES for m in modes):
+            p.error("compare live broker modes separately from isolated direct modes")
     results = {mode: [] for mode in modes}
     rng = random.Random(17)
     def metrics():

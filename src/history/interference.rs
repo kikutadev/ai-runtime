@@ -110,7 +110,7 @@ impl Interference {
         self.sessions.entry(session).or_default().push(Run {
             label: r.label.clone(),
             start,
-            end: if valid { end } else { u64::MAX },
+            end: if valid && finished { end } else { u64::MAX },
             duration,
             peak: r.broker_evidence.as_ref().and_then(|e| e.peak_gpu_children),
             clean,
