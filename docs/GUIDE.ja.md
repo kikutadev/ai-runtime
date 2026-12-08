@@ -343,3 +343,7 @@ ai-runtime history
 I/O・CPU観測の確認: `python3 benchmarks/sampled_work.py --runtime target/release/ai-runtime`。CPUのみの3構成を各3回実行し、8MiBのファイル読み書き（対象ファイルだけF_NOCACHE）、250ms CPU処理、sleepの観測値を比較します。GPU推論のベンチではありません。historyの successful_sampled_work から読み込み量と実行時間分布を確認できます。既存記録の欠測や終了前の観測間隔に注意してください。[実測](assets/sampled-work-benchmark.json)。
 
 モデルの読み込み状態を調べるには `ai-runtime cache /path/to/model.safetensors` を使用します。profileのcache_filesに対象ファイルを登録すれば、開始時の常駐観測がhistoryに残ります。cache_timingでcold_solo_msとwarm_min_pctを登録する前に、同一構成のcold/warm実測を比較してください。設定例はSPECを参照してください。[実モデル比較](assets/condition-cache-residency-benchmark.json)。
+
+並列数ごとの実モデル比較は、既存engine benchmarkと同じ形式で1ジョブのmanifestを作り、`python3 benchmarks/cohort.py --runtime target/release/ai-runtime --manifest manifest.json --sizes 1 2 3 4 --repeats 3 --output evidence.json` を実行します。現行brokerを利用し、他のジョブやメモリ圧力、成果物不一致が観測された場合は中断します。投入数と実同時数を区別します。出力ファイルは新規パスを指定してください。
+
+時間超過による受付停止を制御試験で比較するには `python3 benchmarks/overrun.py --runtime target/release/ai-runtime` を使用します。CPU sleepをGPUタグで受付させるスケジューラー試験であり、GPU推論は行いません。profileのparallel_overrun_msは同一構成の実GPUで待機コストと競合軽減を比較した後に設定してください。

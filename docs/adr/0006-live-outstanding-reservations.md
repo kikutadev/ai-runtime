@@ -62,3 +62,7 @@ footprint は正確な現在の物理占有量ではない。共有・圧縮・�
 ## 追補: キャッシュの局所性を受付に利用する
 
 [ServerlessLLM (OSDI 2024)](https://www.usenix.org/conference/osdi24/presentation/fu) は重みの保存階層を考慮して起動時間を予測します。[Apple mincore](https://developer.apple.com/library/archive/documentation/System/Conceptual/ManPages_iPhoneOS/man2/mincore.2.html) はマップしたページの常駐状態を問い合わせます。Macでは複数GPUへの配置ではなく、既存のOSページキャッシュを観測し、モデルを新たに保持しない方式を採用します。P-Image conditionは重み全体の約82%の常駐で追加の大きな読み込みが観測されなかったため、100%の常駐や固定の全構成共通閾値を要求しません。キャッシュ常駐率から通常のメモリ受付を緩和せず、まずbackfillの時間見積だけに利用します。cold実績が少なく外部GPU負荷も非統制なので、全体の高速化やcoldの遅延防止は追加反復で検証します。
+
+## 追補: 実行中の時間超過と追加受付
+
+[Netflix Adaptive Concurrency Limits](https://github.com/Netflix/concurrency-limits) は遅延を輻輳の信号に使い、[Paella](https://doi.org/10.1145/3600006.3613163) と [REEF](https://www.usenix.org/conference/osdi22/presentation/han) はGPUカーネル単位の競合制御を行います。既存の独立Metal CLIでは安全なカーネルプリエンプションや進捗率は取得できません。そこで既存の受付経路に、明示した経過時間閾値を超えた並列経験済みジョブがいる間だけ追加を止める限定機能を設けます。無条件の同時数削減、タイムアウトによる強制終了、全履歴走査は行いません。CPU制御試験では重複が解消する一方、後続待機と全完了が増えるため、GPU実測で利益を確認するまで既定無効とします。実行時間だけで競合原因を特定できないこと、到着がない場合は効果がないことを制約として残します。
