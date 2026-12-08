@@ -8,6 +8,7 @@
 - [Orion (EuroSys 2024)](https://www.research-collection.ethz.ch/items/6751d4b6-de56-40e3-ba70-e3f5740c5eef) / [REEF](https://doi.org/10.1145/3768622): 演算・メモリ特性を考慮した細粒度協調。CUDAのカーネル介入・プリエンプションをMetalで利用できるとは仮定しない。
 - [AntMan (OSDI 2020)](https://www.usenix.org/conference/osdi20/presentation/xiao) / [Zico (ATC 2021)](https://www.usenix.org/conference/atc21/presentation/lim): 学習ジョブ向けの動的な資源共有。推論に移植するならエンジン側の協調契約が必要。
 - [PagedAttention (SOSP 2023)](https://arxiv.org/abs/2309.06180) / [llama.cpp server](https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README.md): LLMのKVキャッシュ管理と継続バッチングは、別プロセスの無条件並列より先に評価する。
+- [CONCUR (ICML 2026)](https://proceedings.mlr.press/v306/chen26fs.html): LLMのKVメモリが上限に達する前にスループットが低下することを踏まえた輻輳制御。汎用プロセスの受付ではまず同時実行の速度低下を計測し、メモリ条件と別に並列度を調整する。
 - [Slurm backfill](https://slurm.schedmd.com/sched_config.html): 先頭の開始予定を遅らせず空き枠を埋める。現状は残り時間や並列時の遅延を保証できないので追い越しはまだ有効にしない。
 
 ## 決定
