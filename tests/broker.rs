@@ -1385,6 +1385,10 @@ fn tail_release_allows_budget_limited_overlap_and_latches_regrowth() {
         b.get(&["job", &peer])["broker_evidence"]["released_reservation_mib_at_start"],
         448
     );
+    assert_eq!(
+        b.get(&["job", &peer])["broker_evidence"]["tail_release_counterfactual_block"],
+        "memory_budget"
+    );
     fs::write(&regrow, b"").unwrap();
     let deadline = Instant::now() + Duration::from_secs(3);
     loop {
@@ -1410,6 +1414,11 @@ fn tail_release_allows_budget_limited_overlap_and_latches_regrowth() {
     assert_eq!(b.get(&["wait", &leader])["state"], "succeeded");
     assert_eq!(b.get(&["wait", &peer])["state"], "succeeded");
     assert_eq!(b.get(&["wait", &next])["state"], "succeeded");
+    assert!(
+        b.get(&["job", &leader])["broker_evidence"]["tail_release_remaining_ms"]
+            .as_u64()
+            .is_some()
+    );
     let h = b.get(&["history"]);
     let g = h["groups"]
         .as_array()
@@ -1419,5 +1428,15 @@ fn tail_release_allows_budget_limited_overlap_and_latches_regrowth() {
         .unwrap();
     assert_eq!(g["broker_evidence"]["tail_violation_runs"], 1);
     assert_eq!(g["broker_evidence"]["max_tail_released_mib"], 448);
+    let peer_group = h["groups"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|g| g["label"] == "peer")
+        .unwrap();
+    assert_eq!(
+        peer_group["broker_evidence"]["tail_release_counterfactual_blocks"]["memory_budget"],
+        1
+    );
     b.shutdown();
 }

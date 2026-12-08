@@ -130,6 +130,10 @@ pub(crate) struct BrokerEvidence {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub released_reservation_mib_at_start: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tail_release_counterfactual_block: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tail_release_remaining_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cache_at_start: Option<crate::cache::CacheProbe>,
     #[serde(default)]
     pub live_reservation_credit_mib: Option<u64>,

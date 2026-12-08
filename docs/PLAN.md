@@ -16,7 +16,7 @@
 
 ## 直近の作業
 
-今回: VAE終了からCPUエンコードまでのGPUリソース保持をなくす。実モデルの旧新版で出力一致、工程境界の現在footprint・Metal割当、エンコード時間を比較する。低メモリ通知は実測校正後に限定し、通常の予約設定は維持する。
+今回: P-ImageのGPU処理をautoreleasepool内に閉じ、CPU画像エンコード前にRuntime・latent・チェックポイントを解放。416×608・1 step Q4 refinementの旧新版各1回で画像・latent完全一致、正常圧力・swap増分なし。新版のVAE終了→CPUエンコード開始footprint155.27→123.08MiB、VAE中の累積ピーク増分11.34MiB、エンコード4.10ms。4MP VAE単独（1664×2432、half8/b4/o64/prefetch0）では293.03→235.88MiB、エンコード28.73ms、正常圧力・swapout増分なし。いずれもVAE終了時のMetal割当は0.75MiB。外部負荷非統制、速度優位性は主張しない。現行250ms watchdogよりCPU終盤が短く、通知は未接続・予約変更なし。長時間の低メモリ工程を優先する。予約解放の有効性を同じ候補・観測・creditで減額だけ除いた仮想受付判定と、解放確認後の残り時間で分析可能にする。[実測](assets/encode-boundary-benchmark.json)。
 
 今回: P-Imageの実画像生成13記録を再分析。6件でVAE中に累積footprintピークが増え、最大増分42.53MiB。残り7件も現在値や独立工程ピークは不明なので、denoise終了のみで予約減額しない。[過去の実測](assets/phase-memory-retrospective.json)。P-Image側に現在footprintとMetal割当の工程境界・完了済みstep/layer観測を実装し、release build成功。ai-runtimeのphase_memory.pyで旧新版の画像/latentハッシュ・工程観測・後続ピークを比較する。新規比較は入力アスペクト比修正後に空き512MiB未満で中止、再試行では第三者投入を検出して除外。追加VAE単独確認も空き348MiBのため開始せず。新規GPUの工程観測値は未取得、実エンジン通知も未接続。次は同一構成の比較完了とFHD以上の反復、VAEからPNGエンコード境界の資源解放を検証する。
 
@@ -35,6 +35,7 @@
 
 | 対象 | 根拠と制約 |
 | --- | --- |
+| [CPUエンコード前のGPU解放](assets/encode-boundary-benchmark.json) | 実GPUの同一出力比較、4MP VAE単独の終盤時間。 |
 | [実画像生成の工程ピーク再分析](assets/phase-memory-retrospective.json) | 13記録、累積ピークが増えた6件。独立工程ピークは未校正。 |
 | [終盤の予約再配分](assets/tail-reservation-benchmark.json) | CPU制御試験、予約内での実並列・応答時間。 |
 | [ホスト観測の共有化](assets/shared-host-sampling-benchmark.json) | 6並列CPU制御試験、監視スレッド削減と観測回数。 |

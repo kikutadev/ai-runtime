@@ -1,0 +1,434 @@
+{
+  "workload": {
+    "width": 416,
+    "height": 608,
+    "steps": 1,
+    "seed": 42,
+    "preset": "q4-fast equivalent low-level refinement"
+  },
+  "external_gpu_load_controlled": false,
+  "trials": [
+    {
+      "version": "before",
+      "binary_sha256": "beb4c02eb89dac5bc2349ce6ce4bced354db4d38942733658efe0213798c04f6",
+      "image_sha256": "ba8b7058f45bebc9bb3c77de0629b14a475b1f640dec73d2e886a09c666105ca",
+      "latent_sha256": "28a84751425b8016b285ef31bc5d261bf3d972631a4f712173259ee5631e4ab4",
+      "engine_metrics": {
+        "width": 416,
+        "height": 608,
+        "steps": 1,
+        "condition_seconds": 2.978902417,
+        "denoise_seconds": 6.005193334,
+        "decode_seconds": 2.0290465,
+        "request_seconds": 11.976902709,
+        "memory_high_water_by_stage": {
+          "condition": {
+            "current_footprint_bytes": 1007240536,
+            "max_rss_bytes": 684408832,
+            "peak_footprint_bytes": 1007240536
+          },
+          "decode": {
+            "current_footprint_bytes": 239338384,
+            "max_rss_bytes": 684408832,
+            "peak_footprint_bytes": 1032831936
+          },
+          "denoise": {
+            "current_footprint_bytes": 1018171808,
+            "max_rss_bytes": 684408832,
+            "peak_footprint_bytes": 1020989856
+          }
+        },
+        "peak_footprint_bytes": 1032831936,
+        "phase_memory": {
+          "denoise": {
+            "end": {
+              "current_footprint_bytes": 1018171808,
+              "max_rss_bytes": 684408832,
+              "metal_allocated_bytes": 786432,
+              "peak_footprint_bytes": 1020989856
+            },
+            "max_sampled_footprint_bytes": 1020989856,
+            "max_sampled_metal_bytes": 921845760,
+            "missing_footprint_samples": 0,
+            "samples": 3,
+            "start": {
+              "current_footprint_bytes": 1006372184,
+              "max_rss_bytes": 684408832,
+              "metal_allocated_bytes": 786432,
+              "peak_footprint_bytes": 1007437144
+            }
+          },
+          "vae": {
+            "end": {
+              "current_footprint_bytes": 239338384,
+              "max_rss_bytes": 684408832,
+              "metal_allocated_bytes": 786432,
+              "peak_footprint_bytes": 1032831936
+            },
+            "max_sampled_footprint_bytes": 1015694200,
+            "max_sampled_metal_bytes": 401981440,
+            "missing_footprint_samples": 0,
+            "samples": 38,
+            "start": {
+              "current_footprint_bytes": 1015694200,
+              "max_rss_bytes": 684408832,
+              "metal_allocated_bytes": 786432,
+              "peak_footprint_bytes": 1020989856
+            }
+          }
+        },
+        "vae_precision": "half8",
+        "vae_batch": 4
+      },
+      "phase_summary": {
+        "status": "sampled_only",
+        "boundary_footprint_drop_bytes": 2477608,
+        "boundary_metal_drop_bytes": 0,
+        "vae_sampled_footprint_bytes": 1015694200,
+        "vae_sampled_metal_bytes": 401981440,
+        "vae_lifetime_peak_growth_bytes": 11842080,
+        "post_vae_lifetime_peak_growth_bytes": 0,
+        "reservation_eligible": false
+      },
+      "metrics_before": {
+        "cpu_busy_pct": null,
+        "elapsed_ms": 0,
+        "gpu_allocated_bytes": 3861954560,
+        "gpu_busy_pct": 52,
+        "gpu_in_use_bytes": 2461007872,
+        "gpu_renderer_busy_pct": 51,
+        "gpu_tiler_busy_pct": 52,
+        "memory_file_backed_bytes": 21607612416,
+        "memory_free_bytes": 2389852160,
+        "memory_inactive_bytes": 18851643392,
+        "memory_pressure_raw": 1,
+        "memory_total_bytes": 34359738368,
+        "sample_us": 195,
+        "swap_used_bytes": 1817837568,
+        "swapout_pages": 153490105
+      },
+      "metrics_after": {
+        "cpu_busy_pct": null,
+        "elapsed_ms": 0,
+        "gpu_allocated_bytes": 3889709056,
+        "gpu_busy_pct": 0,
+        "gpu_in_use_bytes": 2486386688,
+        "gpu_renderer_busy_pct": 0,
+        "gpu_tiler_busy_pct": 0,
+        "memory_file_backed_bytes": 22521561088,
+        "memory_free_bytes": 1079590912,
+        "memory_inactive_bytes": 21107867648,
+        "memory_pressure_raw": 1,
+        "memory_total_bytes": 34359738368,
+        "sample_us": 187,
+        "swap_used_bytes": 1817837568,
+        "swapout_pages": 153490105
+      },
+      "broker_job": {
+        "state": "succeeded",
+        "queue_ms": 9,
+        "run_ms": 12276,
+        "broker_evidence": {
+          "class": null,
+          "declared_peak_mib": null,
+          "gpu_children_at_start": 1,
+          "live_reservation_credit_mib": null,
+          "peak_gpu_children": 1,
+          "policy_generation": 1,
+          "queue_reason_us": {
+            "scheduling": 320
+          }
+        }
+      }
+    },
+    {
+      "version": "after",
+      "binary_sha256": "c9e450a25aee1886eb65c260e8cf8d4e844297419c13fa352b04a3ce4b4f0e57",
+      "image_sha256": "ba8b7058f45bebc9bb3c77de0629b14a475b1f640dec73d2e886a09c666105ca",
+      "latent_sha256": "28a84751425b8016b285ef31bc5d261bf3d972631a4f712173259ee5631e4ab4",
+      "engine_metrics": {
+        "width": 416,
+        "height": 608,
+        "steps": 1,
+        "condition_seconds": 2.793287458,
+        "denoise_seconds": 4.967788834,
+        "decode_seconds": 2.036261917,
+        "request_seconds": 10.819790916,
+        "memory_high_water_by_stage": {
+          "condition": {
+            "current_footprint_bytes": 1006405048,
+            "max_rss_bytes": 683950080,
+            "peak_footprint_bytes": 1006405048
+          },
+          "decode": {
+            "current_footprint_bytes": 162808696,
+            "max_rss_bytes": 683950080,
+            "peak_footprint_bytes": 1032029192
+          },
+          "denoise": {
+            "current_footprint_bytes": 1017319864,
+            "max_rss_bytes": 683950080,
+            "peak_footprint_bytes": 1020137912
+          }
+        },
+        "peak_footprint_bytes": 1032029192,
+        "phase_memory": {
+          "denoise": {
+            "end": {
+              "current_footprint_bytes": 1017319864,
+              "max_rss_bytes": 683950080,
+              "metal_allocated_bytes": 786432,
+              "peak_footprint_bytes": 1020137912
+            },
+            "max_sampled_footprint_bytes": 1020137912,
+            "max_sampled_metal_bytes": 921845760,
+            "missing_footprint_samples": 0,
+            "samples": 3,
+            "start": {
+              "current_footprint_bytes": 1005536696,
+              "max_rss_bytes": 683950080,
+              "metal_allocated_bytes": 786432,
+              "peak_footprint_bytes": 1006601656
+            }
+          },
+          "vae": {
+            "end": {
+              "current_footprint_bytes": 162808696,
+              "max_rss_bytes": 683950080,
+              "metal_allocated_bytes": 786432,
+              "peak_footprint_bytes": 1032029192
+            },
+            "max_sampled_footprint_bytes": 1014891456,
+            "max_sampled_metal_bytes": 401981440,
+            "missing_footprint_samples": 0,
+            "samples": 38,
+            "start": {
+              "current_footprint_bytes": 1014891456,
+              "max_rss_bytes": 683950080,
+              "metal_allocated_bytes": 786432,
+              "peak_footprint_bytes": 1020137912
+            }
+          }
+        },
+        "vae_precision": "half8",
+        "vae_batch": 4,
+        "encode_seconds": 0.004103583,
+        "encode_start_memory": {
+          "current_footprint_bytes": 129057584,
+          "max_rss_bytes": 683950080,
+          "peak_footprint_bytes": 1032029192
+        }
+      },
+      "phase_summary": {
+        "status": "sampled_only",
+        "boundary_footprint_drop_bytes": 2428408,
+        "boundary_metal_drop_bytes": 0,
+        "vae_sampled_footprint_bytes": 1014891456,
+        "vae_sampled_metal_bytes": 401981440,
+        "vae_lifetime_peak_growth_bytes": 11891280,
+        "post_vae_lifetime_peak_growth_bytes": 0,
+        "reservation_eligible": false,
+        "encode_boundary_footprint_drop_bytes": 33751112,
+        "encode_start_footprint_bytes": 129057584
+      },
+      "metrics_before": {
+        "cpu_busy_pct": null,
+        "elapsed_ms": 0,
+        "gpu_allocated_bytes": 3889709056,
+        "gpu_busy_pct": 25,
+        "gpu_in_use_bytes": 2486386688,
+        "gpu_renderer_busy_pct": 24,
+        "gpu_tiler_busy_pct": 25,
+        "memory_file_backed_bytes": 22521577472,
+        "memory_free_bytes": 1076477952,
+        "memory_inactive_bytes": 21115486208,
+        "memory_pressure_raw": 1,
+        "memory_total_bytes": 34359738368,
+        "sample_us": 174,
+        "swap_used_bytes": 1817837568,
+        "swapout_pages": 153490105
+      },
+      "metrics_after": {
+        "cpu_busy_pct": null,
+        "elapsed_ms": 0,
+        "gpu_allocated_bytes": 3887071232,
+        "gpu_busy_pct": 32,
+        "gpu_in_use_bytes": 2465464320,
+        "gpu_renderer_busy_pct": 29,
+        "gpu_tiler_busy_pct": 30,
+        "memory_file_backed_bytes": 22534094848,
+        "memory_free_bytes": 1075937280,
+        "memory_inactive_bytes": 21111226368,
+        "memory_pressure_raw": 1,
+        "memory_total_bytes": 34359738368,
+        "sample_us": 192,
+        "swap_used_bytes": 1817837568,
+        "swapout_pages": 153490105
+      },
+      "broker_job": {
+        "state": "succeeded",
+        "queue_ms": 7,
+        "run_ms": 10835,
+        "broker_evidence": {
+          "class": null,
+          "declared_peak_mib": null,
+          "gpu_children_at_start": 1,
+          "live_reservation_credit_mib": null,
+          "peak_gpu_children": 1,
+          "policy_generation": 1,
+          "queue_reason_us": {
+            "scheduling": 220
+          }
+        }
+      }
+    }
+  ],
+  "stopped_reason": null,
+  "input_sha256": "c6c23e530d9529faed0da0da10206fbb22bf85b163fbe4a10be4f88aa6dff9b0",
+  "outputs_exact": true,
+  "vae_4mp_smoke": {
+    "workload": "VAE only; 1664x2432, half8 batch4 overlap64 prefetch0",
+    "engine_revision": "bed2dcf",
+    "engine_binary_sha256": "c9e450a25aee1886eb65c260e8cf8d4e844297419c13fa352b04a3ce4b4f0e57",
+    "input_latent_sha256": "7333483afa98299383c0c920ddeb6c0f2c94685f87dfd9e515fce77a76827672",
+    "image_sha256": "34c8c32c64dc8054a8eabef2b2898151423155efd3c6afc78866ff964b75a69b",
+    "metrics": {
+      "current_footprint_bytes": 44778168,
+      "decode_seconds": 28.246453375,
+      "encode_seconds": 0.028734375,
+      "encode_start_memory": {
+        "current_footprint_bytes": 247333560,
+        "max_rss_bytes": 293109760,
+        "peak_footprint_bytes": 655836120
+      },
+      "height": 2432,
+      "layers": 36,
+      "max_rss_bytes": 293109760,
+      "peak_footprint_bytes": 655836120,
+      "phase_memory": {
+        "vae": {
+          "end": {
+            "current_footprint_bytes": 307266256,
+            "max_rss_bytes": 293109760,
+            "metal_allocated_bytes": 786432,
+            "peak_footprint_bytes": 655836120
+          },
+          "max_sampled_footprint_bytes": 521552808,
+          "max_sampled_metal_bytes": 507199488,
+          "missing_footprint_samples": 0,
+          "samples": 38,
+          "start": {
+            "current_footprint_bytes": 13255328,
+            "max_rss_bytes": 22233088,
+            "metal_allocated_bytes": 786432,
+            "peak_footprint_bytes": 13255328
+          }
+        }
+      },
+      "vae_batch": 4,
+      "vae_overlap": 64,
+      "vae_precision": "half8",
+      "vae_tiles": 117,
+      "width": 1664
+    },
+    "host_before": {
+      "cpu_busy_pct": null,
+      "elapsed_ms": 0,
+      "gpu_allocated_bytes": 3889840128,
+      "gpu_busy_pct": 49,
+      "gpu_in_use_bytes": 2453913600,
+      "gpu_renderer_busy_pct": 48,
+      "gpu_tiler_busy_pct": 49,
+      "memory_file_backed_bytes": 22594797568,
+      "memory_free_bytes": 809451520,
+      "memory_inactive_bytes": 21234106368,
+      "memory_pressure_raw": 1,
+      "memory_total_bytes": 34359738368,
+      "sample_us": 90,
+      "swap_used_bytes": 1817837568,
+      "swapout_pages": 153490105
+    },
+    "host_after": {
+      "cpu_busy_pct": null,
+      "elapsed_ms": 0,
+      "gpu_allocated_bytes": 3862511616,
+      "gpu_busy_pct": 0,
+      "gpu_in_use_bytes": 2486484992,
+      "gpu_renderer_busy_pct": 0,
+      "gpu_tiler_busy_pct": 0,
+      "memory_file_backed_bytes": 21979332608,
+      "memory_free_bytes": 1207320576,
+      "memory_inactive_bytes": 20385398784,
+      "memory_pressure_raw": 1,
+      "memory_total_bytes": 34359738368,
+      "sample_us": 82,
+      "swap_used_bytes": 1817837568,
+      "swapout_pages": 153490105
+    },
+    "history": {
+      "tree_footprint": {
+        "peak_sampled_sum_bytes": 655819736,
+        "largest_observed_lifetime_peak_bytes": 655836120,
+        "max_processes": 1,
+        "samples": 113,
+        "incomplete_samples": 0,
+        "total_sample_us": 7836,
+        "max_sample_us": 150,
+        "sampled_work": {
+          "disk_read_bytes": 7303168,
+          "disk_write_bytes": 5931008,
+          "pageins": 10,
+          "cpu_ns": 1696039166
+        },
+        "work_samples": 113,
+        "last_work_sample_run_ms": 28368
+      },
+      "during_run": {
+        "samples": 115,
+        "gpu_samples": 115,
+        "gpu_busy_sum": 11043,
+        "cpu_samples": 103,
+        "cpu_busy_sum_pct": 4156.8457420911545,
+        "max_cpu_busy_pct": 79.66101694915254,
+        "max_gpu_busy_pct": 100,
+        "max_gpu_tiler_busy_pct": 100,
+        "max_gpu_renderer_busy_pct": 100,
+        "max_gpu_allocated_bytes": 4669276160,
+        "max_gpu_in_use_bytes": 3299278848,
+        "max_pressure_raw": 1,
+        "min_free_memory_bytes": 76627968,
+        "first_swapout_pages": 153490105,
+        "max_swapout_pages": 153490105,
+        "first_swap_bytes": 1817837568,
+        "last_swap_bytes": 1817837568,
+        "max_swap_bytes": 1817837568
+      },
+      "run_ms": 28368,
+      "runtime_revision": "fb9dadd",
+      "broker_evidence": {
+        "queue_reason_us": {
+          "scheduling": 319
+        },
+        "gpu_children_at_start": 1,
+        "peak_gpu_children": 1,
+        "class": null,
+        "declared_peak_mib": null,
+        "live_reservation_credit_mib": null,
+        "policy_generation": 1
+      }
+    },
+    "other_new_history_records": 1,
+    "external_gpu_load_controlled": false,
+    "reservation_eligible": false
+  },
+  "engine_revisions": {
+    "before": "15a52a1",
+    "after": "bed2dcf"
+  },
+  "date": "2026-12-09",
+  "interpretation": {
+    "speed_claim": false,
+    "reason": "Single matched pair; external GPU utilization differs. CPU encoding window is shorter than broker watchdog; memory-tail notification remains disabled. VAE end Metal allocation is 786432 bytes in both small runs; process footprint reduction is not equivalent to GPU allocation reduction.",
+    "vae_4mp_encode_window_ms": 28.734375
+  }
+}

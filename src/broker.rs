@@ -302,6 +302,14 @@ impl Job {
         self.signal = signal;
         self.message = message;
         self.ended = Some(Instant::now());
+        self.evidence.tail_release_remaining_ms = self
+            .started
+            .zip(self.ended)
+            .zip(self.evidence.tail_release_elapsed_ms)
+            .map(|((start, end), released)| {
+                (end.duration_since(start).as_millis().min(u64::MAX as u128) as u64)
+                    .saturating_sub(released)
+            });
         if let Some(recorder) = self.recorder.take() {
             let state = match state {
                 State::Succeeded => "succeeded",
@@ -927,6 +935,7 @@ fn serve(dir: &Path, policy_path: Option<&Path>) -> io::Result<()> {
                     }
                     let mut allocated_credit = None;
                     let mut released_mib = 0u64;
+                    let mut tail_counterfactual_block = None;
                     if resource == Resource::Gpu && running > 0 {
                         if let Some(reason) = host_risk.reason() {
                             mark_waiting(&mut jobs, resource, id, reason, true);
@@ -1045,6 +1054,30 @@ fn serve(dir: &Path, policy_path: Option<&Path>) -> io::Result<()> {
                                         block.reason,
                                     );
                                 }
+                                // Same candidate, headroom and allocation credit.
+                                // Only run this diagnostic when a release exists and
+                                // the candidate actually passed admission.
+                                if released_mib > 0 {
+                                    let admitted = if block.is_none() {
+                                        Some(id)
+                                    } else {
+                                        backfill.selected.as_ref().map(|(id, _)| *id)
+                                    };
+                                    if let Some(class) =
+                                        admitted.and_then(|id| jobs[&id].class.as_deref())
+                                    {
+                                        classes.push(class);
+                                        tail_counterfactual_block = p
+                                            .admission_block(
+                                                &classes,
+                                                memory_at_group_start,
+                                                current,
+                                                credit,
+                                                0,
+                                            )
+                                            .map(|b| b.reason);
+                                    }
+                                }
                                 block
                             }
                             _ => Some("unknown_class".into()),
@@ -1106,6 +1139,8 @@ fn serve(dir: &Path, policy_path: Option<&Path>) -> io::Result<()> {
                             .and_then(|p| p.tail_peak_mib);
                         job.evidence.released_reservation_mib_at_start =
                             (released_mib > 0).then_some(released_mib);
+                        job.evidence.tail_release_counterfactual_block =
+                            tail_counterfactual_block.map(str::to_owned);
                         job.evidence.cache_at_start = policy
                             .and_then(|p| p.profiles.get(job.evidence.class.as_deref()?))
                             .filter(|p| !p.cache_files.is_empty())

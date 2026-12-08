@@ -47,7 +47,7 @@ def summarize_phase(metrics):
             valid_phase(phases[name]) for name in ("denoise","vae")):
         return {"status":"incomplete_observation"}
     d, v = phases["denoise"], phases["vae"]
-    return {"status": "sampled_only",
+    summary = {"status": "sampled_only",
             "boundary_footprint_drop_bytes": d["end"]["current_footprint_bytes"] - v["start"]["current_footprint_bytes"],
             "boundary_metal_drop_bytes": d["end"]["metal_allocated_bytes"] - v["start"]["metal_allocated_bytes"],
             "vae_sampled_footprint_bytes": v["max_sampled_footprint_bytes"],
@@ -55,6 +55,11 @@ def summarize_phase(metrics):
             "vae_lifetime_peak_growth_bytes": max(0, v["end"]["peak_footprint_bytes"] - v["start"]["peak_footprint_bytes"]),
             "post_vae_lifetime_peak_growth_bytes": max(0, metrics["peak_footprint_bytes"] - v["end"]["peak_footprint_bytes"]),
             "reservation_eligible": False}
+    encode = metrics.get("encode_start_memory")
+    if isinstance(encode,dict) and counter(encode.get("current_footprint_bytes")):
+        summary["encode_boundary_footprint_drop_bytes"] = v["end"]["current_footprint_bytes"]-encode["current_footprint_bytes"]
+        summary["encode_start_footprint_bytes"] = encode["current_footprint_bytes"]
+    return summary
 
 
 def small_geometry(source_width,source_height):
@@ -145,7 +150,7 @@ def run(a):
             # Diagnostics contain transient metrics only, not output paths.
             fields = ("width","height","steps","condition_seconds","denoise_seconds",
                       "decode_seconds","request_seconds","memory_high_water_by_stage",
-                      "peak_footprint_bytes","phase_memory","vae_precision","vae_batch")
+                      "peak_footprint_bytes","phase_memory","vae_precision","vae_batch","encode_seconds","encode_start_memory")
             row = {"version": name, "binary_sha256": digest(binary),
                    "image_sha256": digest(png), "latent_sha256": digest(out),
                    "engine_metrics": {k: metrics[k] for k in fields if k in metrics},

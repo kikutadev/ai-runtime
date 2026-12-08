@@ -369,3 +369,5 @@ GPU使用率が高い場合は `ai-runtime status` と `ai-runtime metrics --sam
 終盤予約減額の制御試験は `python3 benchmarks/tail_reservation.py --runtime target/release/ai-runtime --output evidence.json` で再現できます。CPU mmap/sleepを用いるためGPU推論性能の比較ではありません。実エンジンで使う場合はSPECの不可逆な終盤契約に従い、工程別のメモリ上限を校正してください。
 
 P-Imageの工程別観測を比較するには `python3 benchmarks/phase_memory.py --before OLD_BINARY --after NEW_BINARY --components COMPONENT_DIR --checkpoint Q4_DIR --latent INPUT_F32 --source-width W --source-height H --output evidence.json` を使用します。元latentの縦横比を維持した小さい1-step refinementを通常brokerで実行し、画像・latentのハッシュと工程境界のfootprint/Metal割当、後続の累積ピーク増分を区別します。単独比較に外部ジョブが混ざった場合は採用せず、空き512MiB未満・圧力異常では開始しません。予約減額は実行しません。境界と完了step/layerのサンプルは真のピークの下限に過ぎず、この計測だけで上限契約を保証できません。
+
+工程別計測ではencode_start_memoryとencode_seconds（対応エンジンのみ）も比較します。VAE終了時からのfootprint減少はGPU割当の減少と同じ量ではありません。CPU終盤がwatchdogより短ければ予約減額通知の効果は限定的です。historyのtail_release_counterfactual_blocksとtail_release_remaining_msを使い、減額の存在と受付への寄与を区別してください。
