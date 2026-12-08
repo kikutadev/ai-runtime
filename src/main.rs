@@ -1,6 +1,8 @@
 #[cfg(target_os = "macos")]
 mod broker;
 #[cfg(target_os = "macos")]
+mod cache;
+#[cfg(target_os = "macos")]
 mod history;
 mod planner;
 mod supervisor;
@@ -14,7 +16,7 @@ use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Command, ExitCode};
 
-const USAGE: &str = "Usage: ai-runtime run [--resource gpu|cpu|cooperative] [--priority 0..9] [--record LABEL] -- COMMAND [ARGS...]\n       ai-runtime direct [--resource gpu|cpu|cooperative] [--try] [--supervise] [--record LABEL] -- COMMAND [ARGS...]\n       ai-runtime --version\n       ai-runtime status\n       ai-runtime history [--since-hours N]\n       ai-runtime serve [--policy PROFILE.json] | jobs | policy | reload | shutdown\n       ai-runtime submit [--resource gpu|cpu|cooperative] [--priority 0..9] [--class CLASS] [--record LABEL] -- COMMAND [ARGS...]\n       ai-runtime job|wait|cancel ID\n       ai-runtime plan MANIFEST.json\n       ai-runtime batch [--rolling] MANIFEST.json\n       ai-runtime metrics [--samples N] [--interval-ms MS]\n\nGPU jobs share one per-user advisory lock; CPU jobs bypass it.\nAI_RUNTIME_STATE_DIR overrides the private state directory.";
+const USAGE: &str = "Usage: ai-runtime run [--resource gpu|cpu|cooperative] [--priority 0..9] [--record LABEL] -- COMMAND [ARGS...]\n       ai-runtime direct [--resource gpu|cpu|cooperative] [--try] [--supervise] [--record LABEL] -- COMMAND [ARGS...]\n       ai-runtime --version\n       ai-runtime status\n       ai-runtime history [--since-hours N]\n       ai-runtime serve [--policy PROFILE.json] | jobs | policy | reload | shutdown\n       ai-runtime submit [--resource gpu|cpu|cooperative] [--priority 0..9] [--class CLASS] [--record LABEL] -- COMMAND [ARGS...]\n       ai-runtime job|wait|cancel ID\n       ai-runtime plan MANIFEST.json\n       ai-runtime batch [--rolling] MANIFEST.json\n       ai-runtime cache FILE [FILE...]\n       ai-runtime metrics [--samples N] [--interval-ms MS]\n\nGPU jobs share one per-user advisory lock; CPU jobs bypass it.\nAI_RUNTIME_STATE_DIR overrides the private state directory.";
 
 #[derive(Clone, Copy, PartialEq)]
 enum Resource {
@@ -32,6 +34,7 @@ enum Action {
         argv: Vec<OsString>,
     },
     Status,
+    Cache(Vec<PathBuf>),
     History {
         since_hours: Option<u64>,
     },
@@ -75,6 +78,13 @@ fn parse(args: Vec<OsString>) -> Result<Action, String> {
             Ok(Action::History { since_hours })
         }
         Some("status") if iter.next().is_none() => Ok(Action::Status),
+        Some("cache") => {
+            let files: Vec<_> = iter.map(PathBuf::from).collect();
+            if files.is_empty() || files.len() > 8 {
+                return Err("cache requires 1..8 files".into());
+            }
+            Ok(Action::Cache(files))
+        }
         Some("--version" | "-V") if iter.next().is_none() => Ok(Action::Version),
         Some("--help" | "-h" | "help") if iter.next().is_none() => Ok(Action::Help),
         Some("plan" | "batch") => {
@@ -198,6 +208,19 @@ fn execute(action: Action) -> io::Result<u8> {
             {
                 let _ = since_hours;
                 Err(io::Error::other("history requires macOS"))
+            }
+        }
+        Action::Cache(paths) => {
+            #[cfg(target_os = "macos")]
+            {
+                let sample = cache::probe(&paths);
+                println!("{}", serde_json::to_string(&sample)?);
+                Ok(u8::from(sample.files_observed != sample.files_requested))
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                let _ = paths;
+                Err(io::Error::other("cache requires macOS"))
             }
         }
         Action::Status => {

@@ -110,6 +110,8 @@ pub(crate) struct BrokerEvidence {
     pub class: Option<String>,
     #[serde(default)]
     pub declared_peak_mib: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_at_start: Option<crate::cache::CacheProbe>,
     #[serde(default)]
     pub live_reservation_credit_mib: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

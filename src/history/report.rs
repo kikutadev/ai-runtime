@@ -55,6 +55,42 @@ struct ShortfallSummary {
 }
 
 #[derive(Default)]
+struct CacheSummary {
+    probes: u64,
+    incomplete: u64,
+    sample_us: Vec<u64>,
+    run_by_residency: [Vec<u64>; 3],
+}
+impl CacheSummary {
+    fn add(&mut self, p: &crate::cache::CacheProbe, run: Option<u64>) {
+        self.probes += 1;
+        self.sample_us.push(p.sample_us);
+        if p.files_observed != p.files_requested || p.bytes_observed == 0 || p.pages_sampled == 0 {
+            self.incomplete += 1;
+            return;
+        }
+        let pct = u128::from(p.estimated_resident_bytes) * 100 / u128::from(p.bytes_observed);
+        let band = if pct < 10 {
+            0
+        } else if pct < 90 {
+            1
+        } else {
+            2
+        };
+        if let Some(ms) = run {
+            self.run_by_residency[band].push(ms);
+        }
+    }
+    fn json(&mut self) -> serde_json::Value {
+        serde_json::json!({"probes":self.probes,"incomplete_probes":self.incomplete,
+            "sample_us":counter_distribution(&mut self.sample_us),
+            "run_ms_by_residency":{"under_10_pct":distribution(&mut self.run_by_residency[0]),
+            "10_to_under_90_pct":distribution(&mut self.run_by_residency[1]),
+            "at_least_90_pct":distribution(&mut self.run_by_residency[2])}})
+    }
+}
+
+#[derive(Default)]
 struct WorkSummary {
     read: Vec<u64>,
     write: Vec<u64>,
@@ -119,6 +155,7 @@ struct Summary {
     successful_child_footprint_samples: u64,
     tree_observed_runs: u64,
     work: WorkSummary,
+    cache: CacheSummary,
     tree_samples: u64,
     tree_incomplete_samples: u64,
     tree_max_processes: u64,
@@ -342,6 +379,13 @@ pub fn report(root: &Path, since_hours: Option<u64>) -> io::Result<()> {
             }
             "succeeded" => {
                 s.succeeded += 1;
+                if let Some(p) = r
+                    .broker_evidence
+                    .as_ref()
+                    .and_then(|e| e.cache_at_start.as_ref())
+                {
+                    s.cache.add(p, r.run_ms);
+                }
                 if let Some(t) = &r.tree_footprint {
                     s.tree_observed_runs += 1;
                     s.work.add(t, r.run_ms);
@@ -540,6 +584,7 @@ pub fn report(root: &Path, since_hours: Option<u64>) -> io::Result<()> {
         let (tree_median, tree_p95) = quantiles(&mut s.tree_peak_sums);
         let (largest_median, largest_p95) = quantiles(&mut s.tree_largest_peaks);
         row["successful_sampled_work"] = s.work.json();
+        row["successful_cache_at_start"] = s.cache.json();
         row["successful_tree_footprint"] = serde_json::json!({
             "observed_runs": s.tree_observed_runs, "samples": s.tree_samples,
             "incomplete_samples": s.tree_incomplete_samples, "max_processes": s.tree_max_processes,

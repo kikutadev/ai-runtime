@@ -29,6 +29,8 @@ pub struct Profile {
     pub peak_mib: u64,
     #[serde(default)]
     pub max_cohort_jobs: Option<usize>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cache_files: Vec<std::path::PathBuf>,
 }
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -217,6 +219,9 @@ impl Policy {
                 || p.peak_mib == 0
                 || p.peak_mib > policy.memory_budget_mib
                 || p.max_cohort_jobs.is_some_and(|n| !(1..=8).contains(&n))
+                || p.cache_files.len() > 8
+                || p.cache_files.iter().any(|f| !f.is_absolute())
+                || p.cache_files.iter().collect::<BTreeSet<_>>().len() != p.cache_files.len()
             {
                 return Err(invalid("invalid policy profile"));
             }

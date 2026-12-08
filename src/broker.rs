@@ -959,6 +959,10 @@ fn serve(dir: &Path, policy_path: Option<&Path>) -> io::Result<()> {
                         job.evidence.declared_peak_mib = policy
                             .and_then(|p| p.profiles.get(job.evidence.class.as_deref()?))
                             .map(|profile| profile.peak_mib);
+                        job.evidence.cache_at_start = policy
+                            .and_then(|p| p.profiles.get(job.evidence.class.as_deref()?))
+                            .filter(|p| !p.cache_files.is_empty())
+                            .map(|p| crate::cache::probe(&p.cache_files));
                     }
                     if let Err(e) = launch(job, fd, running + 1) {
                         if let Some(mut child) = job.child.take() {

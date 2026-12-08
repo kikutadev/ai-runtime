@@ -1135,3 +1135,60 @@ fn adaptive_checkpoint_write_failure_disables_additional_admission_until_saved()
     assert_eq!(b.get(&["policy"])["profiles"]["a"]["max_cohort_jobs"], 1);
     b.shutdown();
 }
+
+#[test]
+fn cache_residency_is_recorded_without_paths_and_missing_is_not_cold() {
+    let mut b = Broker::new(Some(json!({"admission":"memory_first","max_gpu_jobs":2,
+        "memory_budget_mib":512,"profiles":{"a":{"solo_ms":1000,"peak_mib":64}},"groups":[]})));
+    let f = b.dir.join("private-model.bin");
+    let missing = b.dir.join("missing-model.bin");
+    let file = fs::File::create(&f).unwrap();
+    file.set_len(8 * 1024 * 1024).unwrap();
+    drop(file);
+    let probe = b.get(&["cache", f.to_str().unwrap()]);
+    assert_eq!(probe["files_observed"], 1);
+    assert_eq!(probe["pages_sampled"], 128);
+    assert_eq!(probe["pages_resident"], 0);
+    fs::write(&f, vec![42; 8 * 1024 * 1024]).unwrap();
+    let probe = b.get(&["cache", f.to_str().unwrap()]);
+    assert_eq!(probe["pages_resident"], 128);
+    assert!(
+        !b.call(&["cache", missing.to_str().unwrap()])
+            .status
+            .success()
+    );
+    let policy = b.dir.join("policy.json");
+    let mut p: Value = serde_json::from_slice(&fs::read(&policy).unwrap()).unwrap();
+    p["profiles"]["a"]["cache_files"] = json!([f]);
+    fs::write(&policy, serde_json::to_vec(&p).unwrap()).unwrap();
+    b.get(&["reload"]);
+    let id = b.submit(&["--record", "a", "--", "/bin/sleep", ".2"]);
+    let result = b.get(&["wait", &id]);
+    let sample = &result["broker_evidence"]["cache_at_start"];
+    assert_eq!(sample["files_observed"], 1);
+    assert_eq!(sample["pages_resident"], 128);
+    assert!(!sample.to_string().contains("private-model"));
+    let h = b.get(&["history"]);
+    assert_eq!(
+        h["groups"][0]["successful_cache_at_start"]["run_ms_by_residency"]["at_least_90_pct"]["count"],
+        1
+    );
+    p["profiles"]["a"]["cache_files"] = json!([missing]);
+    fs::write(&policy, serde_json::to_vec(&p).unwrap()).unwrap();
+    b.get(&["reload"]);
+    let id = b.submit(&["--record", "a", "--", "/bin/sleep", ".2"]);
+    assert_eq!(
+        b.get(&["wait", &id])["broker_evidence"]["cache_at_start"]["files_observed"],
+        0
+    );
+    let h = b.get(&["history"]);
+    assert_eq!(
+        h["groups"][0]["successful_cache_at_start"]["incomplete_probes"],
+        1
+    );
+    assert_eq!(
+        h["groups"][0]["successful_cache_at_start"]["run_ms_by_residency"]["under_10_pct"]["count"],
+        0
+    );
+    b.shutdown();
+}
