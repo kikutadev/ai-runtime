@@ -34,3 +34,7 @@ footprint は正確な現在の物理占有量ではない。共有・圧縮・�
 
 ## 追補: 異種混合の個別遅延と層重み共有
 [FlexGen (ICML 2023)](https://proceedings.mlr.press/v202/sheng23a.html) は層重みの再利用とロード順序を工夫し、容量制約下のスループットを高めます。Appleの[Metal Compute](https://developer.apple.com/videos/play/tech-talks/10580/)も同一リソース共有による帯域削減を説明しています。P-Imageのテキストエンコーダーでは層ごとに重みを読み込み、各要求固有のattentionを実行するため、層重みだけを共有する方式を候補にします。要求間のattention混入を防ぎ、個別出力の一致を検証する必要があります。今回はエンジンを改変せず、Illustriousとの混合実行を検証しました。全完了の改善だけで個別遅延を隠さないよう、同負荷帯の単独と混合の実行時間をクラス別に表示します。
+
+## 追補: 終端観測による予算の自動補正
+
+[Kubernetes VPA](https://kubernetes.io/docs/concepts/workloads/autoscaling/vertical-pod-autoscale/) は履歴使用量・ピーク・ばらつきに基づき推奨量を計算します。[Netflix concurrency-limits](https://github.com/Netflix/concurrency-limits) は実行時の輻輳に応じて同時処理枠を調整します。ai-runtimeではホスト共有メモリのため、サービスの応答時間比をそのままメモリ確保へ適用せず、終端時の観測リスクで追加を止め、同一クラスの正常な単独実績から復帰する方式を採用します。校正の2倍・128MiB丸めを共用し、総予算や明示上限は自動拡大しません。学習値の自動永続化、未登録クラスの自動登録、3以上への自動再拡大は今回採用しません。実行中のプロセスを終了する制御でもありません。

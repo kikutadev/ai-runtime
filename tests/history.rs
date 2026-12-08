@@ -603,6 +603,18 @@ fn calibration_requires_clean_repeated_solo_evidence_and_uses_larger_parallel_pe
     save("bad.json", &bad);
     assert_eq!(get()["risk_runs"], 1);
     assert!(get()["trial_profile"].is_null());
+    // A known pressure event still vetoes calibration if swap is missing.
+    bad = row.clone();
+    bad["during_run"]["max_pressure_raw"] = 2.into();
+    bad["during_run"]["max_swap_bytes"] = Value::Null;
+    save("bad.json", &bad);
+    assert_eq!(get()["risk_runs"], 1);
+    // Swapouts between the start snapshot and the first running sample count.
+    bad = row.clone();
+    bad["during_run"]["first_swapout_pages"] = 11.into();
+    bad["during_run"]["max_swapout_pages"] = 11.into();
+    save("bad.json", &bad);
+    assert_eq!(get()["risk_runs"], 1);
     bad = row.clone();
     bad["tree_footprint"]["incomplete_samples"] = 1.into();
     save("bad.json", &bad);

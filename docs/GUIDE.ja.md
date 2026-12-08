@@ -337,3 +337,5 @@ ai-runtime history
 複数ファイルを出力するエンジンは、manifest の各jobに artifact_suffixes を指定できます。例: suffix が .out、artifact_suffixes が ["-positive-context.f32","-positive-pooled.f32"] なら、{output} を共通prefixとして、指定した2ファイルを比較します。各ファイルのサイズ・SHA-256と順序付き集合のハッシュを記録し、可変の計測JSON等は比較対象から明示的に除きます。異種組の個別実行時間の比較は history の insights.interference.pairs[].member_timing を参照します。[実測例](assets/cross-engine-condition-benchmark.json)。
 
 先頭要求が追加実行できないとき、同優先度の短い要求を限定的に先行させるには memory_first policy に `"backfill_max_jobs": 1` を指定し、idle時にreloadします。0で従来の先頭待ちになります。時間見積は保証ではないため、個別待機・応答と全完了時間を比較し、見積超過をhistoryのbroker_evidenceで確認してください。[比較データ](assets/backfill-mixed-benchmark.json)。
+
+メモリ適応制御は memory_first policy に `"adaptive_memory": true` を追加して有効にします。`ai-runtime policy` で現在の実効予約と並列上限を確認できます。異常後は連続3回の正常な単独実行を確認して最大2並列へ戻ります。補正は設定ファイルへ自動保存しないため、reload・再起動前に確認してください。実モデルではなく32MiBのCPU確保を使う制御試験は `python3 benchmarks/adaptive_memory.py --runtime target/release/ai-runtime --repeats 3` で再現できます。[実測](assets/adaptive-memory-benchmark.json)。
