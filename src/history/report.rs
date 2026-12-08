@@ -1,5 +1,5 @@
 //! Read-only aggregation of local execution records.
-use super::{Record, directory, now_ms, unfinished_kind};
+use super::{Record, directory, exceeds_reservation, now_ms, unfinished_kind};
 use serde::Serialize;
 use std::{
     collections::BTreeMap,
@@ -32,14 +32,11 @@ impl ReservationEvidence {
         if tree.incomplete_samples > 0 {
             self.incomplete_observed_runs += 1;
         }
-        let Some(peak) = tree
-            .peak_sampled_sum_bytes
-            .max(tree.largest_observed_lifetime_peak_bytes)
-        else {
+        let Some(peak) = tree.observed_peak_bytes() else {
             return;
         };
         self.max_observed_bytes = self.max_observed_bytes.max(Some(peak));
-        let exceeded = peak > declared_mib.saturating_mul(1024 * 1024);
+        let exceeded = exceeds_reservation(peak, declared_mib);
         if success {
             self.successful_observed_runs += 1;
             self.successful_exceeded_runs += u64::from(exceeded);

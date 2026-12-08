@@ -119,6 +119,15 @@ struct TreeEvidence {
     total_sample_us: u64,
     max_sample_us: u64,
 }
+impl TreeEvidence {
+    fn observed_peak_bytes(&self) -> Option<u64> {
+        self.peak_sampled_sum_bytes
+            .max(self.largest_observed_lifetime_peak_bytes)
+    }
+}
+fn exceeds_reservation(peak_bytes: u64, declared_mib: u64) -> bool {
+    peak_bytes > declared_mib.saturating_mul(1024 * 1024)
+}
 #[derive(Clone, Serialize, Deserialize)]
 struct Record {
     schema: u32,
@@ -345,6 +354,13 @@ impl Recorder {
         tree.max_processes = tree.max_processes.max(sample.processes);
         tree.total_sample_us = tree.total_sample_us.saturating_add(sample.sample_us);
         tree.max_sample_us = tree.max_sample_us.max(sample.sample_us);
+    }
+    pub(crate) fn exceeds_reservation(&self, declared_mib: u64) -> bool {
+        self.record
+            .tree_footprint
+            .as_ref()
+            .and_then(TreeEvidence::observed_peak_bytes)
+            .is_some_and(|peak| exceeds_reservation(peak, declared_mib))
     }
     pub(crate) fn set_broker_evidence(&mut self, evidence: BrokerEvidence) {
         self.record.broker_evidence = Some(evidence);

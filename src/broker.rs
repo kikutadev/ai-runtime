@@ -438,6 +438,16 @@ struct Job {
     waiting: Option<(&'static str, Instant)>,
 }
 impl Job {
+    fn reservation_exceeded(&self, policy: &Policy) -> bool {
+        self.resource == Resource::Gpu
+            && self.child.is_some()
+            && self
+                .class
+                .as_ref()
+                .and_then(|c| policy.profiles.get(c))
+                .zip(self.recorder.as_ref())
+                .is_some_and(|(profile, recorder)| recorder.exceeds_reservation(profile.peak_mib))
+    }
     fn close_wait(&mut self, now: Instant) {
         if let Some((reason, since)) = self.waiting.take() {
             let value = self
@@ -995,6 +1005,17 @@ fn serve(dir: &Path, policy: Option<&Policy>) -> io::Result<()> {
                         break;
                     }
                     if resource == Resource::Gpu && running > 0 {
+                        if policy.is_some_and(|p| jobs.values().any(|j| j.reservation_exceeded(p)))
+                        {
+                            mark_waiting(
+                                &mut jobs,
+                                resource,
+                                id,
+                                "observed_reservation_exceeded",
+                                true,
+                            );
+                            break;
+                        }
                         let classes: Option<Vec<&str>> = jobs
                             .values()
                             .filter(|j| j.resource == Resource::Gpu && j.child.is_some())

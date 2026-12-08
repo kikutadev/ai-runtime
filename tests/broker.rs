@@ -423,13 +423,13 @@ fn shortest_policy_orders_waiting_jobs_without_overriding_priority() {
 fn memory_first_runs_four_unmeasured_jobs_and_blocks_fifth() {
     let policy = json!({
         "admission":"memory_first", "max_gpu_jobs":8, "reserve_free_mib":0,
-        "memory_budget_mib":4,
-        "profiles":{"a":{"solo_ms":1000,"peak_mib":1}}, "groups":[]
+        "memory_budget_mib":256,
+        "profiles":{"a":{"solo_ms":1000,"peak_mib":64}}, "groups":[]
     });
     let mut b = Broker::new(Some(policy));
     let metrics = b.get(&["metrics"]);
     if metrics["memory_pressure_raw"] != 1
-        || metrics["memory_free_bytes"].as_u64().unwrap_or(0) < 1024 * 1024
+        || metrics["memory_free_bytes"].as_u64().unwrap_or(0) < 256 * 1024 * 1024
     {
         b.shutdown();
         return;
@@ -485,7 +485,7 @@ fn memory_first_runs_four_unmeasured_jobs_and_blocks_fifth() {
     assert_eq!(evidence["observed_runs"], 5);
     let reservation = &evidence["reservations"][0];
     assert_eq!(reservation["class"], "a");
-    assert_eq!(reservation["declared_peak_mib"], 1);
+    assert_eq!(reservation["declared_peak_mib"], 64);
     assert_eq!(reservation["evidence"]["successful_runs"], 5);
     assert_eq!(reservation["evidence"]["unsuccessful_runs"], 0);
     assert!(
@@ -639,5 +639,79 @@ fn broker_records_wrapped_child_tree() {
     assert_eq!(tree["observed_runs"], 1);
     assert!(tree["max_processes"].as_u64().unwrap() >= 3, "{tree}");
     assert!(tree["peak_sampled_sum_bytes"]["max"].as_u64().unwrap() > 0);
+    b.shutdown();
+}
+
+#[test]
+fn live_reservation_overrun_blocks_additions_until_exit() {
+    let policy = json!({
+        "admission":"memory_first", "max_gpu_jobs":4, "reserve_free_mib":0,
+        "memory_budget_mib":256,
+        "profiles":{
+            "underestimated":{"solo_ms":1000,"peak_mib":1},
+            "normal":{"solo_ms":1000,"peak_mib":64}
+        }, "groups":[]
+    });
+    let mut b = Broker::new(Some(policy));
+    let metrics = b.get(&["metrics"]);
+    if metrics["memory_pressure_raw"] != 1
+        || metrics["memory_free_bytes"].as_u64().unwrap_or(0) < 256 * 1024 * 1024
+    {
+        b.shutdown();
+        return;
+    }
+    let ready = b.dir.join("ready");
+    let release = b.dir.join("release");
+    let first = b.submit(&[
+        "--class",
+        "underestimated",
+        "--",
+        "/usr/bin/python3",
+        "-c",
+        r#"import sys,time,pathlib
+data=bytearray(32*1024*1024)
+data[::4096]=b'x'*8192
+pathlib.Path(sys.argv[1]).touch()
+end=time.monotonic()+5
+while not pathlib.Path(sys.argv[2]).exists() and time.monotonic()<end:
+    time.sleep(.02)
+"#,
+        ready.to_str().unwrap(),
+        release.to_str().unwrap(),
+    ]);
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while !ready.exists() {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    std::thread::sleep(Duration::from_millis(350));
+    let second = b.submit(&["--class", "normal", "--", "/bin/sleep", ".1"]);
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        let job = b.get(&["job", &second]);
+        assert_eq!(job["state"], "queued");
+        if job["wait_reason"] == "observed_reservation_exceeded" {
+            break;
+        }
+        assert!(Instant::now() < deadline, "{job}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    fs::write(release, b"").unwrap();
+    let first = b.get(&["wait", &first]);
+    let second = b.get(&["wait", &second]);
+    assert_eq!(first["state"], "succeeded");
+    assert_eq!(second["state"], "succeeded");
+    assert!(second["started_us"].as_u64().unwrap() >= first["ended_us"].as_u64().unwrap());
+    assert!(
+        second["broker_evidence"]["queue_reason_us"]["observed_reservation_exceeded"]
+            .as_u64()
+            .unwrap()
+            > 0
+    );
+    let report = b.get(&["history"]);
+    assert_eq!(
+        report["insights"]["reservation_exceeded_groups"][0]["reservation"]["class"],
+        "underestimated"
+    );
     b.shutdown();
 }
