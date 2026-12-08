@@ -1,32 +1,61 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="920" height="300" viewBox="0 0 920 300" role="img" aria-labelledby="title desc">
-<title id="title">Metal and CPU workload completion times</title>
-<desc id="desc">Two synthetic jobs: process-wide GPU lease 211.66 milliseconds, direct unregulated parallel 124.37 milliseconds, cooperative broker 123.53 milliseconds. Lower is better.</desc>
-<rect width="920" height="300" rx="15" fill="#101b2b"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="420" viewBox="0 0 1000 420" role="img" aria-labelledby="title desc">
+<title id="title">Metal command buffer granularity benchmark</title>
+<desc id="desc">Measured completion times for two synthetic Metal and CPU jobs, comparing whole-process locks, unregulated parallel, direct stage locks, and the cooperative broker.</desc>
+<rect width="1000" height="420" rx="13" fill="#101820"/>
 <g font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Arial,sans-serif">
-  <text x="30" y="32" fill="#9bb0c7" font-size="11" font-weight="700" letter-spacing="1.8">MEASURED / M1 MAX · 32 GiB</text>
-  <text x="30" y="62" fill="#f0f5fb" font-size="24" font-weight="700">Coordinate GPU work. Overlap CPU work.</text>
-  <text x="30" y="85" fill="#9bb0c7" font-size="12">Two synthetic Metal + CPU jobs · median of 5 runs · lower is better</text>
-  <g fill="#edf3fb" font-size="14">
-    <text x="30" y="128">Process-wide lease</text>
-    <text x="30" y="173">Unregulated parallel</text>
-    <text x="30" y="218">Cooperative broker</text>
-  </g>
-  <g fill="#24364a">
-    <rect x="220" y="110" width="540" height="24" rx="4"/>
-    <rect x="220" y="155" width="540" height="24" rx="4"/>
-    <rect x="220" y="200" width="540" height="24" rx="4"/>
-  </g>
-  <rect x="220" y="110" width="519.53" height="24" rx="4" fill="#8295b0"/>
-  <rect x="220" y="155" width="305.27" height="24" rx="4" fill="#8295b0"/>
-  <rect x="220" y="200" width="303.21" height="24" rx="4" fill="#55d4ba"/>
-  <g fill="#edf3fb" font-size="15" font-weight="600" text-anchor="end">
-    <text x="890" y="128">211.66 ms</text>
-    <text x="890" y="173">124.37 ms</text>
-    <text x="890" y="218" fill="#8df3da">123.53 ms</text>
-  </g>
-  <line x1="30" y1="244" x2="890" y2="244" stroke="#34475b"/>
-  <text x="30" y="269" fill="#8df3da" font-size="15" font-weight="700">41.6% less time vs. process-wide lease</text>
-  <text x="890" y="269" text-anchor="end" fill="#9bb0c7" font-size="12">Synthetic workload, not AI inference speed.</text>
-  <text x="30" y="287" fill="#9bb0c7" font-size="11">No established advantage over unregulated parallel execution.</text>
-</g>
-</svg>
+<text x="28" y="30" fill="#9cafbf" font-size="12" font-weight="600" letter-spacing="1.6">M1 MAX / 32 GiB · 100 TRIALS</text>
+<text x="28" y="62" fill="#eff5fa" font-size="26" font-weight="700">GPU coordination at different granularities</text>
+<text x="28" y="86" fill="#9cafbf" font-size="14">Two synthetic Metal + CPU jobs · median of 5 runs per point · lower is better</text>
+<text x="28" y="115" fill="#9cafbf" font-size="12">TIME (ms)</text>
+<line x1="68" y1="315.0" x2="630" y2="315.0" stroke="#304352"/>
+<text x="56" y="319.0" text-anchor="end" fill="#9cafbf" font-size="13">100</text>
+<line x1="68" y1="267.0" x2="630" y2="267.0" stroke="#304352"/>
+<text x="56" y="271.0" text-anchor="end" fill="#9cafbf" font-size="13">140</text>
+<line x1="68" y1="219.0" x2="630" y2="219.0" stroke="#304352"/>
+<text x="56" y="223.0" text-anchor="end" fill="#9cafbf" font-size="13">180</text>
+<line x1="68" y1="171.0" x2="630" y2="171.0" stroke="#304352"/>
+<text x="56" y="175.0" text-anchor="end" fill="#9cafbf" font-size="13">220</text>
+<line x1="68" y1="123.0" x2="630" y2="123.0" stroke="#304352"/>
+<text x="56" y="127.0" text-anchor="end" fill="#9cafbf" font-size="13">260</text>
+<text x="95" y="338" text-anchor="middle" fill="#eff5fa" font-size="14">1</text>
+<text x="268" y="338" text-anchor="middle" fill="#eff5fa" font-size="14">4</text>
+<text x="441" y="338" text-anchor="middle" fill="#eff5fa" font-size="14">16</text>
+<text x="614" y="338" text-anchor="middle" fill="#eff5fa" font-size="14">32</text>
+<text x="350" y="358" text-anchor="middle" fill="#9cafbf" font-size="13">Dispatches per command buffer</text>
+<line x1="660" y1="109" x2="660" y2="359" stroke="#304352"/>
+<text x="685" y="119" fill="#9cafbf" font-size="12" font-weight="600">32 DISPATCHES / COMMAND BUFFER</text>
+<polyline points="95,129.07 268,148.76 441,179.39 614,188.88" fill="none" stroke="#9aaabc" stroke-width="3.2" stroke-linejoin="round"/>
+<circle cx="95" cy="129.07" r="4" fill="#9aaabc" stroke="#101820" stroke-width="1.3"/>
+<circle cx="268" cy="148.76" r="4" fill="#9aaabc" stroke="#101820" stroke-width="1.3"/>
+<circle cx="441" cy="179.39" r="4" fill="#9aaabc" stroke="#101820" stroke-width="1.3"/>
+<circle cx="614" cy="188.88" r="4" fill="#9aaabc" stroke="#101820" stroke-width="1.3"/>
+<line x1="686" y1="148" x2="707" y2="148" stroke="#9aaabc" stroke-width="3"/>
+<text x="717" y="152" fill="#9aaabc" font-size="15" font-weight="600">Whole-process lease</text>
+<text x="717" y="171" fill="#eff5fa" font-size="15">205.10 ms</text>
+<polyline points="95,253.43 268,269.39 441,274.65 614,283.59" fill="none" stroke="#8eb8f6" stroke-width="3.2" stroke-linejoin="round" stroke-dasharray="7 5"/>
+<circle cx="95" cy="253.43" r="4" fill="#8eb8f6" stroke="#101820" stroke-width="1.3"/>
+<circle cx="268" cy="269.39" r="4" fill="#8eb8f6" stroke="#101820" stroke-width="1.3"/>
+<circle cx="441" cy="274.65" r="4" fill="#8eb8f6" stroke="#101820" stroke-width="1.3"/>
+<circle cx="614" cy="283.59" r="4" fill="#8eb8f6" stroke="#101820" stroke-width="1.3"/>
+<line x1="686" y1="196" x2="707" y2="196" stroke="#8eb8f6" stroke-width="3" stroke-dasharray="7 5"/>
+<text x="717" y="200" fill="#8eb8f6" font-size="15" font-weight="600">Unregulated parallel</text>
+<text x="717" y="219" fill="#eff5fa" font-size="15">126.18 ms</text>
+<polyline points="95,259.47 268,270.26 441,278.40 614,277.32" fill="none" stroke="#54d7b9" stroke-width="3.2" stroke-linejoin="round"/>
+<circle cx="95" cy="259.47" r="4" fill="#54d7b9" stroke="#101820" stroke-width="1.3"/>
+<circle cx="268" cy="270.26" r="4" fill="#54d7b9" stroke="#101820" stroke-width="1.3"/>
+<circle cx="441" cy="278.40" r="4" fill="#54d7b9" stroke="#101820" stroke-width="1.3"/>
+<circle cx="614" cy="277.32" r="4" fill="#54d7b9" stroke="#101820" stroke-width="1.3"/>
+<line x1="686" y1="244" x2="707" y2="244" stroke="#54d7b9" stroke-width="3"/>
+<text x="717" y="248" fill="#54d7b9" font-size="15" font-weight="600">Direct stage lease</text>
+<text x="717" y="267" fill="#eff5fa" font-size="15">131.40 ms</text>
+<polyline points="95,228.39 268,232.04 441,236.35 614,262.10" fill="none" stroke="#e9ad70" stroke-width="3.2" stroke-linejoin="round"/>
+<circle cx="95" cy="228.39" r="4" fill="#e9ad70" stroke="#101820" stroke-width="1.3"/>
+<circle cx="268" cy="232.04" r="4" fill="#e9ad70" stroke="#101820" stroke-width="1.3"/>
+<circle cx="441" cy="236.35" r="4" fill="#e9ad70" stroke="#101820" stroke-width="1.3"/>
+<circle cx="614" cy="262.10" r="4" fill="#e9ad70" stroke="#101820" stroke-width="1.3"/>
+<line x1="686" y1="292" x2="707" y2="292" stroke="#e9ad70" stroke-width="3"/>
+<text x="717" y="296" fill="#e9ad70" font-size="15" font-weight="600">Cooperative broker</text>
+<text x="717" y="315" fill="#eff5fa" font-size="15">144.08 ms</text>
+<line x1="28" y1="373" x2="972" y2="373" stroke="#304352"/>
+<text x="28" y="398" fill="#54d7b9" font-size="16" font-weight="700">35.9% less time vs. whole-process lease at 32 dispatches</text>
+<text x="972" y="398" text-anchor="end" fill="#9cafbf" font-size="12">Synthetic workload, not AI inference speed.</text></g></svg>

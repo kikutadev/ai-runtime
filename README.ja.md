@@ -6,11 +6,15 @@
 
 [English](README.md) · [技術ガイド](docs/GUIDE.ja.md) · [MIT License](LICENSE)
 
-![独立した推論エンジンのGPU実行権・CPU処理・性能履歴を共通管理する構造](docs/assets/architecture.svg)
+![画像生成・テキストエンコード・CPU専用タスクを実行したbrokerの実測タイムライン](docs/assets/queue-demo.gif)
+
+*実際のbrokerセッション。1024×1536・4 stepの画像生成（10.60秒）、別エンジンのテキストエンコード（2.27秒）、CPU専用sleep制御試験（2.51秒）が全体12.90秒で完了。記録したジョブ状態をアニメーションで再生している。[実測トレース・生成設定](docs/assets/queue-demo.json)。*
 
 ## なぜ必要なのか
 
 ユニファイドメモリに空きがあっても、複数の推論エンジンが同時にGPUやメモリ帯域を使えば、処理は遅くなる。個別モデルの最適化だけでは、別プロセスの実行状況までは制御できない。
+
+![独立した推論エンジンのGPU実行権・CPU処理・性能履歴を共通管理する構造](docs/assets/architecture.svg)
 
 ai-runtimeはモデルの外側で実行を調整する。
 
@@ -58,7 +62,7 @@ ai-runtime run --record demo-b -- /bin/sleep 1
 
 ## 性能
 
-![2件の合成Metal/CPU演算の全完了時間。全体排他211.66ms、無制御並列124.37ms、協調broker123.53ms](docs/assets/benchmark.svg)
+![Metal/CPU演算の全完了時間とコマンドバッファ粒度。32 dispatchでは全体排他205.10ms、無制御並列126.18ms、直接工程協調131.40ms、協調broker144.08ms](docs/assets/benchmark.svg)
 
 GPU使用率を上げること自体ではなく、GPU実行権を制御しながらCPU処理を重ねることに価値がある。
 
@@ -69,7 +73,7 @@ GPU使用率を上げること自体ではなく、GPU実行権を制御しな�
 | 待機中のbrokerプロセスRSS | **5.77 MiB** |
 | 画像生成品質（1024×1536・4 step） | **PNG・noise・latent完全一致** |
 
-Apple M1 Max・32 GiBで測定。グラフは32 dispatch/command bufferの合成Metal/CPU演算を5回ずつ実行した中央値で、画像生成速度ではない。実行権の取得・解放は10,000回測定。IPC・RSSは別のbroker計測であり、RSSはGPU全体のメモリ消費とは異なる。
+Apple M1 Max・32 GiBで測定。グラフは4種類のcommand buffer粒度・5方式を各5回測定した計100試行の結果（4方式を描画）。32 dispatchでは直接の工程協調が全体排他比で35.9%短縮し、無制御並列が最速だった。[全測定データ](docs/assets/stage-benchmark.json)。合成Metal/CPU演算であり、画像生成速度ではない。実行権の取得・解放は10,000回測定。IPC・RSSは別のbroker計測であり、RSSはGPU全体のメモリ消費とは異なる。
 
 実モデルでも検証した。有利・不利なケースの両方を掲載する。
 

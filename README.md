@@ -6,11 +6,15 @@ Run image generation, video generation and local LLMs on the same Mac without le
 
 [日本語](README.ja.md) · [Technical guide (日本語)](docs/GUIDE.ja.md) · [MIT License](LICENSE)
 
-![ai-runtime: independent engines share GPU execution rights, CPU work and local performance records](docs/assets/architecture.svg)
+![Recorded queue replay: image generation, text encoding, and a CPU-only control job on the same Mac](docs/assets/queue-demo.gif)
+
+*Actual broker session: a 1024 × 1536, 4-step image render (10.60 s), a separate text encoder (2.27 s), and a CPU sleep control (2.51 s) finished in 12.90 s. The animation replays sampled job states; it is not a live dashboard. [Trace and generation settings](docs/assets/queue-demo.json).*
 
 ## Why ai-runtime?
 
 Even with free unified memory, two inference processes can saturate the same GPU or compete for memory bandwidth. Each engine can optimize itself, but it cannot see the execution queue of another engine.
+
+![Independent engines share GPU execution rights, CPU work and local performance records](docs/assets/architecture.svg)
 
 ai-runtime coordinates cooperating processes outside the model:
 
@@ -58,7 +62,7 @@ The second job waits for the shared lease. Use `--resource cpu` to bypass the GP
 
 ## Performance
 
-![Measured completion time of two synthetic Metal and CPU jobs: process-wide lease 211.66 ms, unregulated parallel 124.37 ms, cooperative broker 123.53 ms](docs/assets/benchmark.svg)
+![Measured Metal and CPU job completion times by command buffer granularity: at 32 dispatches, whole-process lease 205.10 ms, unregulated parallel 126.18 ms, direct stage lease 131.40 ms, cooperative broker 144.08 ms](docs/assets/benchmark.svg)
 
 The benefit is not simply higher GPU utilization: it is overlapping useful CPU work while coordinating GPU command submission.
 
@@ -69,7 +73,7 @@ The benefit is not simply higher GPU utilization: it is overlapping useful CPU w
 | Idle broker process RSS | **5.77 MiB** |
 | Image-generation output, 1024 × 1536, 4 steps | **Byte-identical** PNG, noise and latent |
 
-Measured on an M1 Max with 32 GiB unified memory. The chart shows medians of five runs of a synthetic Metal/CPU workload at 32 dispatches per command buffer, not AI generation speed. The stage lock test used 10,000 iterations. IPC and RSS are separate broker measurements; RSS is not total GPU memory.
+Measured on an M1 Max with 32 GiB unified memory. The chart shows a 100-trial sweep: five repetitions of each of five modes at four command-buffer sizes (four modes plotted). At 32 dispatches, the direct stage lease took 35.9% less time than the whole-process lease, while unregulated parallel was fastest. [Full measurements](docs/assets/stage-benchmark.json). These are synthetic Metal/CPU jobs, not AI generation speed. The stage lock test used 10,000 iterations. IPC and RSS are separate broker measurements; RSS is not total GPU memory.
 
 Real-engine results include both favorable and unfavorable cases:
 
