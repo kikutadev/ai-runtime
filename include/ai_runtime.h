@@ -13,6 +13,9 @@ int32_t air_stage_acquire(AirStageGate *gate, bool nonblocking);
 /* Call only after GPU work has completed. 0 success, -1 error. */
 int32_t air_stage_release(AirStageGate *gate);
 void air_stage_close(AirStageGate *gate);
+/* Estimate next buffer size from completed lease duration (same units as target).
+   Stateless, opt-in, bounded adjustment; limit == 0 returns 0. */
+uint32_t air_stage_next_chunk(uint32_t current, uint64_t elapsed, uint64_t target, uint32_t limit);
 #ifdef __cplusplus
 }
 #endif

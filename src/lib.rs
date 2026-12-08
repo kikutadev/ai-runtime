@@ -235,6 +235,38 @@ pub unsafe extern "C" fn air_stage_close(handle: *mut StageGate) {
     }
 }
 
+/// Estimate the next command-buffer size from the last completed buffer.
+/// Durations use the same unit. Returns zero for a zero-sized limit.
+/// The caller supplies a positive number of comparable operations per buffer.
+/// Wait for the lease before starting the duration measurement.
+pub fn next_stage_chunk(current: u32, elapsed: u64, target: u64, limit: u32) -> u32 {
+    if limit == 0 {
+        return 0;
+    }
+    let current = current.clamp(1, limit);
+    if elapsed == 0 || target == 0 {
+        return current;
+    }
+    let elapsed = u128::from(elapsed);
+    let target = u128::from(target);
+    // Deadband avoids reacting to small timing fluctuations.
+    if elapsed * 5 >= target * 4 && elapsed * 5 <= target * 6 {
+        return current;
+    }
+    let estimate = (u128::from(current) * target / elapsed).max(1);
+    // Bound each adjustment even when a counter or workload is noisy.
+    estimate.clamp(
+        u128::from(current.div_ceil(2)),
+        u128::from(current.saturating_mul(2).min(limit)),
+    ) as u32
+}
+
+/// Stateless C/Swift entry point. See next_stage_chunk.
+#[unsafe(no_mangle)]
+pub extern "C" fn air_stage_next_chunk(current: u32, elapsed: u64, target: u64, limit: u32) -> u32 {
+    next_stage_chunk(current, elapsed, target, limit)
+}
+
 /// Advertise the launcher's lease mode to an engine. The marker is a
 /// deadlock diagnostic, not proof of lock ownership or a security boundary.
 pub fn configure_engine(command: &mut std::process::Command, full_lease: bool, cooperative: bool) {
@@ -243,5 +275,26 @@ pub fn configure_engine(command: &mut std::process::Command, full_lease: bool, c
     }
     if cooperative {
         command.env("AI_RUNTIME_COOPERATIVE", "1");
+    }
+}
+
+#[cfg(test)]
+mod stage_chunk_tests {
+    use super::next_stage_chunk;
+    #[test]
+    fn adjusts_with_deadband_and_bounded_steps() {
+        assert_eq!(next_stage_chunk(8, 5, 10, 64), 16);
+        assert_eq!(next_stage_chunk(8, 20, 10, 64), 4);
+        assert_eq!(next_stage_chunk(8, 11, 10, 64), 8);
+        assert_eq!(next_stage_chunk(8, 1, 10, 12), 12);
+        assert_eq!(next_stage_chunk(8, 1000, 10, 64), 4);
+        assert_eq!(next_stage_chunk(1, 1000, 10, 64), 1);
+    }
+    #[test]
+    fn handles_missing_and_extreme_measurements() {
+        assert_eq!(next_stage_chunk(0, 0, 10, 64), 1);
+        assert_eq!(next_stage_chunk(100, 1, 0, 64), 64);
+        assert_eq!(next_stage_chunk(8, 1, 10, 0), 0);
+        assert_eq!(next_stage_chunk(u32::MAX, 1, u64::MAX, u32::MAX), u32::MAX);
     }
 }

@@ -40,7 +40,7 @@ library crate の StageGate は同じ gpu.lock を永続的な FD で開き、en
 
 stage gate を有効にしたエンジンは直接実行（環境変数 AI_RUNTIME_COOPERATIVE=1）、cooperative run または cooperative submit で起動します。run / submit の cooperative 指定は AI_RUNTIME_COOPERATIVE=1 を子に設定します。StageGate::from_env は未設定・0なら None、1なら gate、その他はエラーです。通常 GPU run（exec/supervise）、batch、submit は子に AI_RUNTIME_GPU_LEASE_HELD=1 を設定し、StageGate::open / from_env による二重取得をエラーにします。このマーカーは誤設定防止用で、所有権の証明ではありません。open_in は明示パスの低レベル API であり、マーカーを検査しません。通常 GPU run の nested launcher はマーカーで拒否しますが、手動でマーカーを書き換える場合や他の取得経路のデッドロックは防ぎません。
 
-cooperative と CPU は同じ2枠を共有し、broker は cooperative の全プロセス lease を取得しません。申告されたクラスを使う GPU policy の対象外であり、プロセス全体のメモリ予約は未実装です。通常 GPU lease と stage lease の競合はカーネルに委ねます。優先度はプロセス受付にのみ適用し、stage 内の公平性・優先制御は未実装です。
+cooperative と CPU は同じ2枠を共有し、broker は cooperative の全プロセス lease を取得しません。申告されたクラスを使う GPU policy の対象外であり、プロセス全体のメモリ予約は未実装です。通常 GPU lease と stage lease の競合はカーネルに委ねます。 Rust の next_stage_chunk / C の air_stage_next_chunk は同種の演算投入数を、直前の完了時間に基づき調整する任意の補助関数です。待機時間は入力に含めません。目標の±20%の範囲は変更せず、1回あたり半分（切り上げ）から2倍、指定上限の範囲に制限します。欠測（時間0）では現在値を維持します。上限0は0を返します。実行時間の上限やGPUプリエンプションを保証せず、既存エンジンに自動適用しません。優先度はプロセス受付にのみ適用し、stage 内の公平性・優先制御は未実装です。
 
 実エンジン用 benchmark は argv 内の {output} を一意の試行内パスに置換し、直接直列・直接並列・全プロセス lease・協調 CLI を比較します。決定的な単一成果物の SHA-256 とファイルサイズ、各コマンドの wall time、macOS time -l の peak RSS / footprint、試行前後の telemetry を記録します。全完了時間はハッシュ計算を含みます。個別プロセスの peak 指標の和は同時ピークではありません。実モデルの任意の設定・結果に対する一般的な性能保証はしません。
 
