@@ -38,3 +38,7 @@ footprint は正確な現在の物理占有量ではない。共有・圧縮・�
 ## 追補: 終端観測による予算の自動補正
 
 [Kubernetes VPA](https://kubernetes.io/docs/concepts/workloads/autoscaling/vertical-pod-autoscale/) は履歴使用量・ピーク・ばらつきに基づき推奨量を計算します。[Netflix concurrency-limits](https://github.com/Netflix/concurrency-limits) は実行時の輻輳に応じて同時処理枠を調整します。ai-runtimeではホスト共有メモリのため、サービスの応答時間比をそのままメモリ確保へ適用せず、終端時の観測リスクで追加を止め、同一クラスの正常な単独実績から復帰する方式を採用します。校正の2倍・128MiB丸めを共用し、総予算や明示上限は自動拡大しません。学習値の自動永続化、未登録クラスの自動登録、3以上への自動再拡大は今回採用しません。実行中のプロセスを終了する制御でもありません。
+
+## 追補: 適応状態の永続化
+
+前節の自動永続化を採用しない判断を更新します。[Kubernetes VPA recommender](https://github.com/kubernetes/autoscaler/blob/master/vertical-pod-autoscaler/docs/components.md) はチェックポイント等から履歴を復元します。ai-runtimeでは全履歴の再読込や設定ファイルの書換えを避け、正規化した設定と学習差分をprivate stateに保存します。設定を変えた場合は旧学習値を引き継がず、変更前の補正値は履歴から確認できます。保存失敗時は追加受付を止めます。再起動時の安全側の制約を維持し、通常完了に追加書込を発生させません。設定変更で学習がリセットされる点、強制終了前の未確定観測が失われ得る点は制約として残します。[Linux PSI](https://www.kernel.org/doc/html/v6.6/accounting/psi.html) の資源待ち時間は今後の評価参考としますが、macOSの圧力値やGPU使用率と同一指標ではありません。
