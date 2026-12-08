@@ -47,6 +47,13 @@ impl ReservationEvidence {
     }
 }
 
+#[derive(Serialize)]
+struct ShortfallSummary {
+    jobs: u64,
+    max_deficit_mib: u64,
+    worst: crate::planner::MemoryShortfall,
+}
+
 #[derive(Default)]
 struct Summary {
     completed: u64,
@@ -103,6 +110,7 @@ struct Summary {
     max_live_reservation_credit_mib: Option<u64>,
     reservations: BTreeMap<(String, u64), ReservationEvidence>,
     broker_queue_reason_us: BTreeMap<String, u64>,
+    admission_shortfalls: BTreeMap<String, ShortfallSummary>,
     successful_by_peak_gpu_children_ms: BTreeMap<usize, Vec<u64>>,
 }
 fn quantiles(v: &mut [u64]) -> (Option<u64>, Option<u64>) {
@@ -180,6 +188,22 @@ pub fn report(root: &Path, since_hours: Option<u64>) -> io::Result<()> {
                     r.tree_footprint.as_ref(),
                     mib,
                 );
+            }
+            for (reason, gap) in &e.admission_shortfalls {
+                let deficit = gap.deficit_mib();
+                let entry =
+                    s.admission_shortfalls
+                        .entry(reason.clone())
+                        .or_insert(ShortfallSummary {
+                            jobs: 0,
+                            max_deficit_mib: deficit,
+                            worst: *gap,
+                        });
+                entry.jobs += 1;
+                if deficit > entry.max_deficit_mib {
+                    entry.max_deficit_mib = deficit;
+                    entry.worst = *gap;
+                }
             }
             for (reason, us) in &e.queue_reason_us {
                 let total = s.broker_queue_reason_us.entry(reason.clone()).or_default();
@@ -397,6 +421,7 @@ pub fn report(root: &Path, since_hours: Option<u64>) -> io::Result<()> {
                 "class": class, "declared_peak_mib": mib, "evidence": evidence
             })).collect::<Vec<_>>(),
             "queue_reason_us": s.broker_queue_reason_us,
+            "admission_shortfalls": s.admission_shortfalls,
             "successful_run_by_peak_gpu_children": s.successful_by_peak_gpu_children_ms.iter_mut().map(|(n,ms)| (n.to_string(), distribution(ms))).collect::<BTreeMap<_,_>>(),
         });
         row["broker_evidence"] = broker;

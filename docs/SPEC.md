@@ -142,3 +142,5 @@ history の insights.interference は broker GPU の同一 launcher PID・生成
 memory_first の policy profile には任意の max_cohort_jobs（1〜8）を指定できます。稼働中と候補の全GPUジョブ数がいずれかの profile の上限を超える場合は profile_cohort_limit で待ちます。未指定は全体上限を使います。memory_first の groups は2〜8件（measured と offline wave は2〜3件）を受け付けます。候補クラスの同種ジョブ数に対応する実測組があり、jobs/ms が単独またはそれより小さい同種の実測組の最高値の1.05倍未満なら measured_throughput_saturation で追加を止めます。異種間の単純な件数比較はしません。既存の不利な部分組・メモリ・圧力・swap・超過条件も維持します。中間の同時数を抑制すると、より大きな組の探索も止まる場合があります。計測値は同じ条件の反復に基づいて設定してください。
 
 履歴の interference.homogeneous_cohorts は同一ラベル・revision・開始時GPU負荷帯の1〜8件の独立した同時開始組を集計します。全ジョブの実行区間に共通の重複があり、観測ピーク数が組の件数と一致し、開始時刻の差が100ms以内かつ最短実行時間の10%以内の場合に限ります。正常な組の wall 時間中央値と jobs/s を出し、比較の双方が3組以上かつ全組正常な場合のみ、最良の小さい組との処理能力比を出します。rolling で連続した組を独立コホートとして数えません。
+
+追加GPU受付で予約予算・cohort_headroom・live_headroom・outstanding_reservation が不足した場合は、判定に使った required_mib / available_mib / cohort_jobs を理由別の最大不足時点だけ broker_evidence.admission_shortfalls に保持します。history は理由別にジョブ数と最大不足・その時点の値を集計します。欠測は推測せず、追加サンプリングや無制限のイベント保存は行いません。

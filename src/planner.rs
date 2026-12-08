@@ -97,6 +97,49 @@ pub struct MemoryHeadroom {
     pub swapouts: u64,
 }
 
+/// The reservation gap at a rejected admission, in the policy's units.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub struct MemoryShortfall {
+    pub required_mib: u64,
+    pub available_mib: u64,
+    pub cohort_jobs: usize,
+}
+impl MemoryShortfall {
+    pub fn deficit_mib(self) -> u64 {
+        self.required_mib.saturating_sub(self.available_mib)
+    }
+}
+
+pub struct AdmissionBlock {
+    pub reason: &'static str,
+    pub shortfall: Option<MemoryShortfall>,
+}
+impl From<&'static str> for AdmissionBlock {
+    fn from(reason: &'static str) -> Self {
+        Self {
+            reason,
+            shortfall: None,
+        }
+    }
+}
+impl AdmissionBlock {
+    fn memory(
+        reason: &'static str,
+        required_mib: u64,
+        available_mib: u64,
+        cohort_jobs: usize,
+    ) -> Self {
+        Self {
+            reason,
+            shortfall: Some(MemoryShortfall {
+                required_mib,
+                available_mib,
+                cohort_jobs,
+            }),
+        }
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Policy {
@@ -183,33 +226,38 @@ impl Policy {
         })
     }
     /// Additional GPU admission; classes end with the waiting candidate.
-    pub fn block_reason(
+    pub fn admission_block(
         &self,
         classes: &[&str],
         initial: Option<MemoryHeadroom>,
         current: Option<MemoryHeadroom>,
         allocated_credit_mib: u64,
-    ) -> Option<&'static str> {
+    ) -> Option<AdmissionBlock> {
         if classes.is_empty() || classes.len() > self.max_gpu_jobs {
-            return Some("slot_limit");
+            return Some("slot_limit".into());
         }
         let mut total = 0u64;
         let mut candidate_peak = 0;
         for class in classes {
             let Some(profile) = self.profiles.get(*class) else {
-                return Some("unknown_class");
+                return Some("unknown_class".into());
             };
             if profile.max_cohort_jobs.is_some_and(|n| classes.len() > n) {
-                return Some("profile_cohort_limit");
+                return Some("profile_cohort_limit".into());
             }
             candidate_peak = profile.peak_mib;
             let Some(next) = total.checked_add(candidate_peak) else {
-                return Some("memory_budget");
+                return Some("memory_budget".into());
             };
             total = next;
         }
         if total > self.memory_budget_mib {
-            return Some("memory_budget");
+            return Some(AdmissionBlock::memory(
+                "memory_budget",
+                total,
+                self.memory_budget_mib,
+                classes.len(),
+            ));
         }
         if self.admission == Admission::Measured {
             return (!eligible_classes(
@@ -218,7 +266,7 @@ impl Policy {
                 self.memory_budget_mib,
                 classes,
             ))
-            .then_some("measured_policy");
+            .then_some("measured_policy".into());
         }
         // Do not repeat a measured unprofitable combination merely because
         // its memory fits. Unknown combinations remain eligible experiments.
@@ -237,13 +285,13 @@ impl Policy {
                             .map(|c| self.profiles[c].solo_ms)
                             .sum::<f64>()
         }) {
-            return Some("measured_interference");
+            return Some("measured_interference".into());
         }
         if self.saturated_homogeneous_group(classes) {
-            return Some("measured_throughput_saturation");
+            return Some("measured_throughput_saturation".into());
         }
         let (Some(initial), Some(current)) = (initial, current) else {
-            return Some("memory_telemetry_missing");
+            return Some("memory_telemetry_missing".into());
         };
         // A job may not have allocated its peak yet. Reserve the sum of
         // concurrent peaks against the pre-launch observation, rather than
@@ -262,13 +310,13 @@ impl Policy {
         let current_free = headroom(current);
         let cohort_free = headroom(initial).max(current_free);
         let Some(total_with_reserve) = total.checked_add(self.reserve_free_mib) else {
-            return Some("memory_budget");
+            return Some("memory_budget".into());
         };
         let Some(candidate_with_reserve) = candidate_peak.checked_add(self.reserve_free_mib) else {
-            return Some("memory_budget");
+            return Some("memory_budget".into());
         };
         if current.swap_bytes > initial.swap_bytes || current.swapouts > initial.swapouts {
-            Some("swap_growth")
+            Some("swap_growth".into())
         } else if self.live_reservation_credit_pct > 0 {
             // Do not reuse stale initial free pages. Even with a discount,
             // charge all unconsumed reservations against current headroom.
@@ -276,16 +324,42 @@ impl Policy {
                 .saturating_mul(u64::from(self.live_reservation_credit_pct))
                 / 100;
             let outstanding = total_with_reserve.saturating_sub(allocated_credit_mib.min(cap));
-            (outstanding > current_free).then_some("outstanding_reservation")
+            (outstanding > current_free).then_some(AdmissionBlock::memory(
+                "outstanding_reservation",
+                outstanding,
+                current_free,
+                classes.len(),
+            ))
         } else if total_with_reserve > cohort_free {
-            Some("cohort_headroom")
+            Some(AdmissionBlock::memory(
+                "cohort_headroom",
+                total_with_reserve,
+                cohort_free,
+                classes.len(),
+            ))
         } else if candidate_with_reserve > current_free {
-            Some("live_headroom")
+            Some(AdmissionBlock::memory(
+                "live_headroom",
+                candidate_with_reserve,
+                current_free,
+                classes.len(),
+            ))
         } else {
             None
         }
     }
 
+    #[cfg(test)]
+    fn block_reason(
+        &self,
+        classes: &[&str],
+        initial: Option<MemoryHeadroom>,
+        current: Option<MemoryHeadroom>,
+        credit: u64,
+    ) -> Option<&'static str> {
+        self.admission_block(classes, initial, current, credit)
+            .map(|b| b.reason)
+    }
     /// Repeated identical workloads have comparable work per job. Avoid
     /// a measured extra slot that fails to improve throughput by 5% over
     /// the best smaller measured cohort (or the solo baseline).
@@ -678,6 +752,20 @@ mod tests {
         assert_eq!(
             p.block_reason(&["a", "a", "a"], m(4000), swapped, 1000),
             Some("swap_growth")
+        );
+        let blocked = p
+            .admission_block(&["a", "a", "a"], m(4000), m(1100), 0)
+            .unwrap();
+        assert_eq!(blocked.reason, "outstanding_reservation");
+        let gap = blocked.shortfall.unwrap();
+        assert_eq!(
+            (
+                gap.required_mib,
+                gap.available_mib,
+                gap.cohort_jobs,
+                gap.deficit_mib()
+            ),
+            (3100, 1100, 3, 2000)
         );
         p.memory_budget_mib = 2999;
         assert_eq!(

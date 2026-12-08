@@ -1114,12 +1114,24 @@ fn serve(dir: &Path, policy: Option<&Policy>) -> io::Result<()> {
                                 } else {
                                     0
                                 };
-                                p.block_reason(&c, memory_at_group_start, current, credit)
+                                p.admission_block(&c, memory_at_group_start, current, credit)
                             }
-                            _ => Some("unknown_class"),
+                            _ => Some("unknown_class".into()),
                         };
-                        if let Some(reason) = reason {
-                            mark_waiting(&mut jobs, resource, id, reason, false);
+                        if let Some(block) = reason {
+                            if let Some(gap) = block.shortfall {
+                                let slot = jobs
+                                    .get_mut(&id)
+                                    .unwrap()
+                                    .evidence
+                                    .admission_shortfalls
+                                    .entry(block.reason.into())
+                                    .or_insert(gap);
+                                if gap.deficit_mib() > slot.deficit_mib() {
+                                    *slot = gap;
+                                }
+                            }
+                            mark_waiting(&mut jobs, resource, id, block.reason, false);
                             break;
                         }
                     }

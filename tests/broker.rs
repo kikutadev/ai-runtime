@@ -486,6 +486,16 @@ fn memory_first_runs_four_unmeasured_jobs_and_blocks_fifth() {
     let rows = history["groups"].as_array().unwrap();
     let evidence = &rows.iter().find(|r| r["label"] == "a").unwrap()["broker_evidence"];
     assert_eq!(evidence["observed_runs"], 5);
+    assert_eq!(
+        fifth["broker_evidence"]["admission_shortfalls"]["memory_budget"],
+        json!({"required_mib":320,"available_mib":256,"cohort_jobs":5})
+    );
+    assert_eq!(evidence["admission_shortfalls"]["memory_budget"]["jobs"], 1);
+    assert_eq!(
+        evidence["admission_shortfalls"]["memory_budget"]["max_deficit_mib"],
+        64
+    );
+
     let reservation = &evidence["reservations"][0];
     assert_eq!(reservation["class"], "a");
     assert_eq!(reservation["declared_peak_mib"], 64);
