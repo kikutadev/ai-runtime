@@ -300,3 +300,5 @@ shasum -a 256 image.png text.f32
 試験の memory_first policy は上記2クラス（それぞれ peak_mib 1024、solo_ms は VAE 19500 / condition 2870）、max_gpu_jobs 2、memory_budget_mib 2048、reserve_free_mib 1024、cache_credit_pct 25、groups [] です。直列 broker は policy なしで起動し、コマンドの --class 指定を除きます。別の状態ディレクトリでの直接比較は本番の GPU lease を共有しないため、ホスト負荷と圧力を観測して研究時に限って利用します。
 
 wrapper を含む実行では successful_tree_footprint の peak_sampled_sum_bytes と largest_observed_lifetime_peak_bytes を比較します。前者は同時に観測した合計のピーク、後者は個々のプロセスの最大ピークです。max_processes、samples、incomplete_samples と計測時間も確認します。直接子だけの旧記録は子孫の計測結果として扱いません。
+
+待機側だけでなく実行側の検証対象を選ぶには、`ai-runtime history` の `insights.foreground_queue_overlap` を参照します。`top_foreground_runs` は記録上単一の foreground 実行と重なった待機時間が長い構成です。複数重複・非重複・欠測も確認し、実行順序の比較や工程単位の並列化を試す候補を選びます。待機時間の削減見込みや実際の GPU カーネル競合を直接示す値ではありません。

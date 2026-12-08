@@ -32,7 +32,7 @@ Do not reuse the same revision identifier for different working-tree changes. Th
 | `src/broker.rs` | Local IPC, admission, lifecycle |
 | `src/planner.rs` | Profile-based planning and rolling admission |
 | `src/telemetry.rs` | Native host metrics |
-| `src/history.rs`, `src/history/report.rs` | Local records and read-only aggregation |
+| `src/history.rs`, `src/history/` | Local records and read-only aggregation |
 | `tests/`, `benchmarks/` | Regression tests and reproducible measurements |
 
 ## Performance changes
