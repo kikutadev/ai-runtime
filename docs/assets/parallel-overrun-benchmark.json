@@ -610,5 +610,67 @@
     }
   ],
   "date": "2026-12-09",
-  "runtime_revision": "fc7de22"
+  "runtime_revision": "fc7de22",
+  "deployment_smoke": {
+    "runtime_revision": "fc7de22",
+    "guard_enabled": false,
+    "output_matches_previous": true,
+    "sha256": "b6444a081d97287fbbcc30663b2b68ad6f501326dfc0bbf5559d42bcb4a990a5",
+    "metrics_before": {
+      "elapsed_ms": 0,
+      "gpu_busy_pct": 55,
+      "gpu_allocated_bytes": 3665412096,
+      "gpu_in_use_bytes": 2128330752,
+      "cpu_busy_pct": null,
+      "memory_total_bytes": 34359738368,
+      "memory_free_bytes": 15740878848,
+      "memory_file_backed_bytes": 8988590080,
+      "memory_inactive_bytes": 5689769984,
+      "swapout_pages": 151713170,
+      "memory_pressure_raw": 1,
+      "swap_used_bytes": 2903638016,
+      "sample_us": 110
+    },
+    "metrics_after": {
+      "elapsed_ms": 0,
+      "gpu_busy_pct": 60,
+      "gpu_allocated_bytes": 3665412096,
+      "gpu_in_use_bytes": 2126594048,
+      "cpu_busy_pct": null,
+      "memory_total_bytes": 34359738368,
+      "memory_free_bytes": 8185167872,
+      "memory_file_backed_bytes": 16546725888,
+      "memory_inactive_bytes": 12964610048,
+      "swapout_pages": 151713170,
+      "memory_pressure_raw": 1,
+      "swap_used_bytes": 2903638016,
+      "sample_us": 185
+    },
+    "job": {
+      "class": "p-image-condition-short",
+      "state": "succeeded",
+      "queue_ms": 15,
+      "run_ms": 2537,
+      "broker_evidence": {
+        "cache_at_start": {
+          "bytes_observed": 8875719328,
+          "estimated_resident_bytes": 0,
+          "files_observed": 2,
+          "files_requested": 2,
+          "pages_resident": 0,
+          "pages_sampled": 256,
+          "sample_us": 2127
+        },
+        "class": "p-image-condition-short",
+        "declared_peak_mib": 1152,
+        "gpu_children_at_start": 1,
+        "live_reservation_credit_mib": null,
+        "peak_gpu_children": 1,
+        "policy_generation": 1,
+        "queue_reason_us": {
+          "scheduling": 3360
+        }
+      }
+    }
+  }
 }
