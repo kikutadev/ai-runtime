@@ -106,6 +106,7 @@ def main():
     p.add_argument("--runtime", type=Path, required=True)
     p.add_argument("--probe", type=Path)
     p.add_argument("--repeats", type=int, default=5)
+    p.add_argument("--memory-first", action="store_true", help="compare unmeasured groups under the same memory budget")
     args = p.parse_args()
     if not 3 <= args.repeats <= 20:
         p.error("repeats must be 3..20")
@@ -144,7 +145,14 @@ def main():
                   "groups": [{"classes": ["long", "short"], "wall_ms": 400}]}
         classes = ["long", "short", "short", "short", "long", "short"]
     workload = [commands[k] for k in classes]
-    with server(runtime) as (serial, env, proc), server(runtime, policy) as (profiled, _, _):
+    from contextlib import ExitStack
+    with ExitStack() as stack:
+        serial, env, proc = stack.enter_context(server(runtime))
+        profiled, _, _ = stack.enter_context(server(runtime, policy))
+        if args.memory_first:
+            memory_policy = {**policy, "admission": "memory_first", "max_gpu_jobs": 6,
+                             "reserve_free_mib": 1024, "groups": []}
+            memory_first, _, _ = stack.enter_context(server(runtime, memory_policy))
         ipc = []
         cli = []
         for _ in range(100):
@@ -161,6 +169,8 @@ def main():
                  "direct_all_parallel": lambda: (*direct(workload, True), None),
                  "broker_serial": lambda: broker_batch(serial, workload),
                  "broker_profiled": lambda: broker_batch(profiled, workload, classes)}
+        if args.memory_first:
+            modes["broker_memory_first"] = lambda: broker_batch(memory_first, workload, classes)
         results = {mode: [] for mode in modes}
         for _ in range(args.repeats):
             order = list(modes)
@@ -174,11 +184,18 @@ def main():
                 max_error = max(json.loads(out)["max_abs_error"] for out in outputs) if args.probe else None
                 results[mode].append({"wall_ms": wall, "max_error": max_error,
                                       "queue_ms": [j["queue_ms"] for j in jobs] if jobs else None,
-                                      "gpu_before": pre["gpu_busy_pct"], "gpu_after": post["gpu_busy_pct"]})
+                                      "gpu_before": pre["gpu_busy_pct"], "gpu_after": post["gpu_busy_pct"],
+                                      "free_before_bytes": pre.get("memory_free_bytes"),
+                                      "free_after_bytes": post.get("memory_free_bytes"),
+                                      "pressure_before": pre["memory_pressure_raw"],
+                                      "pressure_after": post["memory_pressure_raw"],
+                                      "swap_before": pre["swap_used_bytes"],
+                                      "swap_after": post["swap_used_bytes"]})
         rss_after = int(subprocess.check_output(["/bin/ps", "-o", "rss=", "-p", str(proc.pid)]).strip())
     print(json.dumps({
         "workload": "synthetic_metal" if args.probe else "synthetic_sleep_not_gpu",
-        "policy": policy, "ipc": distribution(ipc), "cli": distribution(cli),
+        "policy": policy, "memory_first_policy": memory_policy if args.memory_first else None,
+        "ipc": distribution(ipc), "cli": distribution(cli),
         "broker_rss_kib_idle": rss, "broker_rss_kib_after": rss_after,
         "results": {k: distribution([r["wall_ms"] for r in v]) for k,v in results.items()},
         "samples": results, "metrics_before": initial, "metrics_after": metrics(),

@@ -711,7 +711,7 @@ fn serve(dir: &Path, policy: Option<&Policy>) -> io::Result<()> {
         if !stopping {
             for resource in [Resource::Gpu, Resource::Cpu] {
                 let limit = if resource == Resource::Gpu {
-                    if policy.is_some() { 3 } else { 1 }
+                    policy.map_or(1, |p| p.max_gpu_jobs)
                 } else {
                     2
                 };
@@ -778,7 +778,18 @@ fn serve(dir: &Path, policy: Option<&Policy>) -> io::Result<()> {
                             .collect();
                         // Do not bypass the highest-priority waiting job if it
                         // cannot join the running group. This bounds starvation.
-                        if !classes.is_some_and(|c| policy.is_some_and(|p| p.allows(&c))) {
+                        if !classes.is_some_and(|c| {
+                            policy.is_some_and(|p| {
+                                let free_mib = if p.admission
+                                    == crate::planner::Admission::MemoryFirst
+                                {
+                                    crate::telemetry::free_memory_bytes().map(|n| n / (1024 * 1024))
+                                } else {
+                                    None
+                                };
+                                p.allows(&c, free_mib)
+                            })
+                        }) {
                             break;
                         }
                     }

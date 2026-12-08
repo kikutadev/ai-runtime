@@ -23,6 +23,9 @@ struct Summary {
     successful_total_ms: Vec<u64>,
     successful_peak_rss_bytes: Vec<u64>,
     successful_pressure_samples: u64,
+    successful_start_free_bytes: Vec<u64>,
+    successful_min_free_bytes: Option<u64>,
+    successful_free_observed_runs: u64,
     successful_pressure_events: u64,
     successful_swap_samples: u64,
     successful_max_swap_growth_bytes: Option<u64>,
@@ -121,7 +124,15 @@ pub fn report(root: &Path, since_hours: Option<u64>) -> io::Result<()> {
                 if let Some(rss) = r.child_peak_rss_bytes {
                     s.successful_peak_rss_bytes.push(rss);
                 }
+                if let Some(free) = r.at_start.as_ref().and_then(|a| a.memory_free_bytes) {
+                    s.successful_start_free_bytes.push(free);
+                }
                 if let Some(a) = &r.during_run {
+                    if let Some(free) = a.min_free_memory_bytes {
+                        s.successful_free_observed_runs += 1;
+                        s.successful_min_free_bytes =
+                            Some(s.successful_min_free_bytes.map_or(free, |m| m.min(free)));
+                    }
                     if let Some(p) = a.max_pressure_raw {
                         s.successful_pressure_samples += 1;
                         if p > 1 {
@@ -204,6 +215,7 @@ pub fn report(root: &Path, since_hours: Option<u64>) -> io::Result<()> {
         let (median_run, p95_run) = quantiles(&mut s.run_ms);
         let (successful_median, successful_p95) = quantiles(&mut s.successful_run_ms);
         let (rss_median, rss_p95) = quantiles(&mut s.successful_peak_rss_bytes);
+        let (free_median, _) = quantiles(&mut s.successful_start_free_bytes);
         let mut row = serde_json::json!({
             "label": label, "resource": resource, "source": source, "runtime_version": runtime_version, "runtime_revision": runtime_revision,
             "completed": s.completed, "succeeded": s.succeeded,
@@ -246,6 +258,12 @@ pub fn report(root: &Path, since_hours: Option<u64>) -> io::Result<()> {
                 "count": s.successful_peak_rss_bytes.len(), "median": rss_median,
                 "p95": rss_p95, "max": s.successful_peak_rss_bytes.last()
             },
+            "successful_start_free_memory_bytes": {
+                "count": s.successful_start_free_bytes.len(), "median": free_median,
+                "min": s.successful_start_free_bytes.first()
+            },
+            "successful_free_memory_observed_runs": s.successful_free_observed_runs,
+            "successful_min_free_memory_bytes": s.successful_min_free_bytes,
             "successful_pressure_observed_runs": s.successful_pressure_samples,
             "successful_pressure_events": s.successful_pressure_events,
             "successful_swap_observed_runs": s.successful_swap_samples,

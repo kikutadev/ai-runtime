@@ -418,3 +418,42 @@ fn shortest_policy_orders_waiting_jobs_without_overriding_priority() {
     assert_eq!(fs::read_to_string(log).unwrap(), "priority\nshort\nlong\n");
     b.shutdown();
 }
+
+#[test]
+fn memory_first_runs_four_unmeasured_jobs_and_blocks_fifth() {
+    let policy = json!({
+        "admission":"memory_first", "max_gpu_jobs":8, "reserve_free_mib":0,
+        "memory_budget_mib":4,
+        "profiles":{"a":{"solo_ms":1000,"peak_mib":1}}, "groups":[]
+    });
+    let mut b = Broker::new(Some(policy));
+    let metrics = b.get(&["metrics"]);
+    if metrics["memory_pressure_raw"] != 1
+        || metrics["memory_free_bytes"].as_u64().unwrap_or(0) < 1024 * 1024
+    {
+        b.shutdown();
+        return;
+    }
+    let marker = b.dir.join("release");
+    let marker = marker.to_str().unwrap();
+    let ids: Vec<_> = (0..4)
+        .map(|_| {
+            b.submit(&[
+        "--class","a","--","/bin/sh","-c",
+        "i=0; while [ ! -e \"$1\" ]; do i=$((i+1)); [ $i -lt 300 ] || exit 9; sleep .02; done",
+        "sh", marker
+    ])
+        })
+        .collect();
+    for id in &ids {
+        b.until(id, "running");
+    }
+    let fifth = b.submit(&["--class", "a", "--", "/usr/bin/true"]);
+    assert_eq!(b.get(&["job", &fifth])["state"], "queued");
+    fs::write(marker, b"").unwrap();
+    for id in &ids {
+        assert_eq!(b.get(&["wait", id])["state"], "succeeded");
+    }
+    assert_eq!(b.get(&["wait", &fifth])["state"], "succeeded");
+    b.shutdown();
+}

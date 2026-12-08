@@ -83,7 +83,7 @@ Metal の計測プロファイルを作成して別の6ジョブで比較でき�
 
 ```sh
 python3 benchmarks/matrix.py --runtime target/release/ai-runtime \
-  --probe target/benchmarks/metal-probe --repeats 5
+  --probe target/benchmarks/metal-probe --repeats 5 --memory-first
 ```
 
 3種の kernel について単独・2並列・3並列の全19組を測定し、直列、全並列、固定ペア・固定トリプル、プロファイル誘導方式、rolling 方式を比較します。予算の数値はバッファサイズからの推定であり、実際のピーク RSS や GPU メモリとは異なります。外部 GPU 負荷の影響を受けるため、試行の分布と各試行前後の telemetry を確認してください。GPU 使用率は自ジョブと外部ジョブを分離できません。
@@ -119,6 +119,23 @@ target/release/ai-runtime submit --class example -- /usr/bin/true
 ```
 
 計測に基づいて最大3 GPU ジョブを並行実行します。CPUとcooperativeは共通の別枠で合計最大2件です。メモリ圧力が正常でない場合は並列追加を抑制します。利用者の指定する GPU クラス・メモリ予算は推定値で、ハードウェアの隔離を保証するものではありません。ローカルソケットは同一利用者専用です。ジョブ状態はプロセス内に、性能履歴とログは状態ディレクトリに残ります。自動再起動・ログ容量管理・強制終了後の復旧には未対応です。
+
+メモリ優先モードでは、実測済みの組み合わせに限らず、既知のジョブ別予算と現在の空きページを使って並列化します。例えば以下は説明用の設定です。実モデルのピークを測定し、GPUを含むメモリ予算を別途決めてください（RSSだけでは不十分です）。
+
+```json
+{
+  "admission": "memory_first",
+  "max_gpu_jobs": 4,
+  "memory_budget_mib": 16384,
+  "reserve_free_mib": 1024,
+  "profiles": {
+    "example": {"solo_ms": 10000, "peak_mib": 4096}
+  },
+  "groups": []
+}
+```
+
+`serve --policy profile.json` と `submit --class example -- ENGINE ...` で使います。クラス指定なしは単独実行です。通常の run/ai-run にはまだ自動適用されません。空きページ、申告予算、メモリ圧力は実メモリの予約や性能保証ではありません。空きメモリの履歴は successful_start_free_memory_bytes と successful_min_free_memory_bytes で確認できます。
 
 IPC・常駐 RSS・ジョブ実行時間を比較するには、次のコマンドを使います。
 

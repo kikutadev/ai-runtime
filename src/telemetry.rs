@@ -105,6 +105,28 @@ fn sysctl<T: Copy>(name: &std::ffi::CStr) -> Option<T> {
         None
     }
 }
+/// Strictly free pages, not reclaimable caches or compressed memory.
+pub fn free_memory_bytes() -> Option<u64> {
+    let host = unsafe { mach_host_self() };
+    let mut stats: libc::vm_statistics64 = unsafe { std::mem::zeroed() };
+    let mut count = libc::HOST_VM_INFO64_COUNT;
+    let result = unsafe {
+        let result = libc::host_statistics64(
+            host,
+            libc::HOST_VM_INFO64,
+            (&mut stats as *mut libc::vm_statistics64).cast(),
+            &mut count,
+        );
+        mach_port_deallocate(mach_task_self_, host);
+        result
+    };
+    if result != 0 || count != libc::HOST_VM_INFO64_COUNT {
+        return None;
+    }
+    let page_size = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
+    let page_size = u64::try_from(page_size).ok().filter(|size| *size > 0)?;
+    u64::from(stats.free_count).checked_mul(page_size)
+}
 fn cpu_ticks() -> Option<[u32; 4]> {
     let host = unsafe { mach_host_self() };
     let mut ticks = [0u32; 4];
@@ -134,6 +156,7 @@ pub struct Snapshot {
     pub gpu_in_use_bytes: Option<u64>,
     pub cpu_busy_pct: Option<f64>,
     pub memory_total_bytes: Option<u64>,
+    pub memory_free_bytes: Option<u64>,
     pub memory_pressure_raw: Option<u32>,
     pub swap_used_bytes: Option<u64>,
     pub sample_us: u128,
@@ -167,6 +190,7 @@ impl Sampler {
             gpu_in_use_bytes: used,
             cpu_busy_pct: cpu,
             memory_total_bytes: self.mem,
+            memory_free_bytes: free_memory_bytes(),
             memory_pressure_raw: sysctl(c"kern.memorystatus_vm_pressure_level"),
             swap_used_bytes: sysctl::<libc::xsw_usage>(c"vm.swapusage").map(|v| v.xsu_used),
             sample_us: start.elapsed().as_micros(),

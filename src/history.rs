@@ -56,6 +56,8 @@ struct Aggregate {
     max_gpu_allocated_bytes: Option<u64>,
     max_gpu_in_use_bytes: Option<u64>,
     max_pressure_raw: Option<u32>,
+    #[serde(default)]
+    min_free_memory_bytes: Option<u64>,
     first_swap_bytes: Option<u64>,
     last_swap_bytes: Option<u64>,
     max_swap_bytes: Option<u64>,
@@ -76,6 +78,9 @@ impl Aggregate {
         self.max_gpu_allocated_bytes = self.max_gpu_allocated_bytes.max(s.gpu_allocated_bytes);
         self.max_gpu_in_use_bytes = self.max_gpu_in_use_bytes.max(s.gpu_in_use_bytes);
         self.max_pressure_raw = self.max_pressure_raw.max(s.memory_pressure_raw);
+        if let Some(v) = s.memory_free_bytes {
+            self.min_free_memory_bytes = Some(self.min_free_memory_bytes.map_or(v, |m| m.min(v)));
+        }
         if self.first_swap_bytes.is_none() {
             self.first_swap_bytes = s.swap_used_bytes;
         }
@@ -116,6 +121,8 @@ struct Record {
 #[derive(Clone, Serialize, Deserialize)]
 struct SnapshotRecord {
     gpu_busy_pct: Option<u64>,
+    #[serde(default)]
+    memory_free_bytes: Option<u64>,
     memory_pressure_raw: Option<u32>,
     swap_used_bytes: Option<u64>,
 }
@@ -123,6 +130,7 @@ impl From<Snapshot> for SnapshotRecord {
     fn from(s: Snapshot) -> Self {
         Self {
             gpu_busy_pct: s.gpu_busy_pct,
+            memory_free_bytes: s.memory_free_bytes,
             memory_pressure_raw: s.memory_pressure_raw,
             swap_used_bytes: s.swap_used_bytes,
         }

@@ -72,9 +72,29 @@ pub enum QueueOrder {
     Shortest,
 }
 
+#[derive(Clone, Copy, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Admission {
+    #[default]
+    Measured,
+    MemoryFirst,
+}
+fn default_gpu_jobs() -> usize {
+    3
+}
+fn default_reserve_mib() -> u64 {
+    1024
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Policy {
+    #[serde(default)]
+    pub admission: Admission,
+    #[serde(default = "default_gpu_jobs")]
+    pub max_gpu_jobs: usize,
+    #[serde(default = "default_reserve_mib")]
+    pub reserve_free_mib: u64,
     #[serde(default)]
     pub queue_order: QueueOrder,
     pub memory_budget_mib: u64,
@@ -86,6 +106,14 @@ impl Policy {
         let policy: Self = load_json(path)?;
         if policy.memory_budget_mib == 0 || policy.profiles.is_empty() {
             return Err(invalid("policy requires profiles and positive budget"));
+        }
+        let max = if policy.admission == Admission::MemoryFirst {
+            8
+        } else {
+            3
+        };
+        if !(1..=max).contains(&policy.max_gpu_jobs) {
+            return Err(invalid("invalid max_gpu_jobs for admission mode"));
         }
         for (name, p) in &policy.profiles {
             if name.is_empty()
@@ -118,13 +146,39 @@ impl Policy {
             f64::INFINITY
         }
     }
-    pub fn allows(&self, classes: &[&str]) -> bool {
-        eligible_classes(
-            &self.profiles,
-            &self.groups,
-            self.memory_budget_mib,
-            classes,
-        )
+    /// Additional GPU admission; classes end with the waiting candidate.
+    pub fn allows(&self, classes: &[&str], free_mib: Option<u64>) -> bool {
+        if classes.is_empty() || classes.len() > self.max_gpu_jobs {
+            return false;
+        }
+        if self.admission == Admission::Measured {
+            return eligible_classes(
+                &self.profiles,
+                &self.groups,
+                self.memory_budget_mib,
+                classes,
+            );
+        }
+        let mut total = 0u64;
+        let mut candidate_peak = 0;
+        for class in classes {
+            let Some(profile) = self.profiles.get(*class) else {
+                return false;
+            };
+            candidate_peak = profile.peak_mib;
+            let Some(next) = total.checked_add(candidate_peak) else {
+                return false;
+            };
+            total = next;
+        }
+        // The static budget covers all managed GPU jobs (including future
+        // allocations). Free pages are a second, conservative live check for
+        // the candidate, not a promise that other processes cannot allocate.
+        total <= self.memory_budget_mib
+            && candidate_peak
+                .checked_add(self.reserve_free_mib)
+                .zip(free_mib)
+                .is_some_and(|(need, free)| free >= need)
     }
 }
 fn eligible_classes(
@@ -345,6 +399,28 @@ mod tests {
           "jobs":[{"id":"a","class":"a","argv":["true"]},{"id":"b","class":"b","argv":["true"]},{"id":"c","class":"c","argv":["true"]},{"id":"d","class":"d","argv":["true"]}]
         }"#).unwrap()
     }
+    #[test]
+    fn memory_first_admission_checks_budget_and_live_headroom() {
+        let mut p: Policy = serde_json::from_str(
+            r#"{
+            "admission":"memory_first", "max_gpu_jobs":4, "reserve_free_mib":50,
+            "memory_budget_mib":400,
+            "profiles":{"a":{"solo_ms":100,"peak_mib":100}},
+            "groups":[]
+        }"#,
+        )
+        .unwrap();
+        assert!(p.allows(&["a", "a", "a", "a"], Some(150)));
+        assert!(!p.allows(&["a", "a", "a", "a", "a"], Some(1000)));
+        assert!(!p.allows(&["a", "a"], Some(149)));
+        assert!(!p.allows(&["a", "a"], None));
+        assert!(!p.allows(&["a", "unknown"], Some(1000)));
+        p.memory_budget_mib = 399;
+        assert!(!p.allows(&["a", "a", "a", "a"], Some(1000)));
+        p.admission = Admission::Measured;
+        assert!(!p.allows(&["a", "a"], Some(1000)));
+    }
+
     #[test]
     fn exact_matching_beats_greedy() {
         let p = fixture().schedule().unwrap();
