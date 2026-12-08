@@ -284,6 +284,7 @@ struct Job {
     priority: u8,
     class: Option<String>,
     state: State,
+    origin: Instant,
     submitted: Instant,
     started: Option<Instant>,
     ended: Option<Instant>,
@@ -301,6 +302,9 @@ impl Job {
     fn view(&self) -> Value {
         let now = Instant::now();
         json!({"id":self.id,"resource":self.resource,"priority":self.priority,"class":self.class,"state":self.state,
+            "submitted_us": self.submitted.duration_since(self.origin).as_micros(),
+            "started_us": self.started.map(|t| t.duration_since(self.origin).as_micros()),
+            "ended_us": self.ended.map(|t| t.duration_since(self.origin).as_micros()),
             "queue_ms":self.started.or(self.ended).unwrap_or(now).duration_since(self.submitted).as_millis(),
             "run_ms":self.started.map(|start|self.ended.unwrap_or(now).duration_since(start).as_millis()),
             "exit_code":self.exit_code,"signal":self.signal,"error":self.message,
@@ -550,6 +554,8 @@ fn serve(dir: &Path, policy: Option<&Policy>) -> io::Result<()> {
     let connections = Arc::new(AtomicUsize::new(0));
     // On error, drop/reap children before releasing the GPU lease.
     let mut lease = None;
+    let mut memory_at_group_start = None;
+    let origin = Instant::now();
     let mut jobs = BTreeMap::<u64, Job>::new();
     let mut next = 1u64;
     let mut stopping = false;
@@ -635,6 +641,7 @@ fn serve(dir: &Path, policy: Option<&Policy>) -> io::Result<()> {
                                 priority,
                                 class,
                                 state: State::Queued,
+                                origin,
                                 submitted: Instant::now(),
                                 started: None,
                                 ended: None,
@@ -780,14 +787,13 @@ fn serve(dir: &Path, policy: Option<&Policy>) -> io::Result<()> {
                         // cannot join the running group. This bounds starvation.
                         if !classes.is_some_and(|c| {
                             policy.is_some_and(|p| {
-                                let free_mib = if p.admission
-                                    == crate::planner::Admission::MemoryFirst
-                                {
-                                    crate::telemetry::free_memory_bytes().map(|n| n / (1024 * 1024))
-                                } else {
-                                    None
-                                };
-                                p.allows(&c, free_mib)
+                                let current =
+                                    if p.admission == crate::planner::Admission::MemoryFirst {
+                                        crate::telemetry::memory_headroom()
+                                    } else {
+                                        None
+                                    };
+                                p.allows(&c, memory_at_group_start, current)
                             })
                         }) {
                             break;
@@ -800,6 +806,11 @@ fn serve(dir: &Path, policy: Option<&Policy>) -> io::Result<()> {
                             break;
                         }
                         lease = Some(candidate);
+                    }
+                    if resource == Resource::Gpu && running == 0 {
+                        memory_at_group_start = policy
+                            .filter(|p| p.admission == crate::planner::Admission::MemoryFirst)
+                            .and_then(|_| crate::telemetry::memory_headroom());
                     }
                     let job = jobs.get_mut(&id).unwrap();
                     if let Err(e) = launch(job, fd) {

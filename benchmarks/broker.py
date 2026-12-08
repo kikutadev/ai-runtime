@@ -94,6 +94,19 @@ def broker_batch(path, commands, classes=None):
     return wall, [Path(job["stdout"]).read_bytes() for job in done], done
 
 
+def peak_parallel(jobs):
+    """Count overlapping broker-observed [start, end) lifetimes."""
+    if not jobs or any(j.get("started_us") is None or j.get("ended_us") is None for j in jobs):
+        return None
+    events = [(j["started_us"], 1) for j in jobs if j["started_us"] < j["ended_us"]]
+    events += [(j["ended_us"], -1) for j in jobs if j["started_us"] < j["ended_us"]]
+    active = peak = 0
+    for _, delta in sorted(events):
+        active += delta
+        peak = max(peak, active)
+    return peak
+
+
 def distribution(values):
     ordered = sorted(values)
     return {"median_ms": statistics.median(values),
@@ -107,7 +120,14 @@ def main():
     p.add_argument("--probe", type=Path)
     p.add_argument("--repeats", type=int, default=5)
     p.add_argument("--memory-first", action="store_true", help="compare unmeasured groups under the same memory budget")
+    p.add_argument("--jobs", type=int, default=6, choices=range(2,9),
+                   help="number of alternating jobs")
+    p.add_argument("--memory-first-budget-mib", type=int,
+                   help="override the memory-first group budget only")
+    p.add_argument("--reserve-free-mib", type=int, default=1024)
     args = p.parse_args()
+    if args.reserve_free_mib < 0 or (args.memory_first_budget_mib is not None and args.memory_first_budget_mib < 1):
+        p.error("invalid memory budget or reserve")
     if not 3 <= args.repeats <= 20:
         p.error("repeats must be 3..20")
     runtime = str(args.runtime.resolve(strict=True))
@@ -144,14 +164,17 @@ def main():
         policy = {"memory_budget_mib": 200, "profiles": profiles,
                   "groups": [{"classes": ["long", "short"], "wall_ms": 400}]}
         classes = ["long", "short", "short", "short", "long", "short"]
+    classes = (classes * ((args.jobs + len(classes) - 1)//len(classes)))[:args.jobs]
     workload = [commands[k] for k in classes]
     from contextlib import ExitStack
     with ExitStack() as stack:
         serial, env, proc = stack.enter_context(server(runtime))
         profiled, _, _ = stack.enter_context(server(runtime, policy))
         if args.memory_first:
-            memory_policy = {**policy, "admission": "memory_first", "max_gpu_jobs": 6,
-                             "reserve_free_mib": 1024, "groups": []}
+            memory_policy = {**policy, "admission": "memory_first", "max_gpu_jobs": args.jobs,
+                             "reserve_free_mib": args.reserve_free_mib, "groups": []}
+            if args.memory_first_budget_mib is not None:
+                memory_policy["memory_budget_mib"] = args.memory_first_budget_mib
             memory_first, _, _ = stack.enter_context(server(runtime, memory_policy))
         ipc = []
         cli = []
@@ -184,6 +207,7 @@ def main():
                 max_error = max(json.loads(out)["max_abs_error"] for out in outputs) if args.probe else None
                 results[mode].append({"wall_ms": wall, "max_error": max_error,
                                       "queue_ms": [j["queue_ms"] for j in jobs] if jobs else None,
+                                      "peak_parallel": peak_parallel(jobs),
                                       "gpu_before": pre["gpu_busy_pct"], "gpu_after": post["gpu_busy_pct"],
                                       "free_before_bytes": pre.get("memory_free_bytes"),
                                       "free_after_bytes": post.get("memory_free_bytes"),

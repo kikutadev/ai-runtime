@@ -451,9 +451,24 @@ fn memory_first_runs_four_unmeasured_jobs_and_blocks_fifth() {
     let fifth = b.submit(&["--class", "a", "--", "/usr/bin/true"]);
     assert_eq!(b.get(&["job", &fifth])["state"], "queued");
     fs::write(marker, b"").unwrap();
-    for id in &ids {
-        assert_eq!(b.get(&["wait", id])["state"], "succeeded");
+    let done: Vec<_> = ids.iter().map(|id| b.get(&["wait", id])).collect();
+    for row in &done {
+        assert_eq!(row["state"], "succeeded");
+        assert!(row["submitted_us"].as_u64().unwrap() <= row["started_us"].as_u64().unwrap());
     }
-    assert_eq!(b.get(&["wait", &fifth])["state"], "succeeded");
+    let last_start = done
+        .iter()
+        .map(|r| r["started_us"].as_u64().unwrap())
+        .max()
+        .unwrap();
+    let first_end = done
+        .iter()
+        .map(|r| r["ended_us"].as_u64().unwrap())
+        .min()
+        .unwrap();
+    assert!(last_start < first_end);
+    let fifth = b.get(&["wait", &fifth]);
+    assert_eq!(fifth["state"], "succeeded");
+    assert!(fifth["started_us"].as_u64().unwrap() >= first_end);
     b.shutdown();
 }

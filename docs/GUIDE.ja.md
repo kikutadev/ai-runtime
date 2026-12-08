@@ -135,7 +135,7 @@ target/release/ai-runtime submit --class example -- /usr/bin/true
 }
 ```
 
-`serve --policy profile.json` と `submit --class example -- ENGINE ...` で使います。クラス指定なしは単独実行です。通常の run/ai-run にはまだ自動適用されません。空きページ、申告予算、メモリ圧力は実メモリの予約や性能保証ではありません。空きメモリの履歴は successful_start_free_memory_bytes と successful_min_free_memory_bytes で確認できます。
+`serve --policy profile.json` と `submit --class example -- ENGINE ...` で使います。クラス指定なしは単独実行です。通常の run/ai-run にはまだ自動適用されません。グループ開始時または現在の空きページに全ジョブのピーク見積と予備容量が収まるか、現在の空きページに追加候補が収まるかを別々に確認します。swap がグループ開始時より増えた場合や圧力が正常でない場合、追加だけを抑制します。空きページ、申告予算、メモリ圧力は実メモリの予約や性能保証ではありません。空きメモリの履歴は successful_start_free_memory_bytes と successful_min_free_memory_bytes で確認できます。
 
 IPC・常駐 RSS・ジョブ実行時間を比較するには、次のコマンドを使います。
 
@@ -144,7 +144,7 @@ python3 benchmarks/broker.py --runtime target/release/ai-runtime --repeats 5
 python3 benchmarks/broker.py --runtime target/release/ai-runtime --probe target/benchmarks/metal-probe --repeats 5
 ```
 
-前者は sleep による制御試験、後者は実 Metal カーネルによる試験です。AI 推論性能の測定ではありません。
+前者は sleep による制御試験、後者は実 Metal カーネルによる試験です。AI 推論性能の測定ではありません。 最大8件を比較する場合は `--jobs 8 --memory-first-budget-mib 2048 --reserve-free-mib 512` を追加できます（小さな合成負荷向けの例）。peak_parallel は broker の共通 monotonic 時刻から計算した子プロセスの最大重複数で、GPU 同時演算数ではありません。
 
 ## GPU工程単位の協調（実験機能）
 

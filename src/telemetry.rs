@@ -127,6 +127,12 @@ pub fn free_memory_bytes() -> Option<u64> {
     let page_size = u64::try_from(page_size).ok().filter(|size| *size > 0)?;
     u64::from(stats.free_count).checked_mul(page_size)
 }
+pub fn memory_headroom() -> Option<crate::planner::MemoryHeadroom> {
+    Some(crate::planner::MemoryHeadroom {
+        free_mib: free_memory_bytes()? / (1024 * 1024),
+        swap_bytes: sysctl::<libc::xsw_usage>(c"vm.swapusage")?.xsu_used,
+    })
+}
 fn cpu_ticks() -> Option<[u32; 4]> {
     let host = unsafe { mach_host_self() };
     let mut ticks = [0u32; 4];

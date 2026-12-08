@@ -86,6 +86,13 @@ fn default_reserve_mib() -> u64 {
     1024
 }
 
+/// Host-wide observations, not per-process allocation accounting.
+#[derive(Clone, Copy)]
+pub struct MemoryHeadroom {
+    pub free_mib: u64,
+    pub swap_bytes: u64,
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Policy {
@@ -147,7 +154,12 @@ impl Policy {
         }
     }
     /// Additional GPU admission; classes end with the waiting candidate.
-    pub fn allows(&self, classes: &[&str], free_mib: Option<u64>) -> bool {
+    pub fn allows(
+        &self,
+        classes: &[&str],
+        initial: Option<MemoryHeadroom>,
+        current: Option<MemoryHeadroom>,
+    ) -> bool {
         if classes.is_empty() || classes.len() > self.max_gpu_jobs {
             return false;
         }
@@ -171,14 +183,25 @@ impl Policy {
             };
             total = next;
         }
-        // The static budget covers all managed GPU jobs (including future
-        // allocations). Free pages are a second, conservative live check for
-        // the candidate, not a promise that other processes cannot allocate.
+        let (Some(initial), Some(current)) = (initial, current) else {
+            return false;
+        };
+        // A job may not have allocated its peak yet. Reserve the sum of
+        // concurrent peaks against the pre-launch observation, rather than
+        // repeatedly treating the same unallocated pages as free.
+        // If more memory has since become free, allow expansion only when
+        // the current observation can cover the entire concurrent group.
+        let cohort_free = initial.free_mib.max(current.free_mib);
+        let Some(total_with_reserve) = total.checked_add(self.reserve_free_mib) else {
+            return false;
+        };
+        let Some(candidate_with_reserve) = candidate_peak.checked_add(self.reserve_free_mib) else {
+            return false;
+        };
         total <= self.memory_budget_mib
-            && candidate_peak
-                .checked_add(self.reserve_free_mib)
-                .zip(free_mib)
-                .is_some_and(|(need, free)| free >= need)
+            && total_with_reserve <= cohort_free
+            && candidate_with_reserve <= current.free_mib
+            && current.swap_bytes <= initial.swap_bytes
     }
 }
 fn eligible_classes(
@@ -410,15 +433,34 @@ mod tests {
         }"#,
         )
         .unwrap();
-        assert!(p.allows(&["a", "a", "a", "a"], Some(150)));
-        assert!(!p.allows(&["a", "a", "a", "a", "a"], Some(1000)));
-        assert!(!p.allows(&["a", "a"], Some(149)));
-        assert!(!p.allows(&["a", "a"], None));
-        assert!(!p.allows(&["a", "unknown"], Some(1000)));
+        let sample = |free_mib, swap_bytes| {
+            Some(MemoryHeadroom {
+                free_mib,
+                swap_bytes,
+            })
+        };
+        assert!(p.allows(&["a", "a", "a", "a"], sample(450, 10), sample(150, 10)));
+        assert!(!p.allows(
+            &["a", "a", "a", "a", "a"],
+            sample(1000, 10),
+            sample(1000, 10)
+        ));
+        assert!(!p.allows(&["a", "a"], sample(450, 10), sample(149, 10)));
+        assert!(!p.allows(&["a", "a"], None, sample(1000, 10)));
+        assert!(!p.allows(&["a", "a"], sample(450, 10), None));
+        assert!(!p.allows(&["a", "unknown"], sample(1000, 10), sample(1000, 10)));
+        // Three jobs still see the same free pages before allocating. Only
+        // two can fit in the observed pre-launch headroom.
+        assert!(p.allows(&["a", "a"], sample(250, 10), sample(250, 10)));
+        assert!(!p.allows(&["a", "a", "a"], sample(250, 10), sample(250, 10)));
+        // Recovered external memory may expand the group.
+        assert!(p.allows(&["a", "a", "a"], sample(250, 10), sample(350, 10)));
+        // A pre-existing swap allocation is fine, growth blocks additions.
+        assert!(!p.allows(&["a", "a"], sample(450, 10), sample(450, 11)));
         p.memory_budget_mib = 399;
-        assert!(!p.allows(&["a", "a", "a", "a"], Some(1000)));
+        assert!(!p.allows(&["a", "a", "a", "a"], sample(1000, 10), sample(1000, 10)));
         p.admission = Admission::Measured;
-        assert!(!p.allows(&["a", "a"], Some(1000)));
+        assert!(!p.allows(&["a", "a"], None, None));
     }
 
     #[test]
