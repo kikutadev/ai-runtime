@@ -1,5 +1,6 @@
 """Regression tests for release times and completion metrics (no GPU)."""
 from pathlib import Path
+import hashlib
 import sys
 import tempfile
 import unittest
@@ -26,6 +27,7 @@ class EngineBenchmarkTest(unittest.TestCase):
         parallel = {r["id"]: r for r in results["parallel"]["jobs"]}
         self.assertGreaterEqual(parallel["short"]["launch_ms"], 50)
         self.assertGreaterEqual(serial["short"]["launch_ms"], serial["long"]["completed_ms"])
+        self.assertEqual(serial["short"]["sha256"], hashlib.sha256(b"short").hexdigest())
         self.assertEqual(serial["short"]["sha256"], parallel["short"]["sha256"])
         for result in results.values():
             self.assertEqual(result["makespan_ms"], max(r["completed_ms"] for r in result["jobs"]))

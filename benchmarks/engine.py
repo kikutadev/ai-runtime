@@ -79,8 +79,11 @@ def run_case(runtime, jobs, root, mode, timeout):
         row["artifact_bytes"] = artifact.stat().st_size
         if row["artifact_bytes"] == 0:
             raise RuntimeError("empty artifact")
+        digest = hashlib.sha256()
         with artifact.open("rb") as stream:
-            row["sha256"] = hashlib.file_digest(stream, "sha256").hexdigest()
+            for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                digest.update(chunk)
+        row["sha256"] = digest.hexdigest()
     return {"wall_ms_including_hash": (time.perf_counter()-start)*1000,
             "makespan_ms": max(row["completed_ms"] for row in rows), "jobs": rows}
 
