@@ -5,6 +5,7 @@ edition = "2024"
 rust-version = "1.89"
 description = "Resource-aware local AI execution broker"
 license = "MIT"
+repository = "https://github.com/kikutadev/ai-runtime"
 readme = "README.md"
 keywords = ["metal", "apple-silicon", "scheduler", "inference"]
 include = ["Cargo.toml", "Cargo.lock", "LICENSE", "README*.md", "CONTRIBUTING.md", "src/**", "tests/**", "include/**", "benchmarks/*.py", "benchmarks/*.swift", "docs/**"]

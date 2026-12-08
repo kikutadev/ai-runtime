@@ -4,7 +4,7 @@
 
 画像生成、動画生成、LLMを同じMacで動かすとき、別々の推論エンジンがGPUを奪い合う問題を抑える。既存のエンジン・モデル・生成設定はそのまま使える。
 
-[English](README.md) · [技術ガイド](docs/GUIDE.ja.md) · [MIT License](LICENSE)
+[English](README.md) · [技術ガイド](docs/GUIDE.ja.md) · [開発参加](CONTRIBUTING.md) · [MIT License](LICENSE)
 
 ![画像生成・テキストエンコード・CPU専用タスクを実行したbrokerの実測タイムライン](docs/assets/queue-demo.gif)
 

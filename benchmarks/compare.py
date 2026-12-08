@@ -12,11 +12,12 @@ import tempfile
 import time
 
 
-def run_job(job, runtime, env, supervise=False):
+def run_job(job, runtime, env, supervise=False, record=False):
     argv = job["argv"]
     if runtime:
         argv = [str(runtime), "run", "--resource", job["resource"],
-                *(["--supervise"] if supervise else []), "--", *argv]
+                *(["--supervise"] if supervise else []),
+                *(["--record", "launch-probe"] if record else []), "--", *argv]
     start = time.perf_counter()
     result = subprocess.run(argv, env=env,
                             stdout=subprocess.PIPE if job.get("metal_probe") else subprocess.DEVNULL,
@@ -76,13 +77,14 @@ def main():
     with tempfile.TemporaryDirectory(prefix="ai-runtime-bench-") as state:
         env = {**os.environ, "AI_RUNTIME_STATE_DIR": state}
         subprocess.run([str(runtime), "status"], env=env, check=True, stdout=subprocess.DEVNULL)
-        launch = {"direct": [], "broker": [], "supervisor": []}
+        launch = {"direct": [], "broker": [], "supervisor": [], "recorded": []}
         job = {"argv": ["/usr/bin/true"], "resource": "gpu"}
         for _ in range(args.launch_repeats):
             modes = list(launch)
             rng.shuffle(modes)
             for mode in modes:
-                result = run_job(job, runtime if mode in ("broker", "supervisor") else None, env, mode == "supervisor")
+                result = run_job(job, runtime if mode != "direct" else None, env,
+                                 mode == "supervisor", mode == "recorded")
                 if result["exit_code"]:
                     raise RuntimeError("launch benchmark failed")
                 launch[mode].append(result["elapsed_ms"])
@@ -97,7 +99,7 @@ def main():
               "launch_repeats": args.launch_repeats, "batch_repeats": args.repeats,
               "launch_median_ms": launch_medians,
               "launch_delta_ms": {mode: launch_medians[mode] - launch_medians["direct"]
-                                  for mode in ("broker", "supervisor")},
+                                  for mode in ("broker", "supervisor", "recorded")},
               "launch_samples_ms": launch,
               "batch_median_ms": {mode: statistics.median(s["wall_ms"] for s in values)
                                   for mode, values in samples.items()},

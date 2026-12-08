@@ -4,7 +4,7 @@
 
 Run image generation, video generation and local LLMs on the same Mac without letting independent inference processes compete blindly for the GPU. Keep your existing engines, models and settings.
 
-[日本語](README.ja.md) · [Technical guide (日本語)](docs/GUIDE.ja.md) · [MIT License](LICENSE)
+[日本語](README.ja.md) · [Technical guide (日本語)](docs/GUIDE.ja.md) · [Contributing](CONTRIBUTING.md) · [MIT License](LICENSE)
 
 ![Recorded queue replay: image generation, text encoding, and a CPU-only control job on the same Mac](docs/assets/queue-demo.gif)
 
