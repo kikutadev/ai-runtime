@@ -784,4 +784,53 @@ fn interference_uses_isolated_pairs_and_matched_solo_baselines() {
     let report = s.history();
     let staggered = &report["insights"]["interference"]["staggered_pairs"][0];
     assert_eq!(staggered["follower_response_observed_runs"], 2);
+    // Repeated homogeneous cohorts are a distinct throughput view.
+    for i in 0..3 {
+        for n in [2u64, 3, 4] {
+            let start = 200000 + i * 20000 + n * 3000;
+            for j in 0..n {
+                put(
+                    &format!("cohort-{i}-{n}-{j}.json"),
+                    "a",
+                    start + j * 10,
+                    1000 + n * 100,
+                    n,
+                    "test-revision",
+                    10,
+                );
+            }
+        }
+    }
+    // A rolling cohort with three records but at most two simultaneous jobs
+    // must not be mistaken for an isolated triple.
+    put("rolling-a.json", "a", 300000, 1000, 2, "test-revision", 10);
+    put("rolling-b.json", "a", 300500, 1000, 2, "test-revision", 10);
+    put("rolling-c.json", "a", 301100, 1000, 2, "test-revision", 10);
+    let report = s.history();
+    let rows = report["insights"]["interference"]["homogeneous_cohorts"]
+        .as_array()
+        .unwrap();
+    let find = |n: u64| {
+        rows.iter()
+            .find(|r| {
+                r["label"] == "a"
+                    && r["runtime_revision"] == "test-revision"
+                    && r["start_gpu_band"] == "low_0_20"
+                    && r["concurrency"] == n
+            })
+            .unwrap()
+    };
+    assert_eq!(find(2)["clean_cohorts"], 3);
+    assert_eq!(find(3)["clean_cohorts"], 3);
+    assert_eq!(find(4)["clean_cohorts"], 3);
+    assert_eq!(find(4)["median_wall_ms"], 1430);
+    assert_eq!(find(4)["best_smaller_concurrency"], 3);
+    assert!(
+        (find(4)["throughput_ratio_vs_best_smaller"]
+            .as_f64()
+            .unwrap()
+            - (4.0 / 1430.0) / (3.0 / 1320.0))
+            .abs()
+            < 1e-9
+    );
 }

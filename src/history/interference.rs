@@ -1,4 +1,4 @@
-//! Reconstruct isolated two-job cohorts from existing broker records.
+//! Reconstruct isolated cohorts from existing broker records.
 //! Wall clocks are checked against the per-job monotonic duration; these
 //! measurements are observational, not a causal interference estimate.
 use super::{Record, calibration::clean_memory, valid_label};
@@ -88,6 +88,27 @@ struct StaggeredReport {
     observed_leader_slowdown: Option<f64>,
 }
 
+#[derive(Default)]
+struct CohortEvidence {
+    total: usize,
+    clean_wall: Vec<u64>,
+}
+
+#[derive(Serialize)]
+struct HomogeneousReport {
+    label: String,
+    runtime_version: String,
+    runtime_revision: String,
+    start_gpu_band: &'static str,
+    concurrency: usize,
+    cohorts: usize,
+    clean_cohorts: usize,
+    median_wall_ms: Option<u64>,
+    observed_jobs_per_second: Option<f64>,
+    best_smaller_concurrency: Option<usize>,
+    throughput_ratio_vs_best_smaller: Option<f64>,
+}
+
 #[derive(Default, Serialize)]
 pub(super) struct Report {
     rejected_records: u64,
@@ -95,6 +116,7 @@ pub(super) struct Report {
     isolated_solo_runs: u64,
     pairs: Vec<PairReport>,
     staggered_pairs: Vec<StaggeredReport>,
+    homogeneous_cohorts: Vec<HomogeneousReport>,
 }
 
 fn band(r: &Record) -> u8 {
@@ -181,6 +203,7 @@ impl Interference {
         let mut solo = BTreeMap::<SoloKey, Vec<u64>>::new();
         let mut pairs = BTreeMap::<PairKey, PairEvidence>::new();
         let mut staggered = BTreeMap::<PairKey, StaggeredEvidence>::new();
+        let mut homogeneous = BTreeMap::<(SoloKey, usize), CohortEvidence>::new();
         for ((_, _, revision), mut runs) in self.sessions {
             runs.sort_unstable_by_key(|r| (r.start, r.end));
             let mut i = 0;
@@ -195,6 +218,30 @@ impl Interference {
                 i = j;
                 if !cohort.iter().all(|r| r.in_window) {
                     continue;
+                }
+                let first = &cohort[0];
+                let n = cohort.len();
+                let start_gap = cohort[n - 1].start - first.start;
+                let shortest = cohort.iter().map(|r| r.duration).min().unwrap();
+                let full_overlap = cohort.iter().all(|r| r.end > cohort[n - 1].start);
+                let same_class = (1..=8).contains(&n)
+                    && valid_label(&first.label)
+                    && first.label != "unclassified"
+                    && end != u64::MAX
+                    && full_overlap
+                    && start_gap <= 100
+                    && start_gap <= shortest / 10
+                    && cohort
+                        .iter()
+                        .all(|r| r.label == first.label && r.peak == Some(n));
+                if same_class {
+                    let e = homogeneous
+                        .entry(((revision.clone(), first.label.clone(), first.band), n))
+                        .or_default();
+                    e.total += 1;
+                    if first.band < 3 && cohort.iter().all(|r| r.clean) {
+                        e.clean_wall.push(end - first.start);
+                    }
                 }
                 match cohort {
                     [a] if a.clean && a.peak == Some(1) && a.band < 3 => {
@@ -256,7 +303,9 @@ impl Interference {
                         }
                     }
                     _ => {
-                        report.other_cohorts += 1;
+                        if !same_class {
+                            report.other_cohorts += 1;
+                        }
                     }
                 }
             }
@@ -327,6 +376,43 @@ impl Interference {
                 clean_leader_solo_runs: solo_count,
                 median_leader_solo_ms: solo_ms,
                 observed_leader_slowdown: slowdown,
+            });
+        }
+        // The map is ordered by class/revision/load then ascending count.
+        // Only repeated, entirely clean cohorts contribute a comparison.
+        let mut best = BTreeMap::<SoloKey, (usize, f64)>::new();
+        for ((key, n), mut e) in homogeneous {
+            let clean = e.clean_wall.len();
+            let wall = median_optional(&mut e.clean_wall);
+            let rate = wall
+                .filter(|&ms| ms > 0)
+                .map(|ms| n as f64 * 1000.0 / ms as f64);
+            let eligible = clean >= 3 && clean == e.total;
+            let baseline = best.get(&key).copied();
+            let ratio = if eligible {
+                rate.zip(baseline).map(|(r, (_, b))| r / b)
+            } else {
+                None
+            };
+            if eligible
+                && let Some(r) = rate
+                && baseline.is_none_or(|(_, b)| r > b)
+            {
+                best.insert(key.clone(), (n, r));
+            }
+            let ((version, revision), label, band) = key;
+            report.homogeneous_cohorts.push(HomogeneousReport {
+                label,
+                runtime_version: version,
+                runtime_revision: revision,
+                start_gpu_band: band_name(band),
+                concurrency: n,
+                cohorts: e.total,
+                clean_cohorts: clean,
+                median_wall_ms: wall,
+                observed_jobs_per_second: rate,
+                best_smaller_concurrency: baseline.map(|(n, _)| n),
+                throughput_ratio_vs_best_smaller: ratio,
             });
         }
         report
