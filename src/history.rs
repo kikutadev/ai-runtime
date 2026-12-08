@@ -2,6 +2,7 @@
 //! environment, prompts, or output. Atomic replacement makes incomplete runs
 //! distinguishable from completed ones.
 use crate::telemetry::{Sampler, Snapshot};
+mod queue_overlap;
 mod report;
 pub use report::report;
 use serde::{Deserialize, Serialize};

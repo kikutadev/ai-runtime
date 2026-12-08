@@ -465,3 +465,77 @@ fn reservation_evidence_distinguishes_missing_failure_and_changed_budget() {
         1
     );
 }
+
+#[test]
+fn queue_overlap_includes_earlier_foreground_and_excludes_unfinished() {
+    let s = Scratch::new();
+    assert!(
+        s.cmd()
+            .args([
+                "run",
+                "--resource",
+                "cpu",
+                "--record",
+                "fixture",
+                "--",
+                "/usr/bin/true"
+            ])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let dir = s.0.join("history");
+    let mut template = s.records().pop().unwrap();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    let cutoff = now - 3_600_000;
+    template["resource"] = "gpu".into();
+    template["source"] = "foreground".into();
+    template["label"] = "holder".into();
+    template["submitted_unix_ms"] = (cutoff - 1000).into();
+    template["started_unix_ms"] = (cutoff - 1000).into();
+    template["finished_unix_ms"] = (cutoff + 1000).into();
+    template["queue_ms"] = 0.into();
+    template["run_ms"] = 2000.into();
+    fs::write(
+        dir.join("holder.json"),
+        serde_json::to_vec(&template).unwrap(),
+    )
+    .unwrap();
+    let mut waiter = template.clone();
+    waiter["source"] = "broker".into();
+    waiter["label"] = "waiter".into();
+    waiter["submitted_unix_ms"] = (cutoff + 500).into();
+    waiter["started_unix_ms"] = (cutoff + 1500).into();
+    waiter["finished_unix_ms"] = (cutoff + 1600).into();
+    waiter["queue_ms"] = 1000.into();
+    waiter["run_ms"] = 100.into();
+    fs::write(
+        dir.join("waiter.json"),
+        serde_json::to_vec(&waiter).unwrap(),
+    )
+    .unwrap();
+    waiter["state"] = "running".into();
+    waiter["source"] = "foreground".into();
+    fs::write(
+        dir.join("unfinished.json"),
+        serde_json::to_vec(&waiter).unwrap(),
+    )
+    .unwrap();
+    let out = s
+        .cmd()
+        .args(["history", "--since-hours", "1"])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let overlap = &report["insights"]["foreground_queue_overlap"];
+    assert_eq!(overlap["wait_records"], 1);
+    assert_eq!(overlap["foreground_run_records"], 1);
+    assert_eq!(overlap["wait_interval_ms"], 1000);
+    assert_eq!(overlap["single_foreground_overlap_ms"], 500);
+    assert_eq!(overlap["no_recorded_foreground_overlap_ms"], 500);
+    assert_eq!(overlap["top_foreground_runs"][0]["label"], "holder");
+}

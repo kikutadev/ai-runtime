@@ -116,6 +116,7 @@ pub fn report(root: &Path, since_hours: Option<u64>) -> io::Result<()> {
     let dir = directory(root)?;
     let mut groups = BTreeMap::<(String, String, String, String, Option<String>), Summary>::new();
     let mut unreadable = 0;
+    let mut overlap = super::queue_overlap::QueueOverlap::default();
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
         if entry.path().extension().and_then(|e| e.to_str()) != Some("json") {
@@ -140,6 +141,7 @@ pub fn report(root: &Path, since_hours: Option<u64>) -> io::Result<()> {
             unreadable += 1;
             continue;
         }
+        overlap.observe(&r, cutoff);
         if cutoff.is_some_and(|c| r.submitted_unix_ms < c) {
             continue;
         }
@@ -477,7 +479,8 @@ pub fn report(root: &Path, since_hours: Option<u64>) -> io::Result<()> {
         "top_wait_groups":top_wait_groups,
         "successful_pressure_events":pressure_runs,
         "successful_memory_risk_groups":risk_groups,
-        "reservation_exceeded_groups": reservation_exceeded_groups
+        "reservation_exceeded_groups": reservation_exceeded_groups,
+        "foreground_queue_overlap": overlap.summarize()
     });
     println!(
         "{}",
