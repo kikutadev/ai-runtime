@@ -188,5 +188,11 @@
     "stopped_reason": "unexpected_broker_jobs",
     "prior_attempt_stopped_reason": "memory_pressure_or_low_free",
     "engine_revision": "15a52a1"
+  },
+  "vae_only_smoke": {
+    "completed": false,
+    "reason": "memory_pressure_or_low_free",
+    "observed_free_bytes": 364920832,
+    "required_free_bytes": 536870912
   }
 }
