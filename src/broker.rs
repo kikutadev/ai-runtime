@@ -153,7 +153,7 @@ fn same_user(stream: &UnixStream) -> bool {
         libc::getpeereid(stream.as_raw_fd(), &mut uid, &mut gid) == 0 && uid == libc::geteuid()
     }
 }
-fn client(request: Request) -> io::Result<Value> {
+fn request_stream(request: &Request) -> io::Result<UnixStream> {
     let mut stream = UnixStream::connect(state_dir()?.join(SOCKET))?;
     if !same_user(&stream) {
         return Err(invalid("unexpected broker user"));
@@ -162,8 +162,11 @@ fn client(request: Request) -> io::Result<Value> {
     if !matches!(request, Request::Wait { .. }) {
         stream.set_read_timeout(Some(Duration::from_secs(5)))?;
     }
-    send_frame(&mut stream, &request)?;
-    let response: Value = read_frame(&stream)?;
+    send_frame(&mut stream, request)?;
+    Ok(stream)
+}
+fn response(stream: &UnixStream) -> io::Result<Value> {
+    let response: Value = read_frame(stream)?;
     if response["ok"] == true {
         Ok(response["result"].clone())
     } else {
@@ -171,6 +174,9 @@ fn client(request: Request) -> io::Result<Value> {
             response["error"].as_str().unwrap_or("broker error"),
         ))
     }
+}
+fn client(request: Request) -> io::Result<Value> {
+    response(&request_stream(&request)?)
 }
 
 pub fn command(action: &str, args: Vec<std::ffi::OsString>) -> io::Result<u8> {
@@ -293,6 +299,12 @@ static DISPATCH_SIGNAL: AtomicI32 = AtomicI32::new(0);
 extern "C" fn dispatch_signal(sig: i32) {
     DISPATCH_SIGNAL.store(sig, Ordering::Relaxed);
 }
+fn terminal_row(row: &Value) -> bool {
+    matches!(
+        row["state"].as_str(),
+        Some("succeeded" | "failed" | "cancelled")
+    )
+}
 fn dispatch(request: Request) -> io::Result<u8> {
     let mut signals = SignalGuard(Vec::new());
     for sig in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
@@ -311,21 +323,57 @@ fn dispatch(request: Request) -> io::Result<u8> {
     let id = row["id"]
         .as_u64()
         .ok_or_else(|| invalid("missing job id"))?;
-    let mut cancelled = false;
-    loop {
-        if matches!(
-            row["state"].as_str(),
-            Some("succeeded" | "failed" | "cancelled")
-        ) {
-            break;
+    if !terminal_row(&row) {
+        let mut cancelled = false;
+        // One pending Wait instead of repeatedly asking the broker for Job.
+        // Poll only this local FD so signals can still request cancellation.
+        // The broker's wait capacity is bounded; retain a polling fallback
+        // for saturation without ever resubmitting the command.
+        let stream = request_stream(&Request::Wait { id })?;
+        loop {
+            if !cancelled && DISPATCH_SIGNAL.load(Ordering::Relaxed) != 0 {
+                client(Request::Cancel { id })?;
+                cancelled = true;
+            }
+            let mut fd = libc::pollfd {
+                fd: stream.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            let ready = unsafe { libc::poll(&mut fd, 1, 200) };
+            if ready < 0 {
+                let e = io::Error::last_os_error();
+                if e.kind() == io::ErrorKind::Interrupted {
+                    continue;
+                }
+                return Err(io::Error::other(format!("dispatch poll: {e}")));
+            }
+            if ready == 0 {
+                continue;
+            }
+            match response(&stream) {
+                Ok(result) => {
+                    row = result;
+                    break;
+                }
+                Err(e) if e.to_string() == "too many outstanding waits" => {
+                    drop(stream);
+                    loop {
+                        if !cancelled && DISPATCH_SIGNAL.load(Ordering::Relaxed) != 0 {
+                            client(Request::Cancel { id })?;
+                            cancelled = true;
+                        }
+                        row = client(Request::Job { id })?;
+                        if terminal_row(&row) {
+                            break;
+                        }
+                        std::thread::sleep(Duration::from_millis(200));
+                    }
+                    break;
+                }
+                Err(e) => return Err(e),
+            }
         }
-        if !cancelled && DISPATCH_SIGNAL.load(Ordering::Relaxed) != 0 {
-            row = client(Request::Cancel { id })?;
-            cancelled = true;
-            continue;
-        }
-        std::thread::sleep(Duration::from_millis(100));
-        row = client(Request::Job { id })?;
     }
     for (key, mut dest) in [
         ("stdout", Box::new(io::stdout().lock()) as Box<dyn Write>),
@@ -440,11 +488,11 @@ impl Job {
                 eprintln!("ai-runtime: could not finalize broker record: {e}");
             }
         }
-        self.argv.clear();
-        self.cwd.clear();
+        self.argv = Vec::new();
+        self.cwd = PathBuf::new();
         self.environment = None;
         let value = ok(self.view());
-        for waiter in self.waiters.drain(..) {
+        for waiter in std::mem::take(&mut self.waiters) {
             let _ = waiter.send(value.clone());
         }
     }
