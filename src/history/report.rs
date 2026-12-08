@@ -188,6 +188,8 @@ struct Summary {
     run_ms: Vec<u64>,
     max_child_peak_rss_bytes: Option<u64>,
     max_system_gpu_allocated_bytes: Option<u64>,
+    max_system_gpu_tiler_busy_pct: Option<u64>,
+    max_system_gpu_renderer_busy_pct: Option<u64>,
     max_system_pressure_raw: Option<u32>,
     broker_evidence_runs: u64,
     backfilled_runs: u64,
@@ -491,6 +493,12 @@ pub fn report(root: &Path, since_hours: Option<u64>) -> io::Result<()> {
             s.max_system_gpu_allocated_bytes = s
                 .max_system_gpu_allocated_bytes
                 .max(a.max_gpu_allocated_bytes);
+            s.max_system_gpu_tiler_busy_pct = s
+                .max_system_gpu_tiler_busy_pct
+                .max(a.max_gpu_tiler_busy_pct);
+            s.max_system_gpu_renderer_busy_pct = s
+                .max_system_gpu_renderer_busy_pct
+                .max(a.max_gpu_renderer_busy_pct);
             s.max_system_pressure_raw = s.max_system_pressure_raw.max(a.max_pressure_raw);
             if a.max_pressure_raw.is_some_and(|v| v > 1) {
                 s.pressure_events += 1;
@@ -525,6 +533,8 @@ pub fn report(root: &Path, since_hours: Option<u64>) -> io::Result<()> {
             "successful_p95_run_ms": successful_p95,
             "max_child_peak_rss_bytes": s.max_child_peak_rss_bytes,
             "max_system_gpu_allocated_bytes": s.max_system_gpu_allocated_bytes,
+            "max_system_gpu_tiler_busy_pct":s.max_system_gpu_tiler_busy_pct,
+            "max_system_gpu_renderer_busy_pct":s.max_system_gpu_renderer_busy_pct,
             "max_system_pressure_raw": s.max_system_pressure_raw,
             "max_swap_growth_bytes": s.max_swap_growth_bytes,
             "pressure_events": s.pressure_events,

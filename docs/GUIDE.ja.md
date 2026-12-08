@@ -361,3 +361,5 @@ ai-runtime run --record qwen25-05b-q4km-128-metal -- \
 CPU限定の診断にはrunの--resource cpuとスクリプトの--cpuを両方指定します。固定入力・seed・greedy、warmupなしで生成し、completion.txtとcompletion.txt.metrics.jsonを作ります。後者はprompt/decodeの実測時間と回数、プロセス起動から最初の可視出力までの時間を含みます。最初の可視出力はpipe上の観測であり厳密なtoken callbackのTTFTではありません。brokerの待機時間も別に扱います。
 
 engine.pyのmanifestでは、LLMジョブのargvに上記スクリプトと--output {output}、suffixに.txt、numeric_metrics_suffixに.metrics.jsonを指定します。画像ジョブと同じmanifestに入れ、--modes broker_serial broker_parallel --repeats 3で比較します。数値sidecarは成果物ハッシュから除外し、中央値と観測数をモード別に集計します。live brokerで実並列になるには実測で校正済みの登録クラスが必要です。未登録クラスを使った比較は実並列数を確認してください。サブプロセスを持つラッパーはtime -lの親プロセスの値だけで予約を決めず、historyのツリー観測値を使用してください。
+
+GPU使用率が高い場合は `ai-runtime status` と `ai-runtime metrics --samples 12 --interval-ms 250` を比較してください。brokerにGPUジョブがなくても高い場合は外部負荷があり得ます。gpu_last_submission_process/PIDは直近送信元のヒントです。個別GPU時間の詳細計測には権限のある環境でpowermetricsの--samplers tasks --show-process-gpuやMetal System Traceを使用します。プロセス名だけで停止を判断しないでください。

@@ -56,6 +56,10 @@ struct Aggregate {
     cpu_busy_sum_pct: f64,
     max_cpu_busy_pct: Option<f64>,
     max_gpu_busy_pct: Option<u64>,
+    #[serde(default)]
+    max_gpu_tiler_busy_pct: Option<u64>,
+    #[serde(default)]
+    max_gpu_renderer_busy_pct: Option<u64>,
     max_gpu_allocated_bytes: Option<u64>,
     max_gpu_in_use_bytes: Option<u64>,
     max_pressure_raw: Option<u32>,
@@ -82,6 +86,9 @@ impl Aggregate {
             self.max_cpu_busy_pct = Some(self.max_cpu_busy_pct.map_or(v, |m| m.max(v)));
         }
         self.max_gpu_busy_pct = self.max_gpu_busy_pct.max(s.gpu_busy_pct);
+        self.max_gpu_tiler_busy_pct = self.max_gpu_tiler_busy_pct.max(s.gpu_tiler_busy_pct);
+        self.max_gpu_renderer_busy_pct =
+            self.max_gpu_renderer_busy_pct.max(s.gpu_renderer_busy_pct);
         self.max_gpu_allocated_bytes = self.max_gpu_allocated_bytes.max(s.gpu_allocated_bytes);
         self.max_gpu_in_use_bytes = self.max_gpu_in_use_bytes.max(s.gpu_in_use_bytes);
         self.max_pressure_raw = self.max_pressure_raw.max(s.memory_pressure_raw);
@@ -219,6 +226,10 @@ struct Record {
 #[derive(Clone, Serialize, Deserialize)]
 struct SnapshotRecord {
     gpu_busy_pct: Option<u64>,
+    #[serde(default)]
+    gpu_tiler_busy_pct: Option<u64>,
+    #[serde(default)]
+    gpu_renderer_busy_pct: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     gpu_allocated_bytes: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -238,6 +249,8 @@ impl From<Snapshot> for SnapshotRecord {
     fn from(s: Snapshot) -> Self {
         Self {
             gpu_busy_pct: s.gpu_busy_pct,
+            gpu_tiler_busy_pct: s.gpu_tiler_busy_pct,
+            gpu_renderer_busy_pct: s.gpu_renderer_busy_pct,
             gpu_allocated_bytes: s.gpu_allocated_bytes,
             gpu_in_use_bytes: s.gpu_in_use_bytes,
             memory_file_backed_bytes: s.memory_file_backed_bytes,

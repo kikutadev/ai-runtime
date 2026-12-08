@@ -63,37 +63,73 @@ impl Gpu {
         let service = unsafe { IOServiceGetMatchingService(0, matching) };
         (service != 0).then_some(Self(service))
     }
-    fn sample(&self) -> Option<(Option<u64>, Option<u64>, Option<u64>)> {
-        let key = OwnedCf::string(c"PerformanceStatistics")?;
+    fn dictionary(&self, name: &std::ffi::CStr) -> Option<OwnedCf> {
+        let key = OwnedCf::string(name)?;
         let value = unsafe { IORegistryEntryCreateCFProperty(self.0, key.0, std::ptr::null(), 0) };
         if value.is_null() {
             return None;
         }
         let dict = OwnedCf(value);
-        if unsafe { CFGetTypeID(dict.0) != CFDictionaryGetTypeID() } {
-            return None;
-        }
-        fn number(dict: Cf, key: &std::ffi::CStr) -> Option<u64> {
-            let key = OwnedCf::string(key)?;
-            let value = unsafe { CFDictionaryGetValue(dict, key.0) };
-            if value.is_null() || unsafe { CFGetTypeID(value) != CFNumberGetTypeID() } {
-                return None;
-            }
-            let mut result: i64 = 0;
-            let ok = unsafe { CFNumberGetValue(value, 4, (&mut result as *mut i64).cast()) };
-            if ok == 0 {
-                None
-            } else {
-                u64::try_from(result).ok()
-            }
-        }
-        Some((
-            number(dict.0, c"Device Utilization %").filter(|v| *v <= 100),
-            number(dict.0, c"Alloc system memory"),
-            number(dict.0, c"In use system memory"),
-        ))
+        (unsafe { CFGetTypeID(dict.0) == CFDictionaryGetTypeID() }).then_some(dict)
+    }
+
+    fn sample(&self) -> Option<GpuSample> {
+        let dict = self.dictionary(c"PerformanceStatistics")?;
+        let pct = |key| number(&dict, key).filter(|v| *v <= 100);
+        Some(GpuSample {
+            busy: pct(c"Device Utilization %"),
+            tiler: pct(c"Tiler Utilization %"),
+            renderer: pct(c"Renderer Utilization %"),
+            allocated: number(&dict, c"Alloc system memory"),
+            used: number(&dict, c"In use system memory"),
+        })
+    }
+
+    // Driver diagnostic hint, not a measurement of process GPU time.
+    fn last_submission_pid(&self) -> Option<i32> {
+        let dict = self.dictionary(c"AGCInfo")?;
+        i32::try_from(number(&dict, c"fLastSubmissionPID")?)
+            .ok()
+            .filter(|&pid| pid > 0)
     }
 }
+#[derive(Default)]
+struct GpuSample {
+    busy: Option<u64>,
+    tiler: Option<u64>,
+    renderer: Option<u64>,
+    allocated: Option<u64>,
+    used: Option<u64>,
+}
+
+fn number(dict: &OwnedCf, key: &std::ffi::CStr) -> Option<u64> {
+    let key = OwnedCf::string(key)?;
+    let value = unsafe { CFDictionaryGetValue(dict.0, key.0) };
+    if value.is_null() || unsafe { CFGetTypeID(value) != CFNumberGetTypeID() } {
+        return None;
+    }
+    let mut result: i64 = 0;
+    let ok = unsafe { CFNumberGetValue(value, 4, (&mut result as *mut i64).cast()) };
+    if ok == 0 {
+        None
+    } else {
+        u64::try_from(result).ok()
+    }
+}
+
+fn process_name(pid: i32) -> Option<String> {
+    let mut buf = [0u8; 256];
+    let n = unsafe { libc::proc_name(pid, buf.as_mut_ptr().cast(), buf.len() as u32) };
+    if n <= 0 {
+        return None;
+    }
+    let end = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
+    std::str::from_utf8(&buf[..end])
+        .ok()
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+}
+
 fn sysctl<T: Copy>(name: &std::ffi::CStr) -> Option<T> {
     let mut value = std::mem::MaybeUninit::<T>::uninit();
     let mut len = std::mem::size_of::<T>();
@@ -324,6 +360,8 @@ fn cpu_busy(previous: [u32; 4], current: [u32; 4]) -> Option<f64> {
 pub struct Snapshot {
     pub elapsed_ms: u128,
     pub gpu_busy_pct: Option<u64>,
+    pub gpu_tiler_busy_pct: Option<u64>,
+    pub gpu_renderer_busy_pct: Option<u64>,
     pub gpu_allocated_bytes: Option<u64>,
     pub gpu_in_use_bytes: Option<u64>,
     pub cpu_busy_pct: Option<f64>,
@@ -354,16 +392,18 @@ impl Sampler {
     }
     pub fn sample(&mut self) -> Snapshot {
         let start = Instant::now();
-        let (busy, allocated, used) = self.gpu.as_ref().and_then(Gpu::sample).unwrap_or_default();
+        let gpu = self.gpu.as_ref().and_then(Gpu::sample).unwrap_or_default();
         let ticks = cpu_ticks();
         let cpu = self.previous.zip(ticks).and_then(|(a, b)| cpu_busy(a, b));
         self.previous = ticks;
         let vm = vm_memory();
         Snapshot {
             elapsed_ms: self.start.elapsed().as_millis(),
-            gpu_busy_pct: busy,
-            gpu_allocated_bytes: allocated,
-            gpu_in_use_bytes: used,
+            gpu_busy_pct: gpu.busy,
+            gpu_tiler_busy_pct: gpu.tiler,
+            gpu_renderer_busy_pct: gpu.renderer,
+            gpu_allocated_bytes: gpu.allocated,
+            gpu_in_use_bytes: gpu.used,
             cpu_busy_pct: cpu,
             memory_total_bytes: self.mem,
             memory_free_bytes: vm.map(|m| m.free_bytes),
@@ -386,7 +426,12 @@ pub fn stream(samples: u32, interval_ms: u64) -> io::Result<()> {
     let mut out = stdout.lock();
     for i in 0..samples {
         let start = Instant::now();
-        serde_json::to_writer(&mut out, &sampler.sample())?;
+        let sample = sampler.sample();
+        let pid = sampler.gpu.as_ref().and_then(Gpu::last_submission_pid);
+        let mut row = serde_json::to_value(sample)?;
+        row["gpu_last_submission_pid"] = serde_json::json!(pid);
+        row["gpu_last_submission_process"] = serde_json::json!(pid.and_then(process_name));
+        serde_json::to_writer(&mut out, &row)?;
         writeln!(out)?;
         out.flush()?;
         if i + 1 < samples {

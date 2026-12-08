@@ -235,6 +235,11 @@ fn telemetry_streams_samples_without_requiring_gpu_counters() {
     for row in &rows {
         assert!(row.starts_with('{') && row.ends_with('}'));
         assert!(row.contains("\"gpu_busy_pct\":") && row.contains("\"sample_us\":"));
+        assert!(
+            row.contains("\"gpu_last_submission_pid\":")
+                && row.contains("\"gpu_tiler_busy_pct\":")
+                && row.contains("\"gpu_renderer_busy_pct\":")
+        );
     }
     assert!(rows[0].contains("\"cpu_busy_pct\":null"));
 }
