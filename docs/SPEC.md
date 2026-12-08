@@ -174,3 +174,11 @@ ai-runtime policy は実効プロファイルと現在のdrain状態を返しま
 ### 条件別の性能基準候補
 
 history の insights.interference.recent_contextual_cohorts は、同種独立コホートを実装版、ラベル、先頭の開始GPU負荷帯、全メンバーの最大読み込み量区分、実並列数で分類します。各区分の最新5組を終了時刻順に保持し、全件正常かつ3組以上、観測wallの最大が最小の1.25倍以内の場合だけ candidate_wall_ms を出します。正常の条件は従来のメモリ正常条件に加え、登録クラスとラベルの一致、完全なfootprint観測3回以上、予約以内です。読み込み区分には完全観測3回以上と終端から250ms以内の観測が必要です。欠測はunknownとして基準候補を出しません。読み込み量は事後の観測であり、開始時に予測できる状態ではありません。比較は同一区分の有効な小さい組とのみ行います。古いデータの利用を制限する場合は history --since-hours N を使用します。候補は診断用でpolicyを変更しません。
+
+### モデルファイルの常駐観測とbackfill見積
+
+macOSの`ai-runtime cache FILE [FILE...]` は1〜8ファイルを指定し、読み込み専用mmapとmincoreで各ファイル最大128ページを等間隔に観測します。ファイル内容は読み込まず、ページをpin・prefetchしません。ファイルサイズで重み付けした推定常駐バイトと観測ページ数、観測時間を返し、全ファイルを観測できない場合は非ゼロ終了します。ローカルの通常ファイルを対象とし、観測後はマッピングを解除します。結果は推定であり、キャッシュ保持・将来のI/O・実行時に参照する全ページを保証しません。
+
+任意の登録profileにcache_files（絶対パス、重複なし、最大8ファイル）を指定すると開始前の観測をbroker_evidence.cache_at_startに保存します。履歴にはパスを保存しません。historyのsuccessful_cache_at_startは正常終了の開始時常駐率区分（10%未満、10〜90%未満、90%以上）別の実行時間、観測時間、欠測を集計します。欠測を常駐0%として扱いません。
+
+任意のcache_timing（cold_solo_msはsolo_ms以上、warm_min_pctは1〜100）をcache_filesと共に指定すると、backfillだけでcoldの時間見積を考慮します。cold_solo_ms×1.5+250msが従来の見積窓と5秒上限に収まればその見積を使用します。収まらない場合、通常のwarm見積が収まる候補についてのみ、常駐率を観測して設定した閾値以上なら先行を許可します。欠測・閾値未満なら候補を見送ります。同一候補クラスは一回の探索で一回だけ観測します。通常のGPU受付、既存のメモリ判定、優先度、追越回数は変更しません。backfilled.cache_cost_basis（cold_boundまたはresident）とcache_at_selection、backfill_cache_vetoedを履歴に記録し、historyのbackfill_cache_vetoed_runsで件数を確認できます。cold_boundは時間の推定であって硬い上限ではありません。閾値は実測構成ごとに調整し、部分的に常駐したモデルを一律coldとはみなしません。

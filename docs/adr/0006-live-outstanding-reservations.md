@@ -58,3 +58,7 @@ footprint は正確な現在の物理占有量ではない。共有・圧縮・�
 ## 追補: 条件別の基準候補
 
 [NVIDIA Perf Analyzer](https://docs.nvidia.com/deeplearning/triton-inference-server/user-guide/docs/perf_analyzer/docs/benchmarking.html) の並列度別の処理能力・応答時間計測と、[Netflix Gradient2](https://github.com/Netflix/concurrency-limits/blob/main/README.md) の短期・長期傾向比較を参考にします。実GPUで約7GiB読み込みの有無による速度差を確認したため、同一開始GPU負荷帯と事後読み込み区分で直近の正常な反復を比較します。条件別基準は候補として出し、事後I/Oを事前の受付条件と混同せず、証拠不足の構成のpolicyを自動更新しません。
+
+## 追補: キャッシュの局所性を受付に利用する
+
+[ServerlessLLM (OSDI 2024)](https://www.usenix.org/conference/osdi24/presentation/fu) は重みの保存階層を考慮して起動時間を予測します。[Apple mincore](https://developer.apple.com/library/archive/documentation/System/Conceptual/ManPages_iPhoneOS/man2/mincore.2.html) はマップしたページの常駐状態を問い合わせます。Macでは複数GPUへの配置ではなく、既存のOSページキャッシュを観測し、モデルを新たに保持しない方式を採用します。P-Image conditionは重み全体の約82%の常駐で追加の大きな読み込みが観測されなかったため、100%の常駐や固定の全構成共通閾値を要求しません。キャッシュ常駐率から通常のメモリ受付を緩和せず、まずbackfillの時間見積だけに利用します。cold実績が少なく外部GPU負荷も非統制なので、全体の高速化やcoldの遅延防止は追加反復で検証します。
