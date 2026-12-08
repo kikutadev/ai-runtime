@@ -155,6 +155,8 @@ pub struct Policy {
     pub live_reservation_credit_pct: u8,
     #[serde(default)]
     pub queue_order: QueueOrder,
+    #[serde(default)]
+    pub backfill_max_jobs: u8,
     pub memory_budget_mib: u64,
     pub profiles: BTreeMap<String, Profile>,
     pub groups: Vec<Group>,
@@ -183,6 +185,11 @@ impl Policy {
             return Err(invalid(
                 "live_reservation_credit_pct requires memory_first and 0..50",
             ));
+        }
+        if policy.backfill_max_jobs > 8
+            || (policy.backfill_max_jobs > 0 && policy.admission != Admission::MemoryFirst)
+        {
+            return Err(invalid("backfill_max_jobs requires memory_first and 0..8"));
         }
         for (name, p) in &policy.profiles {
             if name.is_empty()

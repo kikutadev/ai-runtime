@@ -106,6 +106,10 @@ struct Summary {
     max_system_gpu_allocated_bytes: Option<u64>,
     max_system_pressure_raw: Option<u32>,
     broker_evidence_runs: u64,
+    backfilled_runs: u64,
+    bypassed_runs: u64,
+    bypassed_by_jobs: u64,
+    backfill_over_estimate_runs: u64,
     live_reservation_credit_runs: u64,
     max_live_reservation_credit_mib: Option<u64>,
     reservations: BTreeMap<(String, u64), ReservationEvidence>,
@@ -177,6 +181,15 @@ pub fn report(root: &Path, since_hours: Option<u64>) -> io::Result<()> {
             && let Some(e) = &r.broker_evidence
         {
             s.broker_evidence_runs += 1;
+            if let Some(backfill) = &e.backfilled {
+                s.backfilled_runs += 1;
+                s.backfill_over_estimate_runs +=
+                    u64::from(r.run_ms.is_some_and(|ms| ms > backfill.estimated_cost_ms));
+            }
+            if e.bypassed_by_jobs > 0 {
+                s.bypassed_runs += 1;
+                s.bypassed_by_jobs = s.bypassed_by_jobs.saturating_add(e.bypassed_by_jobs);
+            }
             if let Some(credit) = e.live_reservation_credit_mib {
                 s.live_reservation_credit_runs += 1;
                 s.max_live_reservation_credit_mib =
@@ -415,6 +428,10 @@ pub fn report(root: &Path, since_hours: Option<u64>) -> io::Result<()> {
         });
         let broker = serde_json::json!({
             "observed_runs": s.broker_evidence_runs,
+            "backfilled_runs": s.backfilled_runs,
+            "bypassed_runs": s.bypassed_runs,
+            "bypassed_by_jobs": s.bypassed_by_jobs,
+            "backfill_over_estimate_runs": s.backfill_over_estimate_runs,
             "live_reservation_credit_runs": s.live_reservation_credit_runs,
             "max_live_reservation_credit_mib": s.max_live_reservation_credit_mib,
             "reservations": s.reservations.iter().map(|((class,mib), evidence)| serde_json::json!({

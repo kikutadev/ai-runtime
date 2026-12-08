@@ -870,3 +870,114 @@ fn reload_policy_is_atomic_idle_only_and_preserves_job_ids() {
     assert!(!b.call(&["reload"]).status.success());
     b.shutdown();
 }
+
+#[test]
+fn backfill_uses_spare_capacity_without_unbounded_bypass() {
+    let policy = json!({"admission":"memory_first","max_gpu_jobs":3,"memory_budget_mib":256,
+        "reserve_free_mib":0,"cache_credit_pct":25,"backfill_max_jobs":1,
+        "profiles":{"leader":{"solo_ms":12000,"peak_mib":64},
+                    "short":{"solo_ms":100,"peak_mib":64},
+                    "large":{"solo_ms":100,"peak_mib":256}},
+        "groups":[]});
+    let mut b = Broker::new(Some(policy));
+    if b.get(&["metrics"])["memory_pressure_raw"] != 1 {
+        b.shutdown();
+        return;
+    }
+    let marker = b.dir.join("release");
+    let leader = b.submit(&[
+        "--record",
+        "leader",
+        "--",
+        "/bin/sh",
+        "-c",
+        "i=0; while [ ! -e \"$1\" ]; do i=$((i+1)); [ $i -lt 250 ] || exit 9; sleep .02; done",
+        "sh",
+        marker.to_str().unwrap(),
+    ]);
+    b.until(&leader, "running");
+    let head = b.submit(&[
+        "--priority",
+        "5",
+        "--record",
+        "exclusive",
+        "--",
+        "/bin/sleep",
+        ".1",
+    ]);
+    let lower = b.submit(&[
+        "--priority",
+        "4",
+        "--record",
+        "short",
+        "--",
+        "/bin/sleep",
+        ".1",
+    ]);
+    let large = b.submit(&[
+        "--priority",
+        "5",
+        "--record",
+        "large",
+        "--",
+        "/bin/sleep",
+        ".1",
+    ]);
+    let first = b.submit(&[
+        "--priority",
+        "5",
+        "--record",
+        "short",
+        "--",
+        "/bin/sleep",
+        ".1",
+    ]);
+    let done = b.get(&["wait", &first]);
+    assert_eq!(done["state"], "succeeded");
+    assert_eq!(
+        done["broker_evidence"]["backfilled"]["blocked_reason"],
+        "unknown_class"
+    );
+    assert_eq!(
+        done["broker_evidence"]["backfilled"]["estimated_cost_ms"],
+        400
+    );
+    assert_eq!(
+        b.get(&["job", &head])["broker_evidence"]["bypassed_by_jobs"],
+        1
+    );
+    assert_eq!(b.get(&["job", &leader])["state"], "running");
+    for id in [&head, &lower, &large] {
+        assert_eq!(b.get(&["job", id])["state"], "queued");
+    }
+    let second = b.submit(&[
+        "--priority",
+        "5",
+        "--record",
+        "short",
+        "--",
+        "/bin/sleep",
+        ".1",
+    ]);
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(b.get(&["job", &second])["state"], "queued");
+    fs::write(marker, b"").unwrap();
+    let leader_done = b.get(&["wait", &leader]);
+    let head_done = b.get(&["wait", &head]);
+    assert_eq!(head_done["state"], "succeeded");
+    assert!(head_done["started_us"].as_u64().unwrap() >= leader_done["ended_us"].as_u64().unwrap());
+    for id in [&lower, &large, &second] {
+        assert_eq!(b.get(&["wait", id])["state"], "succeeded");
+    }
+    let h = b.get(&["history"]);
+    let rows = h["groups"].as_array().unwrap();
+    assert_eq!(
+        rows.iter().find(|r| r["label"] == "short").unwrap()["broker_evidence"]["backfilled_runs"],
+        1
+    );
+    assert_eq!(
+        rows.iter().find(|r| r["label"] == "exclusive").unwrap()["broker_evidence"]["bypassed_by_jobs"],
+        1
+    );
+    b.shutdown();
+}

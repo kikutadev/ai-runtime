@@ -114,8 +114,23 @@ pub(crate) struct BrokerEvidence {
     pub live_reservation_credit_mib: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub policy_generation: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backfilled: Option<BackfillEvidence>,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub bypassed_by_jobs: u64,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub admission_shortfalls: std::collections::BTreeMap<String, crate::planner::MemoryShortfall>,
+}
+
+fn is_zero(n: &u64) -> bool {
+    *n == 0
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub(crate) struct BackfillEvidence {
+    pub blocked_reason: String,
+    pub estimated_window_ms: u64,
+    pub estimated_cost_ms: u64,
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]

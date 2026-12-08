@@ -1,7 +1,7 @@
 //! Local, foreground broker. Kernel events drive admission and child reaping.
 use crate::{
     GpuLease,
-    history::{BrokerEvidence, Recorder, valid_label},
+    history::{BackfillEvidence, BrokerEvidence, Recorder, valid_label},
     planner::Policy,
     state_dir,
 };
@@ -732,6 +732,96 @@ impl Drop for CountGuard {
     }
 }
 
+// Backfill is an opportunistic estimate, not a deadline reservation.
+// Keep the search bounded, and never bypass a higher-priority or aged head.
+fn backfill_candidate(
+    jobs: &BTreeMap<u64, Job>,
+    head: u64,
+    policy: &Policy,
+    now: Instant,
+    running_classes: &[&str],
+    memory: (
+        Option<crate::planner::MemoryHeadroom>,
+        Option<crate::planner::MemoryHeadroom>,
+        u64,
+    ),
+    reason: &'static str,
+) -> Option<(u64, BackfillEvidence)> {
+    let h = &jobs[&head];
+    if policy.backfill_max_jobs == 0
+        || h.evidence.bypassed_by_jobs >= u64::from(policy.backfill_max_jobs)
+        || now.duration_since(h.submitted) >= Duration::from_secs(5)
+        || !matches!(
+            reason,
+            "unknown_class"
+                | "profile_cohort_limit"
+                | "memory_budget"
+                | "measured_interference"
+                | "measured_throughput_saturation"
+                | "cohort_headroom"
+                | "live_headroom"
+                | "outstanding_reservation"
+        )
+    {
+        return None;
+    }
+    let mut window = f64::INFINITY;
+    for j in jobs
+        .values()
+        .filter(|j| j.resource == Resource::Gpu && j.child.is_some())
+    {
+        if j.state != State::Running || j.evidence.backfilled.is_some() {
+            return None;
+        }
+        let profile = policy.profiles.get(j.class.as_deref()?)?;
+        let elapsed = now.duration_since(j.started?).as_secs_f64() * 1000.0;
+        window = window.min(profile.solo_ms - elapsed);
+    }
+    if !window.is_finite() || window <= 0.0 {
+        return None;
+    }
+    let rank = |j: &Job| u64::from(j.priority) + now.duration_since(j.submitted).as_secs() / 5;
+    // IDs follow submission order. Rank equality avoids jumping aged jobs.
+    for j in jobs
+        .values()
+        .filter(|j| {
+            j.id != head
+                && j.state == State::Queued
+                && j.resource == Resource::Gpu
+                && j.priority == h.priority
+                && rank(j) == rank(h)
+        })
+        .take(16)
+    {
+        let Some(class) = j.class.as_deref() else {
+            continue;
+        };
+        let Some(p) = policy.profiles.get(class) else {
+            continue;
+        };
+        let cost = p.solo_ms * 1.5 + 250.0;
+        if cost > window || cost > 5000.0 {
+            continue;
+        }
+        let mut classes = running_classes.to_vec();
+        classes.push(class);
+        if policy
+            .admission_block(&classes, memory.0, memory.1, memory.2)
+            .is_none()
+        {
+            return Some((
+                j.id,
+                BackfillEvidence {
+                    blocked_reason: reason.into(),
+                    estimated_window_ms: window.floor() as u64,
+                    estimated_cost_ms: cost.ceil() as u64,
+                },
+            ));
+        }
+    }
+    None
+}
+
 fn mark_waiting(
     jobs: &mut BTreeMap<u64, Job>,
     resource: Resource,
@@ -1080,7 +1170,7 @@ fn serve(dir: &Path, policy_path: Option<&Path>) -> io::Result<()> {
                                 .then_with(|| b.id.cmp(&a.id))
                         })
                         .map(|j| j.id);
-                    let Some(id) = candidate else {
+                    let Some(mut id) = candidate else {
                         break;
                     };
                     if running >= limit {
@@ -1106,16 +1196,14 @@ fn serve(dir: &Path, policy_path: Option<&Path>) -> io::Result<()> {
                             );
                             break;
                         }
-                        let classes: Option<Vec<&str>> = jobs
+                        let running_classes: Option<Vec<&str>> = jobs
                             .values()
                             .filter(|j| j.resource == Resource::Gpu && j.child.is_some())
-                            .chain(std::iter::once(&jobs[&id]))
                             .map(|j| j.class.as_deref())
                             .collect();
-                        // Do not bypass the highest-priority waiting job if it
-                        // cannot join the running group. This bounds starvation.
-                        let reason = match (classes, policy) {
-                            (Some(c), Some(p)) => {
+                        let mut backfill = None;
+                        let reason = match (running_classes, policy) {
+                            (Some(mut classes), Some(p)) => {
                                 let current =
                                     if p.admission == crate::planner::Admission::MemoryFirst {
                                         crate::telemetry::memory_headroom()
@@ -1142,7 +1230,31 @@ fn serve(dir: &Path, policy_path: Option<&Path>) -> io::Result<()> {
                                 } else {
                                     0
                                 };
-                                p.admission_block(&c, memory_at_group_start, current, credit)
+                                let block = if let Some(class) = jobs[&id].class.as_deref() {
+                                    classes.push(class);
+                                    let block = p.admission_block(
+                                        &classes,
+                                        memory_at_group_start,
+                                        current,
+                                        credit,
+                                    );
+                                    classes.pop();
+                                    block
+                                } else {
+                                    Some("unknown_class".into())
+                                };
+                                if let Some(ref block) = block {
+                                    backfill = backfill_candidate(
+                                        &jobs,
+                                        id,
+                                        p,
+                                        selection_time,
+                                        &classes,
+                                        (memory_at_group_start, current, credit),
+                                        block.reason,
+                                    );
+                                }
+                                block
                             }
                             _ => Some("unknown_class".into()),
                         };
@@ -1160,7 +1272,13 @@ fn serve(dir: &Path, policy_path: Option<&Path>) -> io::Result<()> {
                                 }
                             }
                             mark_waiting(&mut jobs, resource, id, block.reason, false);
-                            break;
+                            if let Some((next, evidence)) = backfill {
+                                jobs.get_mut(&id).unwrap().evidence.bypassed_by_jobs += 1;
+                                jobs.get_mut(&next).unwrap().evidence.backfilled = Some(evidence);
+                                id = next;
+                            } else {
+                                break;
+                            }
                         }
                     }
                     if resource == Resource::Gpu && lease.is_none() {
