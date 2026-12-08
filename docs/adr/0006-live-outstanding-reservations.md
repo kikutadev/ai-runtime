@@ -78,3 +78,7 @@ Qwen2.5-0.5B Q4_K_MのGPU単独3試行では、プロセスツリーの観測ピ
 ## 追補: 共有ホスト観測とリスク保持
 
 [NVIDIA DCGMの共有収集](https://docs.nvidia.com/datacenter/dcgm/latest/learn/getting-started-for-application-developers/index.html) と [Linux PSI](https://kernel.org/doc/html/v6.7/accounting/psi.html) の累積圧迫の考え方を参考に、ホスト全体の同じ観測をジョブごとに繰り返す方式を廃止する。既存broker watchdogと境界観測を用い、瞬間値が正常化しても確認済みのリスクを稼働中コホート内で保持する。別サービスや永続的な全体上限の縮退は導入しない。macOSの観測指標はLinux PSIと同一ではない。同期checkpointが受付に与える影響と、実GPU性能・観測間の短い圧迫は追加検証が必要。
+
+## 追補: 不可逆な終盤の予約減額
+
+[Salus (MLSys 2020)](https://proceedings.mlsys.org/paper_files/paper/2020/hash/d9cd83bc91b8c36a0c7c0fcca59228f2-Abstract.html) はGPU処理の永続・一時メモリを分ける。独立したMetal CLIで全GPU割当を管理するのは困難なため、初めは明示的な単方向の終盤通知と完全ツリー観測の組合せのみ採用する。瞬間的なfootprint低下から将来の必要量を推測して予約を下げない。再拡張の要求待ちによるデッドロックを避けるため、再拡張を許すプロトコルは未導入。開始時予約からの減額と現在headroomを使用し、同じジョブのfootprint creditを重ねない。GPU実エンジンの契約や性能を実証するまでは既定無効。

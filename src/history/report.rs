@@ -209,7 +209,7 @@ struct Summary {
     tail_released_runs: u64,
     tail_violation_runs: u64,
     max_tail_released_mib: Option<u64>,
-    tail_assisted_admissions: u64,
+    admissions_with_tail_release: u64,
     max_live_reservation_credit_mib: Option<u64>,
     reservations: BTreeMap<(String, u64), ReservationEvidence>,
     broker_queue_reason_us: BTreeMap<String, u64>,
@@ -339,7 +339,8 @@ pub fn report(root: &Path, since_hours: Option<u64>) -> io::Result<()> {
                 s.max_tail_released_mib = s.max_tail_released_mib.max(Some(mib));
             }
             s.tail_violation_runs += u64::from(e.tail_violation);
-            s.tail_assisted_admissions += u64::from(e.released_reservation_mib_at_start.is_some());
+            s.admissions_with_tail_release +=
+                u64::from(e.released_reservation_mib_at_start.is_some());
             if let Some(credit) = e.live_reservation_credit_mib {
                 s.live_reservation_credit_runs += 1;
                 s.max_live_reservation_credit_mib =
@@ -607,7 +608,7 @@ pub fn report(root: &Path, since_hours: Option<u64>) -> io::Result<()> {
             "tail_released_runs":s.tail_released_runs,
             "tail_violation_runs":s.tail_violation_runs,
             "max_tail_released_mib":s.max_tail_released_mib,
-            "tail_assisted_admissions":s.tail_assisted_admissions,
+            "admissions_with_tail_release":s.admissions_with_tail_release,
             "max_live_reservation_credit_mib": s.max_live_reservation_credit_mib,
             "reservations": s.reservations.iter().map(|((class,mib), evidence)| serde_json::json!({
                 "class": class, "declared_peak_mib": mib, "evidence": evidence

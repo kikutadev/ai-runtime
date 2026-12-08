@@ -1,0 +1,600 @@
+{
+  "workload": "CPU mmap and sleep, GPU-tagged scheduler control only",
+  "external_gpu_load_controlled": false,
+  "trials": [
+    {
+      "release": false,
+      "actual_parallel": 1,
+      "clean": true,
+      "makespan_ms": 2876.919,
+      "swapout_delta": 0,
+      "swap_bytes_delta": 0,
+      "jobs": [
+        {
+          "class": "leader",
+          "state": "succeeded",
+          "queue_ms": 5,
+          "run_ms": 2021,
+          "submitted_us": 28751,
+          "started_us": 34629,
+          "ended_us": 2055779,
+          "broker_evidence": {
+            "class": "leader",
+            "declared_peak_mib": 512,
+            "gpu_children_at_start": 1,
+            "live_reservation_credit_mib": null,
+            "peak_gpu_children": 1,
+            "policy_generation": 1,
+            "queue_reason_us": {
+              "scheduling": 243
+            }
+          }
+        },
+        {
+          "class": "peer",
+          "state": "succeeded",
+          "queue_ms": 2034,
+          "run_ms": 830,
+          "submitted_us": 40062,
+          "started_us": 2074830,
+          "ended_us": 2905670,
+          "broker_evidence": {
+            "admission_shortfalls": {
+              "memory_budget": {
+                "available_mib": 640,
+                "cohort_jobs": 2,
+                "required_mib": 768
+              }
+            },
+            "class": "peer",
+            "declared_peak_mib": 256,
+            "gpu_children_at_start": 1,
+            "live_reservation_credit_mib": null,
+            "peak_gpu_children": 1,
+            "policy_generation": 1,
+            "queue_reason_us": {
+              "memory_budget": 2024664,
+              "scheduling": 86
+            }
+          }
+        }
+      ],
+      "tree_footprint": {
+        "peer": {
+          "peak_sampled_sum_bytes": 2622088,
+          "largest_observed_lifetime_peak_bytes": 1573272,
+          "max_processes": 2,
+          "samples": 4,
+          "incomplete_samples": 0,
+          "total_sample_us": 897,
+          "max_sample_us": 537,
+          "sampled_work": {
+            "disk_read_bytes": 8192,
+            "disk_write_bytes": 0,
+            "pageins": 5,
+            "cpu_ns": 17092333
+          },
+          "work_samples": 4,
+          "last_work_sample_run_ms": 763
+        },
+        "leader": {
+          "peak_sampled_sum_bytes": 107332064,
+          "largest_observed_lifetime_peak_bytes": 107332064,
+          "max_processes": 1,
+          "samples": 9,
+          "incomplete_samples": 0,
+          "total_sample_us": 852,
+          "max_sample_us": 160,
+          "sampled_work": {
+            "disk_read_bytes": 0,
+            "disk_write_bytes": 0,
+            "pageins": 17,
+            "cpu_ns": 49498000
+          },
+          "work_samples": 9,
+          "last_work_sample_run_ms": 2022
+        }
+      }
+    },
+    {
+      "release": true,
+      "actual_parallel": 2,
+      "clean": true,
+      "makespan_ms": 2040.829,
+      "swapout_delta": 0,
+      "swap_bytes_delta": 0,
+      "jobs": [
+        {
+          "class": "leader",
+          "state": "succeeded",
+          "queue_ms": 6,
+          "run_ms": 2034,
+          "submitted_us": 26607,
+          "started_us": 33286,
+          "ended_us": 2067436,
+          "broker_evidence": {
+            "class": "leader",
+            "declared_peak_mib": 512,
+            "gpu_children_at_start": 1,
+            "live_reservation_credit_mib": null,
+            "peak_gpu_children": 2,
+            "policy_generation": 1,
+            "queue_reason_us": {
+              "scheduling": 115
+            },
+            "tail_max_observed_bytes": 6422936,
+            "tail_peak_mib": 64,
+            "tail_release_elapsed_ms": 1012,
+            "tail_released_mib": 448
+          }
+        },
+        {
+          "class": "peer",
+          "state": "succeeded",
+          "queue_ms": 1016,
+          "run_ms": 825,
+          "submitted_us": 38215,
+          "started_us": 1054699,
+          "ended_us": 1880269,
+          "broker_evidence": {
+            "admission_shortfalls": {
+              "memory_budget": {
+                "available_mib": 640,
+                "cohort_jobs": 2,
+                "required_mib": 768
+              }
+            },
+            "class": "peer",
+            "declared_peak_mib": 256,
+            "gpu_children_at_start": 2,
+            "live_reservation_credit_mib": null,
+            "peak_gpu_children": 2,
+            "policy_generation": 1,
+            "queue_reason_us": {
+              "memory_budget": 1007247,
+              "scheduling": 53
+            },
+            "released_reservation_mib_at_start": 448
+          }
+        }
+      ],
+      "tree_footprint": {
+        "peer": {
+          "peak_sampled_sum_bytes": 2605704,
+          "largest_observed_lifetime_peak_bytes": 1573272,
+          "max_processes": 2,
+          "samples": 4,
+          "incomplete_samples": 0,
+          "total_sample_us": 390,
+          "max_sample_us": 198,
+          "sampled_work": {
+            "disk_read_bytes": 0,
+            "disk_write_bytes": 0,
+            "pageins": 5,
+            "cpu_ns": 15488582
+          },
+          "work_samples": 4,
+          "last_work_sample_run_ms": 762
+        },
+        "leader": {
+          "peak_sampled_sum_bytes": 107135456,
+          "largest_observed_lifetime_peak_bytes": 107135456,
+          "max_processes": 1,
+          "samples": 9,
+          "incomplete_samples": 0,
+          "total_sample_us": 803,
+          "max_sample_us": 103,
+          "sampled_work": {
+            "disk_read_bytes": 0,
+            "disk_write_bytes": 0,
+            "pageins": 17,
+            "cpu_ns": 58144083
+          },
+          "work_samples": 9,
+          "last_work_sample_run_ms": 2040
+        }
+      }
+    },
+    {
+      "release": true,
+      "actual_parallel": 2,
+      "clean": true,
+      "makespan_ms": 2029.954,
+      "swapout_delta": 0,
+      "swap_bytes_delta": 0,
+      "jobs": [
+        {
+          "class": "leader",
+          "state": "succeeded",
+          "queue_ms": 6,
+          "run_ms": 2022,
+          "submitted_us": 27719,
+          "started_us": 34711,
+          "ended_us": 2057673,
+          "broker_evidence": {
+            "class": "leader",
+            "declared_peak_mib": 512,
+            "gpu_children_at_start": 1,
+            "live_reservation_credit_mib": null,
+            "peak_gpu_children": 2,
+            "policy_generation": 1,
+            "queue_reason_us": {
+              "scheduling": 184
+            },
+            "tail_max_observed_bytes": 6422936,
+            "tail_peak_mib": 64,
+            "tail_release_elapsed_ms": 760,
+            "tail_released_mib": 448
+          }
+        },
+        {
+          "class": "peer",
+          "state": "succeeded",
+          "queue_ms": 761,
+          "run_ms": 816,
+          "submitted_us": 40304,
+          "started_us": 802191,
+          "ended_us": 1618302,
+          "broker_evidence": {
+            "admission_shortfalls": {
+              "memory_budget": {
+                "available_mib": 640,
+                "cohort_jobs": 2,
+                "required_mib": 768
+              }
+            },
+            "class": "peer",
+            "declared_peak_mib": 256,
+            "gpu_children_at_start": 2,
+            "live_reservation_credit_mib": null,
+            "peak_gpu_children": 2,
+            "policy_generation": 1,
+            "queue_reason_us": {
+              "memory_budget": 754563,
+              "scheduling": 50
+            },
+            "released_reservation_mib_at_start": 448
+          }
+        }
+      ],
+      "tree_footprint": {
+        "leader": {
+          "peak_sampled_sum_bytes": 107135456,
+          "largest_observed_lifetime_peak_bytes": 107135456,
+          "max_processes": 1,
+          "samples": 8,
+          "incomplete_samples": 0,
+          "total_sample_us": 1624,
+          "max_sample_us": 1061,
+          "sampled_work": {
+            "disk_read_bytes": 0,
+            "disk_write_bytes": 0,
+            "pageins": 17,
+            "cpu_ns": 43646708
+          },
+          "work_samples": 8,
+          "last_work_sample_run_ms": 1848
+        },
+        "peer": {
+          "peak_sampled_sum_bytes": 2622088,
+          "largest_observed_lifetime_peak_bytes": 1589656,
+          "max_processes": 2,
+          "samples": 4,
+          "incomplete_samples": 0,
+          "total_sample_us": 185,
+          "max_sample_us": 60,
+          "sampled_work": {
+            "disk_read_bytes": 0,
+            "disk_write_bytes": 0,
+            "pageins": 5,
+            "cpu_ns": 9350708
+          },
+          "work_samples": 4,
+          "last_work_sample_run_ms": 761
+        }
+      }
+    },
+    {
+      "release": false,
+      "actual_parallel": 1,
+      "clean": true,
+      "makespan_ms": 2879.112,
+      "swapout_delta": 0,
+      "swap_bytes_delta": 0,
+      "jobs": [
+        {
+          "class": "leader",
+          "state": "succeeded",
+          "queue_ms": 6,
+          "run_ms": 2024,
+          "submitted_us": 26593,
+          "started_us": 33303,
+          "ended_us": 2058285,
+          "broker_evidence": {
+            "class": "leader",
+            "declared_peak_mib": 512,
+            "gpu_children_at_start": 1,
+            "live_reservation_credit_mib": null,
+            "peak_gpu_children": 1,
+            "policy_generation": 1,
+            "queue_reason_us": {
+              "scheduling": 374
+            }
+          }
+        },
+        {
+          "class": "peer",
+          "state": "succeeded",
+          "queue_ms": 2038,
+          "run_ms": 828,
+          "submitted_us": 38773,
+          "started_us": 2077542,
+          "ended_us": 2905705,
+          "broker_evidence": {
+            "admission_shortfalls": {
+              "memory_budget": {
+                "available_mib": 640,
+                "cohort_jobs": 2,
+                "required_mib": 768
+              }
+            },
+            "class": "peer",
+            "declared_peak_mib": 256,
+            "gpu_children_at_start": 1,
+            "live_reservation_credit_mib": null,
+            "peak_gpu_children": 1,
+            "policy_generation": 1,
+            "queue_reason_us": {
+              "memory_budget": 2028850,
+              "scheduling": 85
+            }
+          }
+        }
+      ],
+      "tree_footprint": {
+        "peer": {
+          "peak_sampled_sum_bytes": 2605704,
+          "largest_observed_lifetime_peak_bytes": 1573272,
+          "max_processes": 2,
+          "samples": 4,
+          "incomplete_samples": 0,
+          "total_sample_us": 346,
+          "max_sample_us": 102,
+          "sampled_work": {
+            "disk_read_bytes": 0,
+            "disk_write_bytes": 0,
+            "pageins": 5,
+            "cpu_ns": 17972666
+          },
+          "work_samples": 4,
+          "last_work_sample_run_ms": 762
+        },
+        "leader": {
+          "peak_sampled_sum_bytes": 107348448,
+          "largest_observed_lifetime_peak_bytes": 107348448,
+          "max_processes": 1,
+          "samples": 9,
+          "incomplete_samples": 0,
+          "total_sample_us": 801,
+          "max_sample_us": 122,
+          "sampled_work": {
+            "disk_read_bytes": 0,
+            "disk_write_bytes": 0,
+            "pageins": 17,
+            "cpu_ns": 50058833
+          },
+          "work_samples": 9,
+          "last_work_sample_run_ms": 2025
+        }
+      }
+    },
+    {
+      "release": false,
+      "actual_parallel": 1,
+      "clean": true,
+      "makespan_ms": 2861.731,
+      "swapout_delta": 0,
+      "swap_bytes_delta": -8388608,
+      "jobs": [
+        {
+          "class": "leader",
+          "state": "succeeded",
+          "queue_ms": 6,
+          "run_ms": 2026,
+          "submitted_us": 23536,
+          "started_us": 29724,
+          "ended_us": 2055767,
+          "broker_evidence": {
+            "class": "leader",
+            "declared_peak_mib": 512,
+            "gpu_children_at_start": 1,
+            "live_reservation_credit_mib": null,
+            "peak_gpu_children": 1,
+            "policy_generation": 1,
+            "queue_reason_us": {
+              "scheduling": 172
+            }
+          }
+        },
+        {
+          "class": "peer",
+          "state": "succeeded",
+          "queue_ms": 2036,
+          "run_ms": 814,
+          "submitted_us": 34791,
+          "started_us": 2071127,
+          "ended_us": 2885267,
+          "broker_evidence": {
+            "admission_shortfalls": {
+              "memory_budget": {
+                "available_mib": 640,
+                "cohort_jobs": 2,
+                "required_mib": 768
+              }
+            },
+            "class": "peer",
+            "declared_peak_mib": 256,
+            "gpu_children_at_start": 1,
+            "live_reservation_credit_mib": null,
+            "peak_gpu_children": 1,
+            "policy_generation": 1,
+            "queue_reason_us": {
+              "memory_budget": 2029969,
+              "scheduling": 52
+            }
+          }
+        }
+      ],
+      "tree_footprint": {
+        "leader": {
+          "peak_sampled_sum_bytes": 107299296,
+          "largest_observed_lifetime_peak_bytes": 107299296,
+          "max_processes": 1,
+          "samples": 9,
+          "incomplete_samples": 0,
+          "total_sample_us": 820,
+          "max_sample_us": 131,
+          "sampled_work": {
+            "disk_read_bytes": 0,
+            "disk_write_bytes": 0,
+            "pageins": 17,
+            "cpu_ns": 50038250
+          },
+          "work_samples": 9,
+          "last_work_sample_run_ms": 2020
+        },
+        "peer": {
+          "peak_sampled_sum_bytes": 2622088,
+          "largest_observed_lifetime_peak_bytes": 1589656,
+          "max_processes": 2,
+          "samples": 4,
+          "incomplete_samples": 0,
+          "total_sample_us": 314,
+          "max_sample_us": 127,
+          "sampled_work": {
+            "disk_read_bytes": 0,
+            "disk_write_bytes": 0,
+            "pageins": 5,
+            "cpu_ns": 7942874
+          },
+          "work_samples": 4,
+          "last_work_sample_run_ms": 759
+        }
+      }
+    },
+    {
+      "release": true,
+      "actual_parallel": 2,
+      "clean": true,
+      "makespan_ms": 2014.074,
+      "swapout_delta": 0,
+      "swap_bytes_delta": 0,
+      "jobs": [
+        {
+          "class": "leader",
+          "state": "succeeded",
+          "queue_ms": 6,
+          "run_ms": 2007,
+          "submitted_us": 17342,
+          "started_us": 23465,
+          "ended_us": 2031416,
+          "broker_evidence": {
+            "class": "leader",
+            "declared_peak_mib": 512,
+            "gpu_children_at_start": 1,
+            "live_reservation_credit_mib": null,
+            "peak_gpu_children": 2,
+            "policy_generation": 1,
+            "queue_reason_us": {
+              "scheduling": 131
+            },
+            "tail_max_observed_bytes": 6619568,
+            "tail_peak_mib": 64,
+            "tail_release_elapsed_ms": 760,
+            "tail_released_mib": 448
+          }
+        },
+        {
+          "class": "peer",
+          "state": "succeeded",
+          "queue_ms": 765,
+          "run_ms": 820,
+          "submitted_us": 29305,
+          "started_us": 795008,
+          "ended_us": 1615297,
+          "broker_evidence": {
+            "admission_shortfalls": {
+              "memory_budget": {
+                "available_mib": 640,
+                "cohort_jobs": 2,
+                "required_mib": 768
+              }
+            },
+            "class": "peer",
+            "declared_peak_mib": 256,
+            "gpu_children_at_start": 2,
+            "live_reservation_credit_mib": null,
+            "peak_gpu_children": 2,
+            "policy_generation": 1,
+            "queue_reason_us": {
+              "memory_budget": 754983,
+              "scheduling": 49
+            },
+            "released_reservation_mib_at_start": 448
+          }
+        }
+      ],
+      "tree_footprint": {
+        "leader": {
+          "peak_sampled_sum_bytes": 107332088,
+          "largest_observed_lifetime_peak_bytes": 107332088,
+          "max_processes": 1,
+          "samples": 8,
+          "incomplete_samples": 0,
+          "total_sample_us": 706,
+          "max_sample_us": 146,
+          "sampled_work": {
+            "disk_read_bytes": 0,
+            "disk_write_bytes": 0,
+            "pageins": 17,
+            "cpu_ns": 39806333
+          },
+          "work_samples": 8,
+          "last_work_sample_run_ms": 1856
+        },
+        "peer": {
+          "peak_sampled_sum_bytes": 2605704,
+          "largest_observed_lifetime_peak_bytes": 1573272,
+          "max_processes": 2,
+          "samples": 4,
+          "incomplete_samples": 0,
+          "total_sample_us": 160,
+          "max_sample_us": 55,
+          "sampled_work": {
+            "disk_read_bytes": 0,
+            "disk_write_bytes": 0,
+            "pageins": 5,
+            "cpu_ns": 10023874
+          },
+          "work_samples": 4,
+          "last_work_sample_run_ms": 764
+        }
+      }
+    }
+  ],
+  "stopped_reason": null,
+  "runtime_revision": "8f5ce60",
+  "date": "2026-12-09",
+  "summary": {
+    "baseline": {
+      "median_makespan_ms": 2876.919,
+      "median_peer_queue_ms": 2036,
+      "actual_parallel": 1
+    },
+    "release": {
+      "median_makespan_ms": 2029.954,
+      "median_peer_queue_ms": 765,
+      "actual_parallel": 2
+    }
+  }
+}

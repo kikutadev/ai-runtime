@@ -365,3 +365,5 @@ engine.pyのmanifestでは、LLMジョブのargvに上記スクリプトと--out
 GPU使用率が高い場合は `ai-runtime status` と `ai-runtime metrics --samples 12 --interval-ms 250` を比較してください。brokerにGPUジョブがなくても高い場合は外部負荷があり得ます。gpu_last_submission_process/PIDは直近送信元のヒントです。個別GPU時間の詳細計測には権限のある環境でpowermetricsの--samplers tasks --show-process-gpuやMetal System Traceを使用します。プロセス名だけで停止を判断しないでください。
 
 共有ホスト観測の比較は `python3 benchmarks/shared_sampling.py --before /path/to/old/ai-runtime --after target/release/ai-runtime` で再現できます。GPUタグ付きCPU sleepの6並列を各3回比較し、スレッド数・RSS・記録の観測数を確認します。実GPUの推論速度比較ではありません。稼働中のコホートで確認されたホストリスクは `ai-runtime policy` のobserved_host_riskと後続の待機理由を確認してください。
+
+終盤予約減額の制御試験は `python3 benchmarks/tail_reservation.py --runtime target/release/ai-runtime --output evidence.json` で再現できます。CPU mmap/sleepを用いるためGPU推論性能の比較ではありません。実エンジンで使う場合はSPECの不可逆な終盤契約に従い、工程別のメモリ上限を校正してください。
