@@ -671,6 +671,7 @@ fn interference_uses_isolated_pairs_and_matched_solo_baselines() {
         r["runtime_revision"] = revision.into();
         r["at_start"]["gpu_busy_pct"] = load.into();
         r["submitted_unix_ms"] = start.into();
+        r["queue_ms"] = 0.into();
         r["started_unix_ms"] = start.into();
         r["finished_unix_ms"] = (start + duration).into();
         r["run_ms"] = duration.into();
@@ -735,12 +736,52 @@ fn interference_uses_isolated_pairs_and_matched_solo_baselines() {
     assert_eq!(pair["median_overlap_ms"], 1180);
     assert_eq!(pair["median_serial_ms"], 2000);
     assert!((pair["observed_speedup"].as_f64().unwrap() - 2000.0 / 1220.0).abs() < 1e-9);
-    // A staggered arrival remains visible but must not support a speedup.
+    // A staggered arrival is separate from the simultaneous baseline.
     put("stagger-a.json", "a", 120000, 1000, 2, "test-revision", 10);
     put("stagger-b.json", "b", 120500, 1000, 2, "test-revision", 10);
     let report = s.history();
     let pair = &report["insights"]["interference"]["pairs"][0];
-    assert_eq!(pair["pair_runs"], 4);
+    assert_eq!(pair["pair_runs"], 3);
     assert_eq!(pair["clean_pair_runs"], 3);
-    assert!(pair["observed_speedup"].is_null());
+    assert!(pair["observed_speedup"].is_number());
+    let staggered = &report["insights"]["interference"]["staggered_pairs"][0];
+    assert_eq!(staggered["leader_label"], "a");
+    assert_eq!(staggered["follower_label"], "b");
+    assert_eq!(staggered["pair_runs"], 1);
+    assert_eq!(staggered["clean_pair_runs"], 1);
+    assert_eq!(staggered["later_arrival_runs"], 1);
+    assert_eq!(staggered["median_arrival_after_leader_start_ms"], 500);
+    assert_eq!(staggered["median_start_gap_ms"], 500);
+    assert_eq!(staggered["median_overlap_ms"], 500);
+    assert_eq!(staggered["median_follower_queue_ms"], 0);
+    assert_eq!(staggered["median_follower_response_ms"], 1000);
+    assert!(staggered["observed_leader_slowdown"].is_null());
+    // A follower already queued before the leader started is not a late arrival.
+    put("queued-a.json", "a", 130000, 1000, 2, "test-revision", 10);
+    put("queued-b.json", "b", 130500, 1000, 2, "test-revision", 10);
+    let path = dir.join("queued-b.json");
+    let mut q: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    q["submitted_unix_ms"] = 129900.into();
+    q["queue_ms"] = 600.into();
+    fs::write(path, serde_json::to_vec(&q).unwrap()).unwrap();
+    let report = s.history();
+    let staggered = &report["insights"]["interference"]["staggered_pairs"][0];
+    assert_eq!(staggered["pair_runs"], 2);
+    assert_eq!(staggered["later_arrival_runs"], 1);
+    assert_eq!(staggered["median_follower_queue_ms"], 300);
+    assert_eq!(staggered["median_follower_response_ms"], 1300);
+    put("third-a.json", "a", 140000, 1100, 2, "test-revision", 10);
+    put("third-b.json", "b", 140500, 1000, 2, "test-revision", 10);
+    let report = s.history();
+    let staggered = &report["insights"]["interference"]["staggered_pairs"][0];
+    assert_eq!(staggered["clean_pair_runs"], 3);
+    assert_eq!(staggered["observed_leader_slowdown"], 1.0);
+    // Inconsistent queue timing is excluded from response observations.
+    let path = dir.join("third-b.json");
+    let mut q: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    q["queue_ms"] = 5000.into();
+    fs::write(path, serde_json::to_vec(&q).unwrap()).unwrap();
+    let report = s.history();
+    let staggered = &report["insights"]["interference"]["staggered_pairs"][0];
+    assert_eq!(staggered["follower_response_observed_runs"], 2);
 }

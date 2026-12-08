@@ -13,6 +13,8 @@ type PairKey = (Revision, [String; 2], u8);
 struct Run {
     label: String,
     start: u64,
+    submitted: u64,
+    queue_ms: Option<u64>,
     end: u64,
     duration: u64,
     peak: Option<usize>,
@@ -49,12 +51,50 @@ struct PairReport {
     observed_speedup: Option<f64>,
 }
 
+#[derive(Default)]
+struct StaggeredEvidence {
+    pairs: usize,
+    wall: Vec<u64>,
+    overlap: Vec<u64>,
+    start_gap: Vec<u64>,
+    arrival_after_start: Vec<u64>,
+    leader_run: Vec<u64>,
+    follower_run: Vec<u64>,
+    follower_queue: Vec<u64>,
+    follower_response: Vec<u64>,
+}
+
+#[derive(Serialize)]
+struct StaggeredReport {
+    leader_label: String,
+    follower_label: String,
+    runtime_version: String,
+    runtime_revision: String,
+    start_gpu_band: &'static str,
+    pair_runs: usize,
+    clean_pair_runs: usize,
+    later_arrival_runs: usize,
+    median_arrival_after_leader_start_ms: Option<u64>,
+    median_start_gap_ms: Option<u64>,
+    median_wall_ms: Option<u64>,
+    median_overlap_ms: Option<u64>,
+    median_leader_run_ms: Option<u64>,
+    median_follower_run_ms: Option<u64>,
+    follower_response_observed_runs: usize,
+    median_follower_queue_ms: Option<u64>,
+    median_follower_response_ms: Option<u64>,
+    clean_leader_solo_runs: usize,
+    median_leader_solo_ms: Option<u64>,
+    observed_leader_slowdown: Option<f64>,
+}
+
 #[derive(Default, Serialize)]
 pub(super) struct Report {
     rejected_records: u64,
     other_cohorts: u64,
     isolated_solo_runs: u64,
     pairs: Vec<PairReport>,
+    staggered_pairs: Vec<StaggeredReport>,
 }
 
 fn band(r: &Record) -> u8 {
@@ -69,6 +109,14 @@ fn band(r: &Record) -> u8 {
 fn median(values: &mut [u64]) -> u64 {
     values.sort_unstable();
     values[(values.len() - 1) / 2].midpoint(values[values.len() / 2])
+}
+
+fn median_optional(values: &mut [u64]) -> Option<u64> {
+    (!values.is_empty()).then(|| median(values))
+}
+
+fn band_name(band: u8) -> &'static str {
+    ["low_0_20", "mid_21_79", "high_80_100", "unknown"][band as usize]
 }
 
 impl Interference {
@@ -110,6 +158,12 @@ impl Interference {
         self.sessions.entry(session).or_default().push(Run {
             label: r.label.clone(),
             start,
+            submitted: r.submitted_unix_ms,
+            queue_ms: r.queue_ms.filter(|q| {
+                start
+                    .checked_sub(r.submitted_unix_ms)
+                    .is_some_and(|elapsed| elapsed.abs_diff(*q) <= 100)
+            }),
             end: if valid && finished { end } else { u64::MAX },
             duration,
             peak: r.broker_evidence.as_ref().and_then(|e| e.peak_gpu_children),
@@ -126,6 +180,7 @@ impl Interference {
         };
         let mut solo = BTreeMap::<SoloKey, Vec<u64>>::new();
         let mut pairs = BTreeMap::<PairKey, PairEvidence>::new();
+        let mut staggered = BTreeMap::<PairKey, StaggeredEvidence>::new();
         for ((_, _, revision), mut runs) in self.sessions {
             runs.sort_unstable_by_key(|r| (r.start, r.end));
             let mut i = 0;
@@ -158,22 +213,46 @@ impl Interference {
                             && a.label != "unclassified"
                             && b.label != "unclassified" =>
                     {
-                        let mut labels = [a.label.clone(), b.label.clone()];
-                        labels.sort();
-                        let e = pairs.entry((revision.clone(), labels, a.band)).or_default();
                         let wall = end - a.start;
-                        e.wall.push(wall);
-                        e.overlap.push(a.end.min(b.end) - b.start);
-                        // Staggered workloads are useful overlap evidence but
-                        // not simultaneous-launch speed comparisons.
-                        let stagger = b.start - a.start;
-                        if a.clean
-                            && b.clean
-                            && a.band < 3
-                            && stagger <= 100
-                            && stagger <= a.duration.min(b.duration) / 10
-                        {
-                            e.clean_wall.push(wall);
+                        let overlap = a.end.min(b.end) - b.start;
+                        let gap = b.start - a.start;
+                        if gap <= 100 && gap <= a.duration.min(b.duration) / 10 {
+                            let mut labels = [a.label.clone(), b.label.clone()];
+                            labels.sort();
+                            let e = pairs.entry((revision.clone(), labels, a.band)).or_default();
+                            e.wall.push(wall);
+                            e.overlap.push(overlap);
+                            if a.clean && b.clean && a.band < 3 {
+                                e.clean_wall.push(wall);
+                            }
+                        } else {
+                            // Preserve start order. Late admission and late
+                            // arrival are distinct; never infer a queue wait
+                            // from a gap between the two starts.
+                            let e = staggered
+                                .entry((
+                                    revision.clone(),
+                                    [a.label.clone(), b.label.clone()],
+                                    a.band,
+                                ))
+                                .or_default();
+                            e.pairs += 1;
+                            if a.clean && b.clean {
+                                e.wall.push(wall);
+                                e.overlap.push(overlap);
+                                e.start_gap.push(gap);
+                                e.leader_run.push(a.duration);
+                                e.follower_run.push(b.duration);
+                                if let Some(q) = b.queue_ms {
+                                    e.follower_queue.push(q);
+                                    e.follower_response.push(q.saturating_add(b.duration));
+                                    if let Some(lag) =
+                                        b.submitted.checked_sub(a.start).filter(|lag| *lag > 0)
+                                    {
+                                        e.arrival_after_start.push(lag);
+                                    }
+                                }
+                            }
                         }
                     }
                     _ => {
@@ -202,7 +281,7 @@ impl Interference {
                 labels,
                 runtime_version: revision.0,
                 runtime_revision: revision.1,
-                start_gpu_band: ["low_0_20", "mid_21_79", "high_80_100", "unknown"][band as usize],
+                start_gpu_band: band_name(band),
                 pair_runs: e.wall.len(),
                 clean_pair_runs: e.clean_wall.len(),
                 median_wall_ms: median(&mut e.wall),
@@ -210,6 +289,44 @@ impl Interference {
                 clean_solo_runs: counts,
                 median_serial_ms: serial,
                 observed_speedup: speedup,
+            });
+        }
+        for ((revision, [leader_label, follower_label], band), mut e) in staggered {
+            let (solo_count, solo_ms) = solo
+                .get_mut(&(revision.clone(), leader_label.clone(), band))
+                .map_or((0, None), |samples| {
+                    (samples.len(), median_optional(samples))
+                });
+            let clean = e.wall.len();
+            let leader_ms = median_optional(&mut e.leader_run);
+            let slowdown = if clean >= 3 && clean == e.pairs && solo_count >= 3 {
+                leader_ms
+                    .zip(solo_ms)
+                    .map(|(run, baseline)| run as f64 / baseline as f64)
+            } else {
+                None
+            };
+            report.staggered_pairs.push(StaggeredReport {
+                leader_label,
+                follower_label,
+                runtime_version: revision.0,
+                runtime_revision: revision.1,
+                start_gpu_band: band_name(band),
+                pair_runs: e.pairs,
+                clean_pair_runs: clean,
+                later_arrival_runs: e.arrival_after_start.len(),
+                median_arrival_after_leader_start_ms: median_optional(&mut e.arrival_after_start),
+                median_start_gap_ms: median_optional(&mut e.start_gap),
+                median_wall_ms: median_optional(&mut e.wall),
+                median_overlap_ms: median_optional(&mut e.overlap),
+                median_leader_run_ms: leader_ms,
+                median_follower_run_ms: median_optional(&mut e.follower_run),
+                follower_response_observed_runs: e.follower_response.len(),
+                median_follower_queue_ms: median_optional(&mut e.follower_queue),
+                median_follower_response_ms: median_optional(&mut e.follower_response),
+                clean_leader_solo_runs: solo_count,
+                median_leader_solo_ms: solo_ms,
+                observed_leader_slowdown: slowdown,
             });
         }
         report
