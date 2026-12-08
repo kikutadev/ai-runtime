@@ -21,6 +21,8 @@ pub struct Manifest {
 pub struct Profile {
     pub solo_ms: f64,
     pub peak_mib: u64,
+    #[serde(default)]
+    pub max_cohort_jobs: Option<usize>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -145,13 +147,14 @@ impl Policy {
                 || !positive(p.solo_ms)
                 || p.peak_mib == 0
                 || p.peak_mib > policy.memory_budget_mib
+                || p.max_cohort_jobs.is_some_and(|n| !(1..=8).contains(&n))
             {
                 return Err(invalid("invalid policy profile"));
             }
         }
         let mut seen = BTreeSet::new();
         for g in &policy.groups {
-            if !(2..=3).contains(&g.classes.len())
+            if !(2..=max).contains(&g.classes.len())
                 || !positive(g.wall_ms)
                 || g.classes.iter().any(|c| !policy.profiles.contains_key(c))
                 || !seen.insert(key(g.classes.iter().cloned()))
@@ -196,6 +199,9 @@ impl Policy {
             let Some(profile) = self.profiles.get(*class) else {
                 return Some("unknown_class");
             };
+            if profile.max_cohort_jobs.is_some_and(|n| classes.len() > n) {
+                return Some("profile_cohort_limit");
+            }
             candidate_peak = profile.peak_mib;
             let Some(next) = total.checked_add(candidate_peak) else {
                 return Some("memory_budget");
@@ -232,6 +238,9 @@ impl Policy {
                             .sum::<f64>()
         }) {
             return Some("measured_interference");
+        }
+        if self.saturated_homogeneous_group(classes) {
+            return Some("measured_throughput_saturation");
         }
         let (Some(initial), Some(current)) = (initial, current) else {
             return Some("memory_telemetry_missing");
@@ -277,6 +286,36 @@ impl Policy {
         }
     }
 
+    /// Repeated identical workloads have comparable work per job. Avoid
+    /// a measured extra slot that fails to improve throughput by 5% over
+    /// the best smaller measured cohort (or the solo baseline).
+    /// Do not apply this rate comparison to heterogeneous jobs.
+    fn saturated_homogeneous_group(&self, classes: &[&str]) -> bool {
+        let Some(&candidate) = classes.last() else {
+            return false;
+        };
+        let count = classes.iter().filter(|&&c| c == candidate).count();
+        if count < 2 {
+            return false;
+        }
+        let Some(profile) = self.profiles.get(candidate) else {
+            return false;
+        };
+        let mut best_rate = 1.0 / profile.solo_ms;
+        let mut measured_rate = None;
+        for g in &self.groups {
+            if g.classes.len() > count || !g.classes.iter().all(|c| c == candidate) {
+                continue;
+            }
+            let rate = g.classes.len() as f64 / g.wall_ms;
+            if g.classes.len() == count {
+                measured_rate = Some(rate);
+            } else {
+                best_rate = best_rate.max(rate);
+            }
+        }
+        measured_rate.is_some_and(|rate| rate < best_rate * 1.05)
+    }
     #[cfg(test)]
     fn allows(
         &self,
@@ -675,6 +714,49 @@ mod tests {
         assert_eq!(p.block_reason(&["a", "a"], m, m, 0), None);
         assert_eq!(p.block_reason(&["b", "c"], m, m, 0), None);
         assert_eq!(p.block_reason(&["a", "b", "c"], m, m, 0), None);
+    }
+    #[test]
+    fn cohort_caps_and_marginal_throughput_prevent_unhelpful_expansion() {
+        let mut p: Policy = serde_json::from_str(
+            r#"{
+            "admission":"memory_first","max_gpu_jobs":4,"reserve_free_mib":0,
+            "memory_budget_mib":400,
+            "profiles":{"a":{"solo_ms":100,"peak_mib":100,"max_cohort_jobs":4},
+                        "b":{"solo_ms":200,"peak_mib":100,"max_cohort_jobs":2}},
+            "groups":[{"classes":["a","a"],"wall_ms":120},
+                      {"classes":["a","a","a"],"wall_ms":180},
+                      {"classes":["a","a","a","a"],"wall_ms":200}]
+        }"#,
+        )
+        .unwrap();
+        let m = Some(MemoryHeadroom {
+            free_mib: 1000,
+            cache_proxy_mib: 0,
+            swap_bytes: 0,
+            swapouts: 0,
+        });
+        assert_eq!(p.block_reason(&["a", "a"], m, m, 0), None);
+        assert_eq!(
+            p.block_reason(&["a", "a", "a"], m, m, 0),
+            Some("measured_throughput_saturation")
+        );
+        assert_eq!(p.block_reason(&["a", "a", "a", "a"], m, m, 0), None);
+        assert_eq!(
+            p.block_reason(&["a", "a", "b"], m, m, 0),
+            Some("profile_cohort_limit")
+        );
+        assert_eq!(
+            p.block_reason(&["b", "a", "a"], m, m, 0),
+            Some("profile_cohort_limit")
+        );
+        assert_eq!(p.block_reason(&["a", "b"], m, m, 0), None);
+        p.groups.retain(|g| g.classes.len() != 3);
+        assert_eq!(p.block_reason(&["a", "a", "a"], m, m, 0), None);
+        p.groups[1].wall_ms = 250.0;
+        assert_eq!(
+            p.block_reason(&["a", "a", "a", "a"], m, m, 0),
+            Some("measured_throughput_saturation")
+        );
     }
     #[test]
     fn exact_matching_beats_greedy() {
