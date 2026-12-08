@@ -175,6 +175,10 @@ fn unfinished_kind(r: &Record) -> &'static str {
 fn persist_record(path: &Path, record: &Record) -> io::Result<()> {
     // Private sibling temp + atomic rename for every state transition.
     // One writer at a time per record; the sampler joins before final write.
+    // serde_json::to_writer emits many tiny writes. Serialize once, before
+    // opening the file, then write the complete record in one operation.
+    let mut bytes = serde_json::to_vec(record)?;
+    bytes.push(b'\n');
     let target = path.with_extension("pending");
     let mut f = OpenOptions::new()
         .create_new(true)
@@ -182,8 +186,7 @@ fn persist_record(path: &Path, record: &Record) -> io::Result<()> {
         .mode(0o600)
         .open(&target)?;
     let result = (|| {
-        serde_json::to_writer(&mut f, record)?;
-        f.write_all(b"\n")?;
+        f.write_all(&bytes)?;
         f.sync_all()?;
         fs::rename(&target, path)?;
         Ok(())

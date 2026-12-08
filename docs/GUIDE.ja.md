@@ -204,3 +204,9 @@ ai-runtime submit --record model-profile -- ENGINE ARGS...
 ラベルは設定・モデル・実装版を区別できる非機密のASCII英数字と . _ - （1〜96文字）。foregroundはsupervisor、brokerは子プロセス単位のwait4でRSSを記録する。約1秒ごとのホスト統計を集約し、約10秒ごとに途中経過を保存する。未完了の記録は起動元の生存・消滅・不明に分類し、自動再試行しない。詳細な記録形式、プロセス終了や継承FDの制約は[仕様](SPEC.md)を参照。通常のbatchにはまだ共通履歴はない。
 
 履歴のグループは label/resource/source/ランタイム版/ビルドrevision を分離する。同じラベルでもエンジン設定が異なるデータを混ぜない。開始時GPU負荷別の件数・中央値・P95、CPU/GPUサンプル件数を確認し、少数・欠測の記録を速度改善の根拠にしない。revision を記録するビルド方法は [CONTRIBUTING](../CONTRIBUTING.md) を参照。
+
+性能改善の優先順位には total_queue_ms / max_queue_ms と successful_queue_plus_run を確認する。成功時の RSS 分布・圧力/swap 観測件数を併せて確認し、欠測をゼロ扱いしない。起動コストの変更は benchmarks/compare.py の --previous-runtime で旧版と交互に計測できる。
+
+```sh
+python3 benchmarks/compare.py --runtime target/release/ai-runtime --previous-runtime /path/to/previous/ai-runtime --launch-only --launch-repeats 50
+```

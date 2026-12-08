@@ -3,6 +3,7 @@
 import argparse
 import concurrent.futures
 import json
+import math
 import os
 from pathlib import Path
 import random
@@ -44,15 +45,18 @@ def run_batch(jobs, mode, runtime, env):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--runtime", type=Path, required=True)
+    parser.add_argument("--previous-runtime", type=Path, help="interleave recorded launch measurements with a previous executable")
     source = parser.add_mutually_exclusive_group()
     source.add_argument("--metal-probe", type=Path, help="compiled deterministic Metal benchmark executable")
     source.add_argument("--workload", type=Path, help="JSON list of {argv, resource}; commands must be repeatable and safe to run concurrently")
     parser.add_argument("--repeats", type=int, default=5)
     parser.add_argument("--launch-repeats", type=int, default=40)
+    parser.add_argument("--launch-only", action="store_true", help="skip the batch workload")
     args = parser.parse_args()
     if args.repeats < 1 or args.launch_repeats < 1:
         parser.error("repeat counts must be positive")
     runtime = args.runtime.resolve(strict=True)
+    previous_runtime = args.previous_runtime.resolve(strict=True) if args.previous_runtime else None
     jobs = json.loads(args.workload.read_text()) if args.workload else [
         {"argv": ["/bin/sleep", "0.2"], "resource": "gpu"},
         {"argv": ["/bin/sleep", "0.2"], "resource": "gpu"},
@@ -78,28 +82,32 @@ def main():
         env = {**os.environ, "AI_RUNTIME_STATE_DIR": state}
         subprocess.run([str(runtime), "status"], env=env, check=True, stdout=subprocess.DEVNULL)
         launch = {"direct": [], "broker": [], "supervisor": [], "recorded": []}
+        if previous_runtime:
+            launch["previous_recorded"] = []
         job = {"argv": ["/usr/bin/true"], "resource": "gpu"}
         for _ in range(args.launch_repeats):
             modes = list(launch)
             rng.shuffle(modes)
             for mode in modes:
-                result = run_job(job, runtime if mode != "direct" else None, env,
-                                 mode == "supervisor", mode == "recorded")
+                result = run_job(job, previous_runtime if mode == "previous_recorded" else (runtime if mode != "direct" else None), env,
+                                 mode == "supervisor", mode in ("recorded", "previous_recorded"))
                 if result["exit_code"]:
                     raise RuntimeError("launch benchmark failed")
                 launch[mode].append(result["elapsed_ms"])
-        samples = {mode: [] for mode in ("serial", "parallel", "broker", "supervisor")}
-        for _ in range(args.repeats):
+        samples = {} if args.launch_only else {mode: [] for mode in ("serial", "parallel", "broker", "supervisor")}
+        for _ in range(0 if args.launch_only else args.repeats):
             modes = list(samples)
             rng.shuffle(modes)
             for mode in modes:
                 samples[mode].append(run_batch(jobs, mode, runtime, env))
     launch_medians = {mode: statistics.median(values) for mode, values in launch.items()}
     result = {"workload": "synthetic_metal" if args.metal_probe else ("custom" if args.workload else "synthetic_sleep_not_gpu"),
-              "launch_repeats": args.launch_repeats, "batch_repeats": args.repeats,
+              "launch_repeats": args.launch_repeats, "batch_repeats": 0 if args.launch_only else args.repeats,
               "launch_median_ms": launch_medians,
+              "launch_p95_ms": {mode: sorted(values)[math.ceil(len(values) * .95) - 1]
+                                for mode, values in launch.items()},
               "launch_delta_ms": {mode: launch_medians[mode] - launch_medians["direct"]
-                                  for mode in ("broker", "supervisor", "recorded")},
+                                  for mode in launch if mode != "direct"},
               "launch_samples_ms": launch,
               "batch_median_ms": {mode: statistics.median(s["wall_ms"] for s in values)
                                   for mode, values in samples.items()},

@@ -296,3 +296,61 @@ fn history_separates_build_revisions_with_same_version() {
     .unwrap();
     assert_eq!(s.history()["groups"].as_array().unwrap().len(), 2);
 }
+
+#[test]
+fn workload_evidence_preserves_missing_values_and_excludes_failures() {
+    let s = Scratch::new();
+    assert!(
+        s.cmd()
+            .args([
+                "run",
+                "--record",
+                "evidence",
+                "--resource",
+                "cpu",
+                "--",
+                "/usr/bin/true"
+            ])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let dir = s.0.join("history");
+    let path = fs::read_dir(&dir).unwrap().next().unwrap().unwrap().path();
+    let mut row = s.records().pop().unwrap();
+    row["queue_ms"] = 20.into();
+    row["run_ms"] = 100.into();
+    row["child_peak_rss_bytes"] = 1000.into();
+    row["during_run"]["max_pressure_raw"] = 1.into();
+    row["during_run"]["first_swap_bytes"] = 200.into();
+    row["during_run"]["max_swap_bytes"] = 500.into();
+    fs::write(path, serde_json::to_vec(&row).unwrap()).unwrap();
+    let mut missing = row.clone();
+    missing["child_peak_rss_bytes"] = Value::Null;
+    missing["during_run"] = Value::Null;
+    fs::write(
+        dir.join("missing.json"),
+        serde_json::to_vec(&missing).unwrap(),
+    )
+    .unwrap();
+    let mut failed = row.clone();
+    failed["state"] = "failed".into();
+    failed["queue_ms"] = 50.into();
+    failed["child_peak_rss_bytes"] = 9999.into();
+    fs::write(
+        dir.join("failed.json"),
+        serde_json::to_vec(&failed).unwrap(),
+    )
+    .unwrap();
+    let r = &s.history()["groups"][0];
+    assert_eq!(r["total_queue_ms"], 90);
+    assert_eq!(r["max_queue_ms"], 50);
+    assert_eq!(r["successful_queue_plus_run"]["median_ms"], 120);
+    assert_eq!(r["successful_peak_rss_bytes"]["count"], 1);
+    assert_eq!(r["successful_peak_rss_bytes"]["max"], 1000);
+    assert_eq!(r["successful_pressure_observed_runs"], 1);
+    assert_eq!(r["successful_pressure_events"], 0);
+    assert_eq!(r["successful_swap_observed_runs"], 1);
+    assert_eq!(r["successful_max_swap_growth_bytes"], 300);
+    assert_eq!(r["max_child_peak_rss_bytes"], 9999);
+}

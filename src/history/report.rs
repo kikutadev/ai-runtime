@@ -20,6 +20,16 @@ struct Summary {
     unknown_unfinished: u64,
     cancelled: u64,
     successful_run_ms: Vec<u64>,
+    successful_total_ms: Vec<u64>,
+    successful_peak_rss_bytes: Vec<u64>,
+    successful_pressure_samples: u64,
+    successful_pressure_events: u64,
+    successful_swap_samples: u64,
+    successful_max_swap_growth_bytes: Option<u64>,
+    cancelled_queue_ms: Vec<u64>,
+    busy_queue_ms: Vec<u64>,
+    total_queue_ms: u64,
+    total_run_ms: u64,
     max_swap_growth_bytes: Option<u64>,
     pressure_events: u64,
     gpu_samples: u64,
@@ -101,10 +111,33 @@ pub fn report(root: &Path, since_hours: Option<u64>) -> io::Result<()> {
             }
             "busy" => {
                 s.busy += 1;
+                if let Some(q) = r.queue_ms {
+                    s.busy_queue_ms.push(q);
+                }
                 continue;
             }
             "succeeded" => {
                 s.succeeded += 1;
+                if let Some(rss) = r.child_peak_rss_bytes {
+                    s.successful_peak_rss_bytes.push(rss);
+                }
+                if let Some(a) = &r.during_run {
+                    if let Some(p) = a.max_pressure_raw {
+                        s.successful_pressure_samples += 1;
+                        if p > 1 {
+                            s.successful_pressure_events += 1;
+                        }
+                    }
+                    if let Some((first, max)) = a.first_swap_bytes.zip(a.max_swap_bytes) {
+                        s.successful_swap_samples += 1;
+                        s.successful_max_swap_growth_bytes = s
+                            .successful_max_swap_growth_bytes
+                            .max(Some(max.saturating_sub(first)));
+                    }
+                }
+                if let Some((q, t)) = r.queue_ms.zip(r.run_ms) {
+                    s.successful_total_ms.push(q.saturating_add(t));
+                }
                 if let Some(t) = r.run_ms {
                     s.successful_run_ms.push(t);
                     let start_gpu = r
@@ -125,15 +158,22 @@ pub fn report(root: &Path, since_hours: Option<u64>) -> io::Result<()> {
                     s.successful_by_start_gpu_ms[band].push(t);
                 }
             }
-            "cancelled" => s.cancelled += 1,
+            "cancelled" => {
+                s.cancelled += 1;
+                if let Some(q) = r.queue_ms {
+                    s.cancelled_queue_ms.push(q);
+                }
+            }
             _ => s.failed += 1,
         }
         s.completed += 1;
         if let Some(q) = r.queue_ms {
             s.queue_ms.push(q);
+            s.total_queue_ms = s.total_queue_ms.saturating_add(q);
         }
         if let Some(t) = r.run_ms {
             s.run_ms.push(t);
+            s.total_run_ms = s.total_run_ms.saturating_add(t);
         }
         s.max_child_peak_rss_bytes = s.max_child_peak_rss_bytes.max(r.child_peak_rss_bytes);
         if let Some(a) = r.during_run {
@@ -163,7 +203,8 @@ pub fn report(root: &Path, since_hours: Option<u64>) -> io::Result<()> {
         let (median_queue, p95_queue) = quantiles(&mut s.queue_ms);
         let (median_run, p95_run) = quantiles(&mut s.run_ms);
         let (successful_median, successful_p95) = quantiles(&mut s.successful_run_ms);
-        serde_json::json!({
+        let (rss_median, rss_p95) = quantiles(&mut s.successful_peak_rss_bytes);
+        let mut row = serde_json::json!({
             "label": label, "resource": resource, "source": source, "runtime_version": runtime_version, "runtime_revision": runtime_revision,
             "completed": s.completed, "succeeded": s.succeeded,
             "failed": s.failed, "cancelled": s.cancelled, "busy": s.busy,
@@ -191,7 +232,29 @@ pub fn report(root: &Path, since_hours: Option<u64>) -> io::Result<()> {
             "cpu_samples": s.cpu_samples,
             "mean_sampled_cpu_busy_pct": (s.cpu_samples > 0).then(|| s.cpu_sum / s.cpu_samples as f64),
             "mean_sampled_gpu_busy_pct": (s.gpu_samples > 0).then(|| s.gpu_sum as f64 / s.gpu_samples as f64)
-        })
+        });
+        let evidence = serde_json::json!({
+            "queue_samples": s.queue_ms.len(),
+            "run_samples": s.run_ms.len(),
+            "total_queue_ms": s.total_queue_ms,
+            "total_run_ms": s.total_run_ms,
+            "max_queue_ms": s.queue_ms.last(),
+            "cancelled_queue": distribution(&mut s.cancelled_queue_ms),
+            "busy_queue": distribution(&mut s.busy_queue_ms),
+            "successful_queue_plus_run": distribution(&mut s.successful_total_ms),
+            "successful_peak_rss_bytes": {
+                "count": s.successful_peak_rss_bytes.len(), "median": rss_median,
+                "p95": rss_p95, "max": s.successful_peak_rss_bytes.last()
+            },
+            "successful_pressure_observed_runs": s.successful_pressure_samples,
+            "successful_pressure_events": s.successful_pressure_events,
+            "successful_swap_observed_runs": s.successful_swap_samples,
+            "successful_max_swap_growth_bytes": s.successful_max_swap_growth_bytes,
+        });
+        if let (Some(row), serde_json::Value::Object(evidence)) = (row.as_object_mut(), evidence) {
+            row.extend(evidence);
+        }
+        row
     }).collect();
     println!(
         "{}",
