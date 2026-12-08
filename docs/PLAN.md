@@ -76,6 +76,8 @@
 
 ## 次の作業
 
+次の実装: 履歴にクラス予算の校正候補を追加します。同一 label・runtime revision の broker 単独 GPU 実行を最低3件、完全な子孫観測、正常圧力、swap/swapout 増分なしで評価します。欠測・並列混入・失敗・圧力悪化を区別し、観測最大値に2倍の余裕を持たせ128MiB単位で切り上げた試験予算を出します。現行 profile を自動上書きせず、追加計測なしで未登録の優先検証対象を絞ります。
+
 日常実行経路を broker に統一しました（ADR 0005）。run と ai-run は同じ同期 broker クライアントです。登録済み GPU label と profile の完全一致を broker が自動選択し、未登録は同一キューで単独実行します。直接起動は比較研究・対話用の明示 direct に限定、dispatch は同じ run 実装の別名です。Rust 53件・Python 5件、Clippy、release build 成功。呼び出し元環境・cwd・終了コード・実行中ログ、既知ラベルの重複実行、未知ラベルの単独実行、broker不在時の非実行を確認しました。常駐版と共通 ai-run を更新し、実運用 CPU smoke の broker 履歴記録、旧 foreground lease 保持中に新規 GPU smoke が external_lease で待機し取消コード130となることを確認しました。既存生成を中断していません。現行ローカル profile は2構成のみ。次は実モデルの登録拡充・自動校正と異種混合比較です。
 
 既存履歴から GPU 待機と foreground GPU 実行の重複を集計する機能を実装し、CLI に反映しました。125待機記録、116実行区間で待機区間合計1554.639秒のうち1553.520秒（99.93%）が単一 foreground 実行と重複、複数重複0、非重複1.119秒でした。上位は P-Image 4MP resident（279.909秒）、Anima 4K refine（177.709秒）、P-Image 8MP q4（150.339秒）、Anima 4K 8step（135.005秒）、Illustrious MLX（128.518秒）。重複は因果・削減可能時間ではありません。P-Image resident と Anima 4K には圧力悪化の記録もあるため、無条件並列化ではなく、工程単位の協調と予算校正の優先対象にします。履歴コマンドの旧/新版交互10回の中央値76.965/78.736ms（外部 GPU/CPU 負荷非統制）。Rust 51件、Clippy、release build 成功。GPU99〜100%で他の実画像生成が稼働中だったため新たなGPU負荷を追加せず、稼働 broker は再起動していません。次は実エンジンの工程境界を利用した混合反復を優先します。
