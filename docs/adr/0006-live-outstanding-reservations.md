@@ -25,3 +25,6 @@ footprint は正確な現在の物理占有量ではない。共有・圧縮・�
 
 ## 追補: 構成別の並列度と飽和
 [Netflix concurrency-limits](https://github.com/Netflix/concurrency-limits/blob/main/README.md) は応答時間から輻輳の兆候を検出します。[Apple Metal Compute](https://developer.apple.com/videos/play/tech-talks/10580/) はリソース共有でメモリ帯域消費を減らすこと、依存しない小規模なdispatchを重ねることを説明しています。別プロセスの推論では帯域・計算資源・重み共有の有無が異なるため、空き容量やネットワーク向けの応答時間比だけで並列度を決めません。同一ラベルの反復でjobs/sの改善を評価し、構成別のcohort上限で他の重い処理への拡大を防ぎます。限界改善の閾値5%は暫定値です。履歴から候補を得て実測で検証し、手動でpolicyに反映します。未知条件の自動拡張、オンライン制御、異種組の応答時間制約は引き続き研究します。
+
+## 追補: 予約不足とGPU飽和の分離、常駐方式への移行
+4〜8件の投入では、6件以上の完全な同時実行を再現できなかった原因は主に cohort_headroom の不足でした。GPU飽和と誤認せず、判定に使った予約とheadroomの差を追加計測なしで記録します。[Metalの非同期I/O](https://developer.apple.com/documentation/metal/resource-loading) はストレージロードとGPU処理の重複、[Metal Compute](https://developer.apple.com/videos/play/tech-talks/10580/) は同一リソース共有による帯域削減を説明しています。別プロセスの複製を増やし続けるより、対応エンジンではモデルを常駐させ、重み共有と要求単位制御を比較する価値があります。[MLX-LM server](https://github.com/ml-explore/mlx-lm/blob/main/mlx_lm/server.py) のBatchGenerator、[llama.cpp server設計](https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README-dev.md) のslotとbatch処理を参照します。常駐APIの応答終了だけでGPU完了とみなさず、エンジン内部の完了・キャッシュ使用量・取消・異常時の回収を検証対象にします。

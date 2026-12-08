@@ -329,3 +329,5 @@ ai-runtime history
 長短混合の再現には、VAE/conditionの例の同一入力と設定を使い、manifest の VAE を arrival_ms: 0、condition を arrival_ms: 1000 にします。同じ broker_serial/broker_parallel モードで比較します。直列モードはクライアントで順次投入する基準のため、到着時刻からの応答時間にはクライアント側待機を含み、brokerの queue_ms とは異なります。時間差の実行観測は history の insights.interference.staggered_pairs を参照します。[長短混合の実測](assets/mixed-stage-broker-benchmark.json)。
 
 同種の並列数を比較するには、同一argv・labelのジョブを異なるidで2〜8件用意し、既存の broker_parallel モードで各3回以上測ります。実際の同時数と時間は jobs / history の insights.interference.homogeneous_cohorts で確認します。profile の max_cohort_jobs はその構成を含む全GPUジョブ数の上限です。例えば軽量構成4・重い構成2とすると、軽量だけなら4、重い構成を含む場合は最大2となります。groups に同種の実測wall_msを登録すると、既存の小さい組に対する処理能力の改善が5%未満の場合、追加を抑制します。実測は [2〜4並列比較](assets/condition-concurrency-benchmark.json) を参照してください。
+
+上限を増やしても、要求件数と実際の同時数が一致するとは限りません。history の broker_evidence.admission_shortfalls は追加受付が拒否された理由別に必要量と利用可能量、最大不足を表示します。実測に基づく予約や圧力の制約を維持し、要求件数をGPUの飽和点として扱わないでください。[4〜8件投入の実測](assets/condition-saturation-benchmark.json)。
