@@ -736,6 +736,16 @@ fn interference_uses_isolated_pairs_and_matched_solo_baselines() {
     assert_eq!(pair["median_overlap_ms"], 1180);
     assert_eq!(pair["median_serial_ms"], 2000);
     assert!((pair["observed_speedup"].as_f64().unwrap() - 2000.0 / 1220.0).abs() < 1e-9);
+    assert_eq!(pair["member_timing"].as_array().unwrap().len(), 2);
+    for i in 0..2 {
+        let member = &pair["member_timing"][i];
+        assert_eq!(member["label"], pair["labels"][i]);
+        assert_eq!(member["clean_parallel_runs"], 3);
+        assert_eq!(member["median_solo_ms"], 1000);
+        assert_eq!(member["median_parallel_ms"], 1200);
+        assert_eq!(member["observed_slowdown"], 1.2);
+    }
+
     // A staggered arrival is separate from the simultaneous baseline.
     put("stagger-a.json", "a", 120000, 1000, 2, "test-revision", 10);
     put("stagger-b.json", "b", 120500, 1000, 2, "test-revision", 10);
@@ -821,6 +831,23 @@ fn interference_uses_isolated_pairs_and_matched_solo_baselines() {
             .unwrap()
     };
     assert_eq!(find(2)["clean_cohorts"], 3);
+    let homogeneous_pair = report["insights"]["interference"]["pairs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| {
+            r["labels"] == serde_json::json!(["a", "a"]) && r["runtime_revision"] == "test-revision"
+        })
+        .unwrap();
+    assert_eq!(
+        homogeneous_pair["member_timing"].as_array().unwrap().len(),
+        1
+    );
+    assert_eq!(
+        homogeneous_pair["member_timing"][0]["clean_parallel_runs"],
+        6
+    );
+
     assert_eq!(find(3)["clean_cohorts"], 3);
     assert_eq!(find(4)["clean_cohorts"], 3);
     assert_eq!(find(4)["median_wall_ms"], 1430);

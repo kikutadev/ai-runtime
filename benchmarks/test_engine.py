@@ -49,6 +49,24 @@ class EngineBenchmarkTest(unittest.TestCase):
                     row=run_case("runtime",jobs,Path(d),mode,5)
                     self.assertEqual(row["jobs"][0]["sha256"],hashlib.sha256(b"output").hexdigest())
 
+    def test_multiple_artifacts_have_individual_hashes_and_stable_identity(self):
+        jobs = [{"id":"multi","suffix":".out","artifact_suffixes":["-a.f32","-b.json"],
+                 "argv":[sys.executable,"-c",
+                         "import sys;open(sys.argv[1]+'-a.f32','wb').write(b'a');open(sys.argv[1]+'-b.json','wb').write(b'bc')",
+                         "{output}"]}]
+        rows=[]
+        for _ in range(2):
+            with tempfile.TemporaryDirectory() as d:
+                rows.append(run_case("",jobs,Path(d),"serial",5)["jobs"][0])
+        self.assertEqual(rows[0]["sha256"],rows[1]["sha256"])
+        self.assertEqual(rows[0]["artifact_bytes"],3)
+        self.assertEqual(rows[0]["artifacts"][0]["sha256"],hashlib.sha256(b"a").hexdigest())
+        self.assertEqual(rows[0]["artifacts"][1]["sha256"],hashlib.sha256(b"bc").hexdigest())
+        jobs[0]["artifact_suffixes"].append("-missing.f32")
+        with tempfile.TemporaryDirectory() as d:
+            with self.assertRaises(FileNotFoundError):
+                run_case("",jobs,Path(d),"serial",5)
+
 
 if __name__ == "__main__":
     unittest.main()

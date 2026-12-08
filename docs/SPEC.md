@@ -147,3 +147,6 @@ memory_first の policy profile には任意の max_cohort_jobs（1〜8）を指
 
 
 `ai-runtime reload` は起動時に指定した policy ファイルを再検証し、待機・実行・取消中ジョブが存在しない場合にのみ同じbrokerで更新します。読込・検証失敗時は旧設定を維持します。policy未指定で起動した場合は拒否します。完了ジョブID、ログ、セッションを維持し、採用した世代番号（セッション内1始まり）を GPU ジョブの broker_evidence.policy_generation に記録します。自動再読込は行いません。運用者はファイルをatomic renameしてから reload します。
+
+
+同時開始の pairs.member_timing は、クラス別の正常な単独実行と正常な混合実行の個別実行時間中央値を比較します。同一ラベルの組は2件を一つのラベルにまとめます。正常組3件以上・全組正常かつ対象ラベルの同負荷帯単独成功3件以上の場合のみ observed_slowdown を出します。これは待機を含まない実行時間比であり、応答時間や因果効果ではありません。

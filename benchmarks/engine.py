@@ -3,7 +3,8 @@
 
 Manifest: {"jobs":[{"id":"name","argv":["engine", "...", "{output}"],
                     "suffix":".png","arrival_ms":0}]}. Each command must create exactly one
-specified output, be repeatable and safe to run concurrently. The engine must
+specified output, or a set of files with explicit artifact_suffixes appended
+to the output prefix, be repeatable and safe to run concurrently. The engine must
 honor AI_RUNTIME_COOPERATIVE=1 for cooperative trials.
 Explicit broker_serial/broker_parallel modes use the existing broker and each
 job requires a label matching the workload profile. They do not bypass the
@@ -93,14 +94,26 @@ def run_case(runtime, jobs, root, mode, timeout):
     for row in rows:
         job = by_id[row["id"]]
         artifact = root / (job["id"] + job["suffix"])
-        row["artifact_bytes"] = artifact.stat().st_size
-        if row["artifact_bytes"] == 0:
-            raise RuntimeError("empty artifact")
-        digest = hashlib.sha256()
-        with artifact.open("rb") as stream:
-            for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-                digest.update(chunk)
-        row["sha256"] = digest.hexdigest()
+        suffixes = job.get("artifact_suffixes", [""])
+        files = []
+        for suffix in suffixes:
+            path = Path(str(artifact) + suffix)
+            size = path.stat().st_size
+            if size == 0:
+                raise RuntimeError("empty artifact")
+            digest = hashlib.sha256()
+            with path.open("rb") as stream:
+                for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                    digest.update(chunk)
+            files.append({"suffix": suffix, "bytes": size, "sha256": digest.hexdigest()})
+        row["artifact_bytes"] = sum(f["bytes"] for f in files)
+        if "artifact_suffixes" in job:
+            row["artifacts"] = files
+            # Hash the ordered manifest, not just concatenated bytes, so
+            # boundaries and artifact names are part of the identity.
+            row["sha256"] = hashlib.sha256(json.dumps(files, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+        else:
+            row["sha256"] = files[0]["sha256"]
     return {"wall_ms_including_hash": (time.perf_counter()-start)*1000,
             "makespan_ms": max(row["completed_ms"] for row in rows), "jobs": rows}
 
@@ -129,6 +142,11 @@ def main():
             p.error("arrival_ms must be an integer in 0..600000")
         if not re.fullmatch(r"\.[A-Za-z0-9]{1,12}",j.get("suffix","")) or not isinstance(j.get("argv"),list) or not j["argv"] or not all(isinstance(a,str) and "\0" not in a for a in j["argv"]) or sum(a.count("{output}") for a in j["argv"]) != 1:
             p.error("invalid argv, suffix, or output placeholder")
+        suffixes = j.get("artifact_suffixes", [""])
+        if "artifact_suffixes" in j and (not isinstance(suffixes,list) or not 1 <= len(suffixes) <= 32
+                or not all(isinstance(s,str) and re.fullmatch(r"[-._][A-Za-z0-9_.-]{0,63}",s) and ".." not in s for s in suffixes)
+                or len(set(suffixes)) != len(suffixes)):
+            p.error("artifact_suffixes requires 1..32 unique safe suffixes")
     modes = list(dict.fromkeys(args.modes))
     if any(m in BROKER_MODES for m in modes):
         if not all(re.fullmatch(r"[A-Za-z0-9._-]{1,96}",j.get("label","")) for j in jobs):

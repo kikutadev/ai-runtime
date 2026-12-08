@@ -34,6 +34,17 @@ struct PairEvidence {
     wall: Vec<u64>,
     overlap: Vec<u64>,
     clean_wall: Vec<u64>,
+    clean_member_ms: [Vec<u64>; 2],
+}
+
+#[derive(Serialize)]
+struct MemberTiming {
+    label: String,
+    clean_solo_runs: usize,
+    clean_parallel_runs: usize,
+    median_solo_ms: Option<u64>,
+    median_parallel_ms: Option<u64>,
+    observed_slowdown: Option<f64>,
 }
 
 #[derive(Serialize)]
@@ -49,6 +60,7 @@ struct PairReport {
     clean_solo_runs: [usize; 2],
     median_serial_ms: Option<u64>,
     observed_speedup: Option<f64>,
+    member_timing: Vec<MemberTiming>,
 }
 
 #[derive(Default)]
@@ -266,11 +278,16 @@ impl Interference {
                         if gap <= 100 && gap <= a.duration.min(b.duration) / 10 {
                             let mut labels = [a.label.clone(), b.label.clone()];
                             labels.sort();
+                            let same = labels[0] == labels[1];
+                            let first_index = usize::from(a.label != labels[0]);
                             let e = pairs.entry((revision.clone(), labels, a.band)).or_default();
                             e.wall.push(wall);
                             e.overlap.push(overlap);
                             if a.clean && b.clean && a.band < 3 {
                                 e.clean_wall.push(wall);
+                                e.clean_member_ms[first_index].push(a.duration);
+                                e.clean_member_ms[if same { 0 } else { 1 - first_index }]
+                                    .push(b.duration);
                             }
                         } else {
                             // Preserve start order. Late admission and late
@@ -326,6 +343,28 @@ impl Interference {
             } else {
                 None
             };
+            let comparable = e.clean_wall.len() >= 3 && e.clean_wall.len() == e.wall.len();
+            let member_count = if labels[0] == labels[1] { 1 } else { 2 };
+            let member_timing = (0..member_count)
+                .map(|i| {
+                    let n = e.clean_member_ms[i].len();
+                    let parallel = median_optional(&mut e.clean_member_ms[i]);
+                    let solo = (counts[i] > 0).then_some(medians[i]);
+                    let slowdown = if comparable && counts[i] >= 3 {
+                        parallel.zip(solo).map(|(p, s)| p as f64 / s as f64)
+                    } else {
+                        None
+                    };
+                    MemberTiming {
+                        label: labels[i].clone(),
+                        clean_solo_runs: counts[i],
+                        clean_parallel_runs: n,
+                        median_solo_ms: solo,
+                        median_parallel_ms: parallel,
+                        observed_slowdown: slowdown,
+                    }
+                })
+                .collect();
             report.pairs.push(PairReport {
                 labels,
                 runtime_version: revision.0,
@@ -338,6 +377,7 @@ impl Interference {
                 clean_solo_runs: counts,
                 median_serial_ms: serial,
                 observed_speedup: speedup,
+                member_timing,
             });
         }
         for ((revision, [leader_label, follower_label], band), mut e) in staggered {
