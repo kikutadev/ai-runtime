@@ -64,9 +64,19 @@ fn load_json<T: serde::de::DeserializeOwned>(path: &Path) -> io::Result<T> {
     serde_json::from_slice(&bytes).map_err(|e| invalid(&e.to_string()))
 }
 
+#[derive(Clone, Copy, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum QueueOrder {
+    #[default]
+    Fifo,
+    Shortest,
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Policy {
+    #[serde(default)]
+    pub queue_order: QueueOrder,
     pub memory_budget_mib: u64,
     pub profiles: BTreeMap<String, Profile>,
     pub groups: Vec<Group>,
@@ -98,6 +108,15 @@ impl Policy {
             }
         }
         Ok(policy)
+    }
+    pub fn queue_estimate_ms(&self, class: Option<&str>) -> f64 {
+        if self.queue_order == QueueOrder::Shortest {
+            class
+                .and_then(|c| self.profiles.get(c))
+                .map_or(f64::INFINITY, |p| p.solo_ms)
+        } else {
+            f64::INFINITY
+        }
     }
     pub fn allows(&self, classes: &[&str]) -> bool {
         eligible_classes(

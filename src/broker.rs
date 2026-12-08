@@ -732,6 +732,7 @@ fn serve(dir: &Path, policy: Option<&Policy>) -> io::Result<()> {
                     {
                         break;
                     }
+                    let selection_time = Instant::now();
                     let candidate = jobs
                         .values()
                         .filter(|j| {
@@ -742,11 +743,27 @@ fn serve(dir: &Path, policy: Option<&Policy>) -> io::Result<()> {
                                     j.resource != Resource::Gpu
                                 }
                         })
-                        .max_by_key(|j| {
-                            (
-                                u64::from(j.priority) + j.submitted.elapsed().as_secs() / 5,
-                                std::cmp::Reverse(j.id),
-                            )
+                        .max_by(|a, b| {
+                            // Evaluate both jobs at the same instant. Keep priority
+                            // and aging ahead of any predicted service time.
+                            let now = selection_time;
+                            let rank = |j: &Job| {
+                                u64::from(j.priority)
+                                    + now.duration_since(j.submitted).as_secs() / 5
+                            };
+                            let estimate = |j: &Job| {
+                                if resource == Resource::Gpu {
+                                    policy.map_or(f64::INFINITY, |p| {
+                                        p.queue_estimate_ms(j.class.as_deref())
+                                    })
+                                } else {
+                                    f64::INFINITY
+                                }
+                            };
+                            rank(a)
+                                .cmp(&rank(b))
+                                .then_with(|| estimate(b).total_cmp(&estimate(a)))
+                                .then_with(|| b.id.cmp(&a.id))
                         })
                         .map(|j| j.id);
                     let Some(id) = candidate else {

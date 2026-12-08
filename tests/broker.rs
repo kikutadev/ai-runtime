@@ -353,3 +353,68 @@ fn broker_reaps_short_lived_jobs_without_losing_exit_status() {
     }
     b.shutdown();
 }
+
+#[test]
+fn shortest_policy_orders_waiting_jobs_without_overriding_priority() {
+    let policy = json!({
+        "queue_order":"shortest",
+        "memory_budget_mib": 100,
+        "profiles": {
+            "long":{"solo_ms":1000,"peak_mib":50},
+            "short":{"solo_ms":100,"peak_mib":50}
+        },
+        "groups":[]
+    });
+    let mut b = Broker::new(Some(policy));
+    let gate = b.dir.join("gate");
+    let gate = gate.to_str().unwrap();
+    let log = b.dir.join("order");
+    let log = log.to_str().unwrap();
+    let first = b.submit(&[
+        "--",
+        "/bin/sh",
+        "-c",
+        "while [ ! -e \"$1\" ]; do sleep .01; done",
+        "sh",
+        gate,
+    ]);
+    b.until(&first, "running");
+    let long = b.submit(&[
+        "--class",
+        "long",
+        "--",
+        "/bin/sh",
+        "-c",
+        "echo long >> \"$1\"",
+        "sh",
+        log,
+    ]);
+    let short = b.submit(&[
+        "--class",
+        "short",
+        "--",
+        "/bin/sh",
+        "-c",
+        "echo short >> \"$1\"",
+        "sh",
+        log,
+    ]);
+    let priority = b.submit(&[
+        "--class",
+        "long",
+        "--priority",
+        "1",
+        "--",
+        "/bin/sh",
+        "-c",
+        "echo priority >> \"$1\"",
+        "sh",
+        log,
+    ]);
+    fs::write(gate, b"").unwrap();
+    for id in [&first, &long, &short, &priority] {
+        assert_eq!(b.get(&["wait", id])["state"], "succeeded");
+    }
+    assert_eq!(fs::read_to_string(log).unwrap(), "priority\nshort\nlong\n");
+    b.shutdown();
+}

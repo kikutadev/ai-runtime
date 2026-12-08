@@ -98,6 +98,12 @@ do {
         if let gate = gate, air_stage_acquire(gate, false) != 0 { fail("acquire stage") }
         waitNS += now() - t
         command.commit()
+        // Optional readiness marker for staggered-arrival latency benchmarks.
+        // Publish only after the first actual GPU submission.
+        if from == 0, let path = ProcessInfo.processInfo.environment["AIR_PROBE_READY_FILE"] {
+            do { try Data().write(to: URL(fileURLWithPath: path), options: .atomic) }
+            catch { fail("could not publish readiness marker: \(error)") }
+        }
         command.waitUntilCompleted()
         // Release only after the command buffer has actually completed.
         if let gate = gate, air_stage_release(gate) != 0 { fail("release stage") }

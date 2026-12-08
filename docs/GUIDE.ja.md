@@ -209,3 +209,29 @@ ai-runtime submit --record model-profile -- ENGINE ARGS...
 ```sh
 python3 benchmarks/compare.py --runtime target/release/ai-runtime --previous-runtime /path/to/previous/ai-runtime --launch-only --launch-repeats 50
 ```
+
+## 待ち行列の順序を比較する
+
+broker の policy JSON に `"queue_order": "shortest"` を追加すると、実効優先度が同じ GPU ジョブの中で、クラスの solo_ms が短いものを先に実行します。既定は `"fifo"` です。並列化を許可したくない場合は groups を空配列にしてください。実行中のジョブを途中で止める機能ではありません。
+
+日常の履歴を使った非プリエンプティブ・単一GPUのリプレイ:
+
+```sh
+python3 benchmarks/replay_queue.py
+python3 -m unittest discover -s benchmarks -p 'test_replay_queue.py'
+```
+
+成功した foreground GPU ジョブの受付時刻と観測実行時間を再利用します。予測はシミュレーション内ですでに完了した同一ラベル・バージョン・revision の中央値（既定2件以上）だけを使います。比較対象は FIFO、過去記録による予測、実時間を事前に知っている仮想的な短時間優先です。いずれも優先度は同じと仮定し、5秒ごとの aging を維持します。最後の方式は実行可能な予測器ではありません。失敗・取消・未完了・他リソースは除外し、件数を出します。出力は集計値だけでラベルや生ログを含みません。実際のGPU競合、メモリ帯域、品質、キャンセルの効果は再現しません。
+
+## 長時間GPU処理中の短時間ジョブ
+
+既存の stage-probe を使い、長い Metal 処理の最初の command buffer が投入された後に短いジョブを起動します。直接並列、全プロセス lease、stage lease を交互反復し、短いジョブの応答時間・総完了時間・GPU時間・RSS・出力検証を比較します。
+
+```sh
+cargo build --release --locked
+mkdir -p target/benchmarks
+xcrun swiftc -O -I include benchmarks/stage_probe.swift target/release/libai_runtime.a -o target/benchmarks/stage-probe
+ai-runtime run --try -- python3 benchmarks/stage_latency.py --runtime target/release/ai-runtime --probe target/benchmarks/stage-probe --repeats 5 --chunks 1 4 16 32
+```
+
+外側の lease は他の協調ジョブとの排他用で、各試行は隔離した内側の lease を使用します。busy の場合は実験を開始しません。GPU driver の外部負荷は別途記録します。これは合成 Metal 処理であり実モデルの性能ではありません。

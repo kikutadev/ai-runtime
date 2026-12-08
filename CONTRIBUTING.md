@@ -9,6 +9,7 @@ On an Apple Silicon Mac with Rust and the Xcode Command Line Tools:
 ```sh
 cargo fmt --check
 cargo test --locked
+python3 -m unittest discover -s benchmarks -p 'test_replay_queue.py'
 cargo clippy --locked --all-targets -- -D warnings
 cargo build --release --locked
 ```
