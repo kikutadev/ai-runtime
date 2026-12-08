@@ -327,3 +327,5 @@ ai-runtime history
 同一broker経由で、直列と同時投入を交互に測定します。実際の重複数は履歴で確認します。既存ジョブがある場合は待機や競合が測定結果に含まれるため、負荷条件も記録してください。タイムアウト時は同期クライアントへ取消シグナルを送り、接続切断等で取消が完了しない場合は jobs を確認してください。[実測例](assets/condition-broker-benchmark.json)。
 
 長短混合の再現には、VAE/conditionの例の同一入力と設定を使い、manifest の VAE を arrival_ms: 0、condition を arrival_ms: 1000 にします。同じ broker_serial/broker_parallel モードで比較します。直列モードはクライアントで順次投入する基準のため、到着時刻からの応答時間にはクライアント側待機を含み、brokerの queue_ms とは異なります。時間差の実行観測は history の insights.interference.staggered_pairs を参照します。[長短混合の実測](assets/mixed-stage-broker-benchmark.json)。
+
+同種の並列数を比較するには、同一argv・labelのジョブを異なるidで2〜8件用意し、既存の broker_parallel モードで各3回以上測ります。実際の同時数と時間は jobs / history の insights.interference.homogeneous_cohorts で確認します。profile の max_cohort_jobs はその構成を含む全GPUジョブ数の上限です。例えば軽量構成4・重い構成2とすると、軽量だけなら4、重い構成を含む場合は最大2となります。groups に同種の実測wall_msを登録すると、既存の小さい組に対する処理能力の改善が5%未満の場合、追加を抑制します。実測は [2〜4並列比較](assets/condition-concurrency-benchmark.json) を参照してください。

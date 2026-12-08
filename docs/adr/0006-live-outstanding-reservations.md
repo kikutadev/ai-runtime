@@ -22,3 +22,6 @@ footprint は正確な現在の物理占有量ではない。共有・圧縮・�
 
 ## 追補: 短い要求の応答と長い処理への干渉
 [NVIDIA Triton の iterative sequence batching](https://docs.nvidia.com/deeplearning/triton-inference-server/user-guide/docs/user_guide/batcher.html) は要求を反復境界で再スケジュールする方式です。[GSLICE](https://doi.org/10.1145/3419111.3421284) は応答時間制約を維持しながら資源配分・バッチを適応させます。[Apple Metal CPU/GPU synchronization](https://developer.apple.com/documentation/metal/synchronizing-cpu-and-gpu-work) の command buffer 完了境界・非同期投入を使えば、対応エンジンでは全プロセス単位より細かい制御を検証できます。まず既存の並列受付で長短混合の全完了・後続応答・先行時間を測り、同時開始と時間差開始の記録を分離します。短い要求を高速化しても先行処理が極端に遅くなる方式は採用しません。CUDA MPSやGPUカーネルの横断プリエンプションをMetalで利用できるとは仮定しません。
+
+## 追補: 構成別の並列度と飽和
+[Netflix concurrency-limits](https://github.com/Netflix/concurrency-limits/blob/main/README.md) は応答時間から輻輳の兆候を検出します。[Apple Metal Compute](https://developer.apple.com/videos/play/tech-talks/10580/) はリソース共有でメモリ帯域消費を減らすこと、依存しない小規模なdispatchを重ねることを説明しています。別プロセスの推論では帯域・計算資源・重み共有の有無が異なるため、空き容量やネットワーク向けの応答時間比だけで並列度を決めません。同一ラベルの反復でjobs/sの改善を評価し、構成別のcohort上限で他の重い処理への拡大を防ぎます。限界改善の閾値5%は暫定値です。履歴から候補を得て実測で検証し、手動でpolicyに反映します。未知条件の自動拡張、オンライン制御、異種組の応答時間制約は引き続き研究します。
