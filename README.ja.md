@@ -60,7 +60,7 @@ ai-runtime run --record demo-a -- /bin/sleep 5
 ai-runtime run --record demo-b -- /bin/sleep 1
 ```
 
-2つ目はGPU実行権が空くまで待ちます。CPU専用処理には `--resource cpu`、待機せずに終了するには 比較研究用の `direct --try` を指定します（競合時の終了コード75）。
+2つ目は同じキューで待機します。CPU専用処理には `--resource cpu` を指定します。
 
 ## ベンチマーク
 
