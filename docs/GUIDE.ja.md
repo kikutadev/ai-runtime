@@ -273,3 +273,28 @@ ai-runtime run --try -- python3 benchmarks/stage_latency.py --runtime target/rel
 受付制御の調査には `ai-runtime history --since-hours 24` の insights を利用します。top_wait_groups は待ち時間の大きいグループ、broker_queue_reason_us は新しい broker の理由別累積時間、successful_memory_risk_groups は成功してもホストのメモリ悪化が観測されたグループです。個別ジョブは `ai-runtime jobs` / `ai-runtime job ID` の wait_reason と broker_evidence で確認できます。古い履歴の理由は推定せず、observed_runs で観測範囲を確認します。
 
 メモリ予算の評価には history の successful_observed_child_peak_footprint_bytes を利用します。GPU を使うエンジンを直接起動した場合の物理 footprint と RSS を別々に比較できます。/usr/bin/time 等でエンジンを包むと直接子は wrapper になるため、この測定ではエンジンを直接指定してください。短時間で終了した子のピークは欠測または過小観測の可能性があります。独立した外部計測、反復、圧力・swap 観測と合わせて予算を決めます。
+
+
+### VAE とテキスト処理の混合計測
+
+P-Image-OSS Metal の既存 1664×2432 latent を使う例です。MODEL_ROOT は tokenizer・text_encoder・vae を含むディレクトリ、LATENT は実生成の latent.f32 を指定します。新規の空の検証ディレクトリから実行し、直列 broker と memory_first の各設定で出力名を分けます。クラスの予算はこの構成の観測値に限定します。
+
+```sh
+"$ENGINE" resize-latent "$LATENT" 1664 2432 1248 1824 input.f32
+export P_IMAGE_VAE_BATCH=4 P_IMAGE_VAE_HALF=8 P_IMAGE_VAE_OVERLAP=64
+export P_IMAGE_VAE_PREFETCH=0
+ai-runtime dispatch --record p-image-vae-1248x1824-half8-b4-o64 \
+  --class p-image-vae-1248x1824-half8-b4-o64 -- "$ENGINE" decode \
+  "$MODEL_ROOT/vae/diffusion_pytorch_model.safetensors" "$MODEL_ROOT/vae/config.json" \
+  input.f32 1248 1824 image.png &
+long_pid=$!
+sleep 1
+ai-runtime dispatch --record p-image-condition-short --class p-image-condition-short -- \
+  "$ENGINE" condition "$MODEL_ROOT" 'A blue ceramic cup' text.f32
+wait "$long_pid"
+ai-runtime jobs
+ai-runtime history
+shasum -a 256 image.png text.f32
+```
+
+試験の memory_first policy は上記2クラス（それぞれ peak_mib 1024、solo_ms は VAE 19500 / condition 2870）、max_gpu_jobs 2、memory_budget_mib 2048、reserve_free_mib 1024、cache_credit_pct 25、groups [] です。直列 broker は policy なしで起動し、コマンドの --class 指定を除きます。別の状態ディレクトリでの直接比較は本番の GPU lease を共有しないため、ホスト負荷と圧力を観測して研究時に限って利用します。
