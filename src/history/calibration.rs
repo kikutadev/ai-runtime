@@ -5,8 +5,6 @@ use serde::Serialize;
 use std::collections::BTreeMap;
 
 const MIN_RUNS: usize = 3;
-const MIB: u64 = 1024 * 1024;
-const ROUND_MIB: u64 = 128;
 
 #[derive(Default)]
 pub(super) struct Calibration {
@@ -51,11 +49,37 @@ pub(super) struct Candidate {
 
 pub(super) fn clean_memory(r: &Record) -> Option<bool> {
     let start = r.at_start.as_ref()?;
-    let a = r.during_run.as_ref()?;
+    let a = r.during_run.as_ref();
+    // A confirmed risk must not disappear when another counter is missing.
+    if start.memory_pressure_raw.is_some_and(|p| p != 1)
+        || a.and_then(|a| a.max_pressure_raw).is_some_and(|p| p != 1)
+    {
+        return Some(false);
+    }
+    let a = a?;
+    let swap_start = start.swap_used_bytes.min(a.first_swap_bytes);
+    // Compare available observations even when a separate counter is absent.
+    let swap_growth = start
+        .swap_used_bytes
+        .zip(a.max_swap_bytes)
+        .is_some_and(|(s, m)| m > s)
+        || a.first_swap_bytes
+            .zip(a.max_swap_bytes)
+            .is_some_and(|(s, m)| m > s);
+    let swapout_growth = start
+        .swapout_pages
+        .zip(a.max_swapout_pages)
+        .is_some_and(|(s, m)| m > s)
+        || a.first_swapout_pages
+            .zip(a.max_swapout_pages)
+            .is_some_and(|(s, m)| m > s);
+    if swap_growth || swapout_growth {
+        return Some(false);
+    }
     let pressure = start.memory_pressure_raw?.max(a.max_pressure_raw?);
-    let swap_start = start.swap_used_bytes?.min(a.first_swap_bytes?);
+    let swap_start = swap_start?;
     let swap_max = a.max_swap_bytes?;
-    let swapouts_start = a.first_swapout_pages?;
+    let swapouts_start = start.swapout_pages.unwrap_or(a.first_swapout_pages?);
     let swapouts_max = a.max_swapout_pages?;
     Some(pressure == 1 && swap_max <= swap_start && swapouts_max == swapouts_start)
 }
@@ -134,11 +158,8 @@ impl Calibration {
                 {
                     // Include larger observed successful parallel footprints too:
                     // calibration must never discard contrary memory evidence.
-                    let peak = e.successful_peak_bytes.unwrap_or(0).saturating_mul(2);
-                    let peak_mib = peak
-                        .div_ceil(MIB)
-                        .div_ceil(ROUND_MIB)
-                        .saturating_mul(ROUND_MIB);
+                    let peak_mib =
+                        crate::planner::trial_reservation_mib(e.successful_peak_bytes.unwrap_or(0));
                     e.accepted_ms.sort_unstable();
                     let n = e.accepted_ms.len();
                     Some(TrialProfile {

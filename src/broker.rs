@@ -114,6 +114,7 @@ enum Request {
         id: u64,
     },
     Reload,
+    Policy,
     Shutdown,
 }
 struct Envelope {
@@ -277,6 +278,7 @@ pub fn command(action: &str, args: Vec<std::ffi::OsString>) -> io::Result<u8> {
         "wait" => Request::Wait { id: id()? },
         "cancel" => Request::Cancel { id: id()? },
         "reload" if args.is_empty() => Request::Reload,
+        "policy" if args.is_empty() => Request::Policy,
         "shutdown" if args.is_empty() => Request::Shutdown,
         _ => return Err(invalid("invalid broker command")),
     };
@@ -529,22 +531,34 @@ impl Job {
             "exit_code":self.exit_code,"signal":self.signal,"error":self.message,
             "stdout":self.log_dir.join("stdout.log"),"stderr":self.log_dir.join("stderr.log")})
     }
-    fn finish(&mut self, state: State, code: u8, signal: Option<i32>, message: Option<String>) {
+    fn finish(
+        &mut self,
+        state: State,
+        code: u8,
+        signal: Option<i32>,
+        message: Option<String>,
+        policy: Option<&mut Policy>,
+    ) {
         self.close_wait(Instant::now());
         self.state = state;
         self.exit_code = Some(code);
         self.signal = signal;
         self.message = message;
         self.ended = Some(Instant::now());
-        if let Some(mut recorder) = self.recorder.take() {
-            recorder.set_broker_evidence(self.evidence.clone());
+        if let Some(recorder) = self.recorder.take() {
             let state = match state {
                 State::Succeeded => "succeeded",
                 State::Cancelled => "cancelled",
                 _ => "failed",
             };
-            if let Err(e) = recorder.finish_outcome(state, Some(code.into()), signal, self.peak_rss)
-            {
+            if let Err(e) = recorder.finish_broker_outcome(
+                state,
+                Some(code.into()),
+                signal,
+                self.peak_rss,
+                &mut self.evidence,
+                policy,
+            ) {
                 eprintln!("ai-runtime: could not finalize broker record: {e}");
             }
         }
@@ -556,7 +570,7 @@ impl Job {
             let _ = waiter.send(value.clone());
         }
     }
-    fn reap(&mut self) -> io::Result<()> {
+    fn reap(&mut self, policy: Option<&mut Policy>) -> io::Result<()> {
         if let Some(child) = &self.child {
             if let Some(recorder) = &mut self.recorder {
                 recorder.observe_child(child.id());
@@ -593,13 +607,14 @@ impl Job {
                 code,
                 signal,
                 None,
+                policy,
             );
         }
         Ok(())
     }
     fn cancel(&mut self) {
         if self.state == State::Queued {
-            self.finish(State::Cancelled, 130, None, None);
+            self.finish(State::Cancelled, 130, None, None, None);
         }
         if self.state == State::Running {
             if let Some(child) = &self.child {
@@ -695,15 +710,12 @@ fn launch(job: &mut Job, fd: i32, gpu_children: usize) -> io::Result<()> {
         job.evidence.peak_gpu_children = Some(gpu_children);
     }
     if let Err(e) = register(fd, event(pid as usize, libc::EVFILT_PROC, libc::NOTE_EXIT)) {
-        job.reap()?;
-        if job.child.is_some() {
-            // The periodic reap watchdog also handles a failed registration
-            // (e.g. a child exiting concurrently with NOTE_EXIT registration).
-            eprintln!(
-                "ai-runtime: process notification unavailable for job {}: {e}",
-                job.id
-            );
-        }
+        // The periodic watchdog reaps through the same completion-feedback
+        // path, including a child exiting during NOTE_EXIT registration.
+        eprintln!(
+            "ai-runtime: process notification unavailable for job {}: {e}",
+            job.id
+        );
     }
     Ok(())
 }
@@ -917,7 +929,7 @@ fn serve(dir: &Path, policy_path: Option<&Path>) -> io::Result<()> {
     let mut shutdown_reply = None;
     loop {
         for job in jobs.values_mut() {
-            job.reap()?;
+            job.reap(active_policy.as_mut())?;
             if job.state == State::Cancelling
                 && job
                     .cancel_at
@@ -934,6 +946,9 @@ fn serve(dir: &Path, policy_path: Option<&Path>) -> io::Result<()> {
             .any(|j| j.resource == Resource::Gpu && j.child.is_some())
         {
             lease = None;
+            if let Some(p) = active_policy.as_mut() {
+                p.drain_after_risk = false;
+            }
         }
         for Envelope { request, reply } in rx.try_iter() {
             let policy = active_policy.as_ref();
@@ -1068,6 +1083,14 @@ fn serve(dir: &Path, policy_path: Option<&Path>) -> io::Result<()> {
                     }
                     None => error("unknown job"),
                 },
+                Request::Policy => ok(match policy {
+                    Some(p) => {
+                        json!({"policy_generation":policy_generation,"adaptive_memory":p.adaptive_memory,
+                        "drain_after_risk":p.drain_after_risk,"max_gpu_jobs":p.max_gpu_jobs,
+                        "memory_budget_mib":p.memory_budget_mib,"profiles":p.profiles})
+                    }
+                    None => Value::Null,
+                }),
                 Request::Reload => {
                     if stopping || jobs.values().any(|j| !j.state.terminal()) {
                         error("reload requires an idle broker")
@@ -1185,6 +1208,11 @@ fn serve(dir: &Path, policy_path: Option<&Path>) -> io::Result<()> {
                     }
                     let mut allocated_credit = None;
                     if resource == Resource::Gpu && running > 0 {
+                        if policy.is_some_and(|p| p.drain_after_risk) {
+                            mark_waiting(&mut jobs, resource, id, "adaptive_cohort_drain", true);
+                            break;
+                        }
+
                         if policy.is_some_and(|p| jobs.values().any(|j| j.reservation_exceeded(p)))
                         {
                             mark_waiting(
@@ -1322,6 +1350,7 @@ fn serve(dir: &Path, policy_path: Option<&Path>) -> io::Result<()> {
                             },
                             None,
                             Some(e.to_string()),
+                            None,
                         );
                     }
                     if job.child.is_some() {

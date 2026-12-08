@@ -16,7 +16,7 @@ pub struct Manifest {
     pub groups: Vec<Group>,
     pub jobs: Vec<Job>,
 }
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Profile {
     pub solo_ms: f64,
@@ -140,6 +140,34 @@ impl AdmissionBlock {
     }
 }
 
+/// Same conservative trial reservation as the offline history calibration.
+pub(crate) fn trial_reservation_mib(peak_bytes: u64) -> u64 {
+    peak_bytes
+        .saturating_mul(2)
+        .div_ceil(1024 * 1024)
+        .div_ceil(128)
+        .saturating_mul(128)
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub(crate) struct MemoryAdaptation {
+    pub reason: String,
+    pub observed_peak_bytes: Option<u64>,
+    pub clean_memory: Option<bool>,
+    pub peak_mib_before: Option<u64>,
+    pub peak_mib_after: Option<u64>,
+    pub cohort_limit_before: Option<usize>,
+    pub cohort_limit_after: Option<usize>,
+    pub clean_solos: u8,
+    pub reservation_unfunded: bool,
+}
+
+struct Recovery {
+    target: usize,
+    clean_solos: u8,
+    unfunded: bool,
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Policy {
@@ -157,6 +185,12 @@ pub struct Policy {
     pub queue_order: QueueOrder,
     #[serde(default)]
     pub backfill_max_jobs: u8,
+    #[serde(default)]
+    pub adaptive_memory: bool,
+    #[serde(skip)]
+    recovery: BTreeMap<String, Recovery>,
+    #[serde(skip)]
+    pub(crate) drain_after_risk: bool,
     pub memory_budget_mib: u64,
     pub profiles: BTreeMap<String, Profile>,
     pub groups: Vec<Group>,
@@ -191,6 +225,9 @@ impl Policy {
         {
             return Err(invalid("backfill_max_jobs requires memory_first and 0..8"));
         }
+        if policy.adaptive_memory && policy.admission != Admission::MemoryFirst {
+            return Err(invalid("adaptive_memory requires memory_first"));
+        }
         for (name, p) in &policy.profiles {
             if name.is_empty()
                 || name.len() > 128
@@ -213,6 +250,110 @@ impl Policy {
             }
         }
         Ok(policy)
+    }
+    /// Completion-driven feedback. Host-wide pressure is a conservative
+    /// signal, not proof this class caused it. No new sampler or history scan.
+    pub(crate) fn observe_memory(
+        &mut self,
+        class: Option<&str>,
+        peak: Option<u64>,
+        clean: Option<bool>,
+        clean_solo: bool,
+    ) -> Option<MemoryAdaptation> {
+        if !self.adaptive_memory {
+            return None;
+        }
+        let profile = class.and_then(|c| self.profiles.get_mut(c));
+        let before_peak = profile.as_ref().map(|p| p.peak_mib);
+        let before_cap = profile.as_ref().map(|p| {
+            p.max_cohort_jobs
+                .unwrap_or(self.max_gpu_jobs)
+                .min(self.max_gpu_jobs)
+        });
+        let overrun = peak
+            .zip(before_peak)
+            .is_some_and(|(b, m)| b > m.saturating_mul(1024 * 1024));
+        let risk = clean == Some(false);
+        if overrun || risk {
+            self.drain_after_risk = true;
+        }
+        let mut event = MemoryAdaptation {
+            reason: if overrun {
+                "reservation_exceeded"
+            } else {
+                "pressure_or_swap"
+            }
+            .into(),
+            observed_peak_bytes: peak,
+            clean_memory: clean,
+            peak_mib_before: before_peak,
+            peak_mib_after: before_peak,
+            cohort_limit_before: before_cap,
+            cohort_limit_after: before_cap,
+            clean_solos: 0,
+            reservation_unfunded: false,
+        };
+        let (Some(class), Some(profile)) = (class, profile) else {
+            return risk.then_some(event);
+        };
+        if overrun || risk {
+            let recovery = self.recovery.entry(class.into()).or_insert(Recovery {
+                target: before_cap.unwrap_or(1).min(2),
+                clean_solos: 0,
+                unfunded: false,
+            });
+            recovery.clean_solos = 0;
+            profile.max_cohort_jobs = Some(1);
+            if overrun {
+                let target = trial_reservation_mib(peak.unwrap());
+                if target <= self.memory_budget_mib {
+                    profile.peak_mib = profile.peak_mib.max(target);
+                } else {
+                    recovery.unfunded = true;
+                }
+            }
+            event.peak_mib_after = Some(profile.peak_mib);
+            event.cohort_limit_after = Some(1);
+            event.reservation_unfunded = recovery.unfunded;
+            return Some(event);
+        }
+        let recovery = self.recovery.get_mut(class)?;
+        if recovery.unfunded {
+            return None;
+        }
+        if clean_solo && clean == Some(true) && peak.is_some_and(|b| b > 0) {
+            let target = trial_reservation_mib(peak.unwrap());
+            if target > profile.peak_mib {
+                recovery.clean_solos = 0;
+                if target <= self.memory_budget_mib {
+                    profile.peak_mib = target;
+                    event.peak_mib_after = Some(target);
+                    event.reason = "requalification_reservation_increased".into();
+                } else {
+                    recovery.unfunded = true;
+                    event.reservation_unfunded = true;
+                    event.reason = "requalification_unfunded".into();
+                }
+                return Some(event);
+            }
+            recovery.clean_solos += 1;
+            event.clean_solos = recovery.clean_solos;
+            if recovery.clean_solos >= 3 {
+                profile.max_cohort_jobs = Some(recovery.target);
+                event.cohort_limit_after = Some(recovery.target);
+                event.reason = "requalified".into();
+                self.recovery.remove(class);
+            } else {
+                event.reason = "requalification_progress".into();
+            }
+            Some(event)
+        } else if recovery.clean_solos > 0 {
+            recovery.clean_solos = 0;
+            event.reason = "requalification_reset".into();
+            Some(event)
+        } else {
+            None
+        }
     }
     pub fn queue_estimate_ms(&self, class: Option<&str>) -> f64 {
         if self.queue_order == QueueOrder::Shortest {
@@ -810,6 +951,69 @@ mod tests {
         assert_eq!(p.block_reason(&["b", "c"], m, m, 0), None);
         assert_eq!(p.block_reason(&["a", "b", "c"], m, m, 0), None);
     }
+    #[test]
+    fn adaptive_memory_requalifies_only_after_clean_solo_evidence() {
+        let mut p:Policy=serde_json::from_str(r#"{
+            "admission":"memory_first","adaptive_memory":true,"max_gpu_jobs":6,
+            "memory_budget_mib":2048,"profiles":{"a":{"solo_ms":1000,"peak_mib":128,"max_cohort_jobs":6},
+            "b":{"solo_ms":1000,"peak_mib":512,"max_cohort_jobs":2}},"groups":[]
+        }"#).unwrap();
+        let mib = 1024 * 1024;
+        let event = p
+            .observe_memory(Some("a"), Some(200 * mib), Some(true), true)
+            .unwrap();
+        assert_eq!(event.reason, "reservation_exceeded");
+        assert_eq!(event.peak_mib_after, Some(512));
+        assert_eq!(p.profiles["a"].max_cohort_jobs, Some(1));
+        assert!(p.drain_after_risk);
+        assert_eq!(p.profiles["b"].max_cohort_jobs, Some(2));
+        for _ in 0..2 {
+            assert_eq!(
+                p.observe_memory(Some("a"), Some(220 * mib), Some(true), true)
+                    .unwrap()
+                    .reason,
+                "requalification_progress"
+            );
+        }
+        assert_eq!(
+            p.observe_memory(Some("a"), Some(220 * mib), None, true)
+                .unwrap()
+                .reason,
+            "requalification_reset"
+        );
+        for n in 1..=3 {
+            let e = p
+                .observe_memory(Some("a"), Some(220 * mib), Some(true), true)
+                .unwrap();
+            assert_eq!(e.clean_solos, n);
+        }
+        assert_eq!(p.profiles["a"].max_cohort_jobs, Some(2));
+        assert_eq!(p.profiles["a"].peak_mib, 512);
+        let e = p
+            .observe_memory(Some("a"), Some(1200 * mib), Some(false), false)
+            .unwrap();
+        assert!(e.reservation_unfunded);
+        assert_eq!(p.profiles["a"].max_cohort_jobs, Some(1));
+        for _ in 0..4 {
+            assert!(
+                p.observe_memory(Some("a"), Some(220 * mib), Some(true), true)
+                    .is_none()
+            );
+        }
+        assert_eq!(p.profiles["a"].max_cohort_jobs, Some(1));
+        assert_eq!(p.profiles["a"].peak_mib, 512);
+        let e = p.observe_memory(None, None, Some(false), false).unwrap();
+        assert_eq!(e.reason, "pressure_or_swap");
+        assert!(e.cohort_limit_after.is_none());
+        assert_eq!(p.profiles.len(), 2);
+        let e = p
+            .observe_memory(Some("b"), Some(10 * mib), Some(false), false)
+            .unwrap();
+        assert_eq!(e.reason, "pressure_or_swap");
+        assert_eq!(p.profiles["b"].max_cohort_jobs, Some(1));
+        assert_eq!(p.profiles["b"].peak_mib, 512);
+    }
+
     #[test]
     fn cohort_caps_and_marginal_throughput_prevent_unhelpful_expansion() {
         let mut p: Policy = serde_json::from_str(

@@ -115,6 +115,8 @@ pub(crate) struct BrokerEvidence {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub policy_generation: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory_adaptation: Option<crate::planner::MemoryAdaptation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub backfilled: Option<BackfillEvidence>,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub bypassed_by_jobs: u64,
@@ -199,6 +201,8 @@ struct SnapshotRecord {
     memory_free_bytes: Option<u64>,
     memory_pressure_raw: Option<u32>,
     swap_used_bytes: Option<u64>,
+    #[serde(default)]
+    swapout_pages: Option<u64>,
 }
 impl From<Snapshot> for SnapshotRecord {
     fn from(s: Snapshot) -> Self {
@@ -209,6 +213,7 @@ impl From<Snapshot> for SnapshotRecord {
             memory_free_bytes: s.memory_free_bytes,
             memory_pressure_raw: s.memory_pressure_raw,
             swap_used_bytes: s.swap_used_bytes,
+            swapout_pages: s.swapout_pages,
         }
     }
 }
@@ -501,6 +506,36 @@ impl Recorder {
         signal: Option<i32>,
         rss: Option<u64>,
     ) -> io::Result<()> {
+        self.finalize(state, code, signal, rss);
+        self.persist()
+    }
+    pub(crate) fn finish_broker_outcome(
+        mut self,
+        state: &str,
+        code: Option<i32>,
+        signal: Option<i32>,
+        rss: Option<u64>,
+        evidence: &mut BrokerEvidence,
+        policy: Option<&mut crate::planner::Policy>,
+    ) -> io::Result<()> {
+        self.finalize(state, code, signal, rss);
+        if self.record.resource == "gpu"
+            && self.record.started_unix_ms.is_some()
+            && let Some(policy) = policy
+        {
+            let tree = self.record.tree_footprint.as_ref();
+            let peak = tree.and_then(TreeEvidence::observed_peak_bytes);
+            let clean = calibration::clean_memory(&self.record);
+            let clean_solo = state == "succeeded"
+                && evidence.peak_gpu_children == Some(1)
+                && tree.is_some_and(|t| t.samples >= 3 && t.incomplete_samples == 0);
+            evidence.memory_adaptation =
+                policy.observe_memory(evidence.class.as_deref(), peak, clean, clean_solo);
+        }
+        self.set_broker_evidence(evidence.clone());
+        self.persist()
+    }
+    fn finalize(&mut self, state: &str, code: Option<i32>, signal: Option<i32>, rss: Option<u64>) {
         self.record.run_ms = self.running.map(|t| t.elapsed().as_millis() as u64);
         self.record.finished_unix_ms = Some(now_ms());
         self.stop_sampling();
@@ -512,7 +547,6 @@ impl Recorder {
         self.record.signal = signal;
         self.record.child_peak_rss_bytes = rss;
         self.record.last_checkpoint_unix_ms = Some(now_ms());
-        self.persist()
     }
 }
 

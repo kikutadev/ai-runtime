@@ -567,6 +567,7 @@ fn calibration_requires_clean_repeated_solo_evidence_and_uses_larger_parallel_pe
     row["run_ms"] = 100.into();
     row["at_start"]["memory_pressure_raw"] = 1.into();
     row["at_start"]["swap_used_bytes"] = 100.into();
+    row["at_start"]["swapout_pages"] = 10.into();
     row["during_run"]["max_pressure_raw"] = 1.into();
     row["during_run"]["first_swap_bytes"] = 100.into();
     row["during_run"]["max_swap_bytes"] = 100.into();
@@ -654,6 +655,7 @@ fn interference_uses_isolated_pairs_and_matched_solo_baselines() {
     row["at_start"]["gpu_busy_pct"] = 10.into();
     row["at_start"]["memory_pressure_raw"] = 1.into();
     row["at_start"]["swap_used_bytes"] = 100.into();
+    row["at_start"]["swapout_pages"] = 10.into();
     row["during_run"]["max_pressure_raw"] = 1.into();
     row["during_run"]["first_swap_bytes"] = 100.into();
     row["during_run"]["max_swap_bytes"] = 100.into();

@@ -981,3 +981,73 @@ fn backfill_uses_spare_capacity_without_unbounded_bypass() {
     );
     b.shutdown();
 }
+
+#[test]
+fn adaptive_memory_raises_reservation_and_requalifies_from_real_footprints() {
+    let policy = json!({"admission":"memory_first","adaptive_memory":true,"max_gpu_jobs":4,
+        "reserve_free_mib":0,"cache_credit_pct":25,"memory_budget_mib":512,
+        "profiles":{"a":{"solo_ms":1000,"peak_mib":1,"max_cohort_jobs":4},
+                    "b":{"solo_ms":1000,"peak_mib":64,"max_cohort_jobs":4}},"groups":[]});
+    let mut b = Broker::new(Some(policy));
+    if b.get(&["metrics"])["memory_pressure_raw"] != 1 {
+        b.shutdown();
+        return;
+    }
+    let args = [
+        "--record",
+        "a",
+        "--",
+        "/usr/bin/python3",
+        "-c",
+        "import time; x=bytearray(32*1024*1024); x[::4096]=b'x'*8192; time.sleep(0.8)",
+    ];
+    let first = b.submit(&args);
+    let row = b.get(&["wait", &first]);
+    let event = &row["broker_evidence"]["memory_adaptation"];
+    assert_eq!(event["reason"], "reservation_exceeded");
+    assert_eq!(event["cohort_limit_after"], 1);
+    let corrected = event["peak_mib_after"].as_u64().unwrap();
+    assert!((128..=512).contains(&corrected));
+    assert_eq!(b.get(&["policy"])["profiles"]["a"]["max_cohort_jobs"], 1);
+    // Quarantine blocks even the known class b from joining a.
+    let a = b.submit(&args);
+    b.until(&a, "running");
+    let other = b.submit(&["--record", "b", "--", "/bin/sleep", ".1"]);
+    assert_eq!(b.get(&["job", &other])["state"], "queued");
+    let row = b.get(&["wait", &a]);
+    assert_eq!(row["broker_evidence"]["declared_peak_mib"], corrected);
+    assert_eq!(
+        row["broker_evidence"]["memory_adaptation"]["clean_solos"],
+        1
+    );
+    assert_eq!(b.get(&["wait", &other])["state"], "succeeded");
+    for n in 2..=3 {
+        let id = b.submit(&args);
+        let row = b.get(&["wait", &id]);
+        assert_eq!(
+            row["broker_evidence"]["memory_adaptation"]["clean_solos"],
+            n
+        );
+    }
+    let p = b.get(&["policy"]);
+    assert_eq!(p["profiles"]["a"]["max_cohort_jobs"], 2);
+    assert_eq!(p["profiles"]["a"]["peak_mib"], corrected);
+    let h = b.get(&["history"]);
+    let row = h["groups"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["label"] == "a")
+        .unwrap();
+    assert_eq!(
+        row["broker_evidence"]["memory_adaptation_events"]["reservation_exceeded"],
+        1
+    );
+    assert_eq!(
+        row["broker_evidence"]["memory_adaptation_events"]["requalified"],
+        1
+    );
+    assert_eq!(b.get(&["reload"])["policy_generation"], 2);
+    assert_eq!(b.get(&["policy"])["profiles"]["a"]["peak_mib"], 1);
+    b.shutdown();
+}

@@ -107,6 +107,7 @@ struct Summary {
     max_system_pressure_raw: Option<u32>,
     broker_evidence_runs: u64,
     backfilled_runs: u64,
+    memory_adaptation_events: BTreeMap<String, u64>,
     bypassed_runs: u64,
     bypassed_by_jobs: u64,
     backfill_over_estimate_runs: u64,
@@ -181,6 +182,11 @@ pub fn report(root: &Path, since_hours: Option<u64>) -> io::Result<()> {
             && let Some(e) = &r.broker_evidence
         {
             s.broker_evidence_runs += 1;
+            if let Some(a) = &e.memory_adaptation {
+                *s.memory_adaptation_events
+                    .entry(a.reason.clone())
+                    .or_default() += 1;
+            }
             if let Some(backfill) = &e.backfilled {
                 s.backfilled_runs += 1;
                 s.backfill_over_estimate_runs +=
@@ -429,6 +435,7 @@ pub fn report(root: &Path, since_hours: Option<u64>) -> io::Result<()> {
         let broker = serde_json::json!({
             "observed_runs": s.broker_evidence_runs,
             "backfilled_runs": s.backfilled_runs,
+            "memory_adaptation_events": s.memory_adaptation_events,
             "bypassed_runs": s.bypassed_runs,
             "bypassed_by_jobs": s.bypassed_by_jobs,
             "backfill_over_estimate_runs": s.backfill_over_estimate_runs,
