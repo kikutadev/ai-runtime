@@ -161,37 +161,41 @@ impl Policy {
         }
     }
     /// Additional GPU admission; classes end with the waiting candidate.
-    pub fn allows(
+    pub fn block_reason(
         &self,
         classes: &[&str],
         initial: Option<MemoryHeadroom>,
         current: Option<MemoryHeadroom>,
-    ) -> bool {
+    ) -> Option<&'static str> {
         if classes.is_empty() || classes.len() > self.max_gpu_jobs {
-            return false;
-        }
-        if self.admission == Admission::Measured {
-            return eligible_classes(
-                &self.profiles,
-                &self.groups,
-                self.memory_budget_mib,
-                classes,
-            );
+            return Some("slot_limit");
         }
         let mut total = 0u64;
         let mut candidate_peak = 0;
         for class in classes {
             let Some(profile) = self.profiles.get(*class) else {
-                return false;
+                return Some("unknown_class");
             };
             candidate_peak = profile.peak_mib;
             let Some(next) = total.checked_add(candidate_peak) else {
-                return false;
+                return Some("memory_budget");
             };
             total = next;
         }
+        if total > self.memory_budget_mib {
+            return Some("memory_budget");
+        }
+        if self.admission == Admission::Measured {
+            return (!eligible_classes(
+                &self.profiles,
+                &self.groups,
+                self.memory_budget_mib,
+                classes,
+            ))
+            .then_some("measured_policy");
+        }
         let (Some(initial), Some(current)) = (initial, current) else {
-            return false;
+            return Some("memory_telemetry_missing");
         };
         // A job may not have allocated its peak yet. Reserve the sum of
         // concurrent peaks against the pre-launch observation, rather than
@@ -210,16 +214,30 @@ impl Policy {
         let current_free = headroom(current);
         let cohort_free = headroom(initial).max(current_free);
         let Some(total_with_reserve) = total.checked_add(self.reserve_free_mib) else {
-            return false;
+            return Some("memory_budget");
         };
         let Some(candidate_with_reserve) = candidate_peak.checked_add(self.reserve_free_mib) else {
-            return false;
+            return Some("memory_budget");
         };
-        total <= self.memory_budget_mib
-            && total_with_reserve <= cohort_free
-            && candidate_with_reserve <= current_free
-            && current.swap_bytes <= initial.swap_bytes
-            && current.swapouts <= initial.swapouts
+        if current.swap_bytes > initial.swap_bytes || current.swapouts > initial.swapouts {
+            Some("swap_growth")
+        } else if total_with_reserve > cohort_free {
+            Some("cohort_headroom")
+        } else if candidate_with_reserve > current_free {
+            Some("live_headroom")
+        } else {
+            None
+        }
+    }
+
+    #[cfg(test)]
+    fn allows(
+        &self,
+        classes: &[&str],
+        initial: Option<MemoryHeadroom>,
+        current: Option<MemoryHeadroom>,
+    ) -> bool {
+        self.block_reason(classes, initial, current).is_none()
     }
 }
 fn eligible_classes(

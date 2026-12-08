@@ -1,7 +1,7 @@
 //! Local, foreground broker. Kernel events drive admission and child reaping.
 use crate::{
     GpuLease,
-    history::{Recorder, valid_label},
+    history::{BrokerEvidence, Recorder, valid_label},
     planner::Policy,
     state_dir,
 };
@@ -386,26 +386,50 @@ struct Job {
     cancel_at: Option<Instant>,
     recorder: Option<Recorder>,
     peak_rss: Option<u64>,
+    evidence: BrokerEvidence,
+    waiting: Option<(&'static str, Instant)>,
 }
 impl Job {
+    fn close_wait(&mut self, now: Instant) {
+        if let Some((reason, since)) = self.waiting.take() {
+            let value = self
+                .evidence
+                .queue_reason_us
+                .entry(reason.into())
+                .or_default();
+            *value = value
+                .saturating_add(now.duration_since(since).as_micros().min(u64::MAX as u128) as u64);
+        }
+    }
+    fn wait_for(&mut self, reason: &'static str, now: Instant) {
+        if self.waiting.is_some_and(|(old, _)| old == reason) {
+            return;
+        }
+        self.close_wait(now);
+        self.waiting = Some((reason, now));
+    }
     fn view(&self) -> Value {
         let now = Instant::now();
         json!({"id":self.id,"resource":self.resource,"priority":self.priority,"class":self.class,"state":self.state,
             "submitted_us": self.submitted.duration_since(self.origin).as_micros(),
             "started_us": self.started.map(|t| t.duration_since(self.origin).as_micros()),
             "ended_us": self.ended.map(|t| t.duration_since(self.origin).as_micros()),
+            "wait_reason": self.waiting.map(|(reason, _)| reason),
+            "broker_evidence": self.evidence,
             "queue_ms":self.started.or(self.ended).unwrap_or(now).duration_since(self.submitted).as_millis(),
             "run_ms":self.started.map(|start|self.ended.unwrap_or(now).duration_since(start).as_millis()),
             "exit_code":self.exit_code,"signal":self.signal,"error":self.message,
             "stdout":self.log_dir.join("stdout.log"),"stderr":self.log_dir.join("stderr.log")})
     }
     fn finish(&mut self, state: State, code: u8, signal: Option<i32>, message: Option<String>) {
+        self.close_wait(Instant::now());
         self.state = state;
         self.exit_code = Some(code);
         self.signal = signal;
         self.message = message;
         self.ended = Some(Instant::now());
-        if let Some(recorder) = self.recorder.take() {
+        if let Some(mut recorder) = self.recorder.take() {
+            recorder.set_broker_evidence(self.evidence.clone());
             let state = match state {
                 State::Succeeded => "succeeded",
                 State::Cancelled => "cancelled",
@@ -516,7 +540,8 @@ fn open_log(path: &Path) -> io::Result<File> {
         .mode(0o600)
         .open(path)
 }
-fn launch(job: &mut Job, fd: i32) -> io::Result<()> {
+fn launch(job: &mut Job, fd: i32, gpu_children: usize) -> io::Result<()> {
+    job.close_wait(Instant::now());
     fs::DirBuilder::new().mode(0o700).create(&job.log_dir)?;
     let out = open_log(&job.log_dir.join("stdout.log"))?;
     let err = open_log(&job.log_dir.join("stderr.log"))?;
@@ -531,6 +556,9 @@ fn launch(job: &mut Job, fd: i32) -> io::Result<()> {
         job.resource == Resource::Gpu,
         job.resource == Resource::Cooperative,
     );
+    if let Some(recorder) = &mut job.recorder {
+        recorder.set_broker_evidence(job.evidence.clone());
+    }
     if let Some(recorder) = &mut job.recorder
         && let Err(e) = recorder.start()
     {
@@ -548,6 +576,10 @@ fn launch(job: &mut Job, fd: i32) -> io::Result<()> {
     job.child = Some(child);
     job.started = Some(Instant::now());
     job.state = State::Running;
+    if job.resource == Resource::Gpu {
+        job.evidence.gpu_children_at_start = Some(gpu_children);
+        job.evidence.peak_gpu_children = Some(gpu_children);
+    }
     if let Err(e) = register(fd, event(pid as usize, libc::EVFILT_PROC, libc::NOTE_EXIT)) {
         job.reap()?;
         if job.child.is_some() {
@@ -583,6 +615,28 @@ struct CountGuard(Arc<AtomicUsize>);
 impl Drop for CountGuard {
     fn drop(&mut self) {
         self.0.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+fn mark_waiting(
+    jobs: &mut BTreeMap<u64, Job>,
+    resource: Resource,
+    head: u64,
+    reason: &'static str,
+    shared: bool,
+) {
+    let now = Instant::now();
+    for job in jobs.values_mut().filter(|j| {
+        j.state == State::Queued && (j.resource == Resource::Gpu) == (resource == Resource::Gpu)
+    }) {
+        job.wait_for(
+            if shared || job.id == head {
+                reason
+            } else {
+                "behind_head"
+            },
+            now,
+        );
     }
 }
 
@@ -734,6 +788,7 @@ fn serve(dir: &Path, policy: Option<&Policy>) -> io::Result<()> {
                                         continue;
                                     }
                                 };
+                            let submitted = Instant::now();
                             let job = Job {
                                 id,
                                 argv,
@@ -744,7 +799,7 @@ fn serve(dir: &Path, policy: Option<&Policy>) -> io::Result<()> {
                                 class,
                                 state: State::Queued,
                                 origin,
-                                submitted: Instant::now(),
+                                submitted,
                                 started: None,
                                 ended: None,
                                 exit_code: None,
@@ -756,6 +811,8 @@ fn serve(dir: &Path, policy: Option<&Policy>) -> io::Result<()> {
                                 cancel_at: None,
                                 recorder: Some(recorder),
                                 peak_rss: None,
+                                evidence: BrokerEvidence::default(),
+                                waiting: Some(("scheduling", submitted)),
                             };
                             let view = job.view();
                             jobs.insert(id, job);
@@ -835,12 +892,7 @@ fn serve(dir: &Path, policy: Option<&Policy>) -> io::Result<()> {
                             }
                     })
                     .count();
-                while running < limit {
-                    if jobs.values().any(|j| j.child.is_some())
-                        && !crate::telemetry::pressure_normal()
-                    {
-                        break;
-                    }
+                loop {
                     let selection_time = Instant::now();
                     let candidate = jobs
                         .values()
@@ -878,6 +930,16 @@ fn serve(dir: &Path, policy: Option<&Policy>) -> io::Result<()> {
                     let Some(id) = candidate else {
                         break;
                     };
+                    if running >= limit {
+                        mark_waiting(&mut jobs, resource, id, "slot_limit", true);
+                        break;
+                    }
+                    if jobs.values().any(|j| j.child.is_some())
+                        && !crate::telemetry::pressure_normal()
+                    {
+                        mark_waiting(&mut jobs, resource, id, "memory_pressure_or_missing", true);
+                        break;
+                    }
                     if resource == Resource::Gpu && running > 0 {
                         let classes: Option<Vec<&str>> = jobs
                             .values()
@@ -887,17 +949,20 @@ fn serve(dir: &Path, policy: Option<&Policy>) -> io::Result<()> {
                             .collect();
                         // Do not bypass the highest-priority waiting job if it
                         // cannot join the running group. This bounds starvation.
-                        if !classes.is_some_and(|c| {
-                            policy.is_some_and(|p| {
+                        let reason = match (classes, policy) {
+                            (Some(c), Some(p)) => {
                                 let current =
                                     if p.admission == crate::planner::Admission::MemoryFirst {
                                         crate::telemetry::memory_headroom()
                                     } else {
                                         None
                                     };
-                                p.allows(&c, memory_at_group_start, current)
-                            })
-                        }) {
+                                p.block_reason(&c, memory_at_group_start, current)
+                            }
+                            _ => Some("unknown_class"),
+                        };
+                        if let Some(reason) = reason {
+                            mark_waiting(&mut jobs, resource, id, reason, false);
                             break;
                         }
                     }
@@ -905,6 +970,7 @@ fn serve(dir: &Path, policy: Option<&Policy>) -> io::Result<()> {
                         let candidate = GpuLease::open(dir)?;
                         if !candidate.acquire(true)? {
                             blocked = true;
+                            mark_waiting(&mut jobs, resource, id, "external_lease", true);
                             break;
                         }
                         lease = Some(candidate);
@@ -915,7 +981,7 @@ fn serve(dir: &Path, policy: Option<&Policy>) -> io::Result<()> {
                             .and_then(|_| crate::telemetry::memory_headroom());
                     }
                     let job = jobs.get_mut(&id).unwrap();
-                    if let Err(e) = launch(job, fd) {
+                    if let Err(e) = launch(job, fd, running + 1) {
                         if let Some(mut child) = job.child.take() {
                             if matches!(child.try_wait(), Ok(None)) {
                                 unsafe {
@@ -937,7 +1003,18 @@ fn serve(dir: &Path, policy: Option<&Policy>) -> io::Result<()> {
                     }
                     if job.child.is_some() {
                         running += 1;
+                        if resource == Resource::Gpu {
+                            for active in jobs
+                                .values_mut()
+                                .filter(|j| j.resource == Resource::Gpu && j.child.is_some())
+                            {
+                                active.evidence.peak_gpu_children = Some(
+                                    active.evidence.peak_gpu_children.unwrap_or(0).max(running),
+                                );
+                            }
+                        }
                     }
+                    // Re-evaluate the next candidate in this same scheduling pass.
                 }
             }
         }

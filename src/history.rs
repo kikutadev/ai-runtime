@@ -98,6 +98,13 @@ impl Aggregate {
         self.max_swapout_pages = self.max_swapout_pages.max(s.swapout_pages);
     }
 }
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub(crate) struct BrokerEvidence {
+    pub queue_reason_us: std::collections::BTreeMap<String, u64>,
+    pub gpu_children_at_start: Option<usize>,
+    pub peak_gpu_children: Option<usize>,
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 struct Record {
     schema: u32,
@@ -125,6 +132,8 @@ struct Record {
     #[serde(default)]
     at_start: Option<SnapshotRecord>,
     during_run: Option<Aggregate>,
+    #[serde(default)]
+    broker_evidence: Option<BrokerEvidence>,
 }
 #[derive(Clone, Serialize, Deserialize)]
 struct SnapshotRecord {
@@ -268,6 +277,7 @@ impl Recorder {
                 before_queue: Sampler::new().sample().into(),
                 at_start: None,
                 during_run: None,
+                broker_evidence: None,
             },
             queued: Instant::now(),
             running: None,
@@ -279,6 +289,9 @@ impl Recorder {
     }
     fn persist(&mut self) -> io::Result<()> {
         persist_record(&self.path, &self.record)
+    }
+    pub(crate) fn set_broker_evidence(&mut self, evidence: BrokerEvidence) {
+        self.record.broker_evidence = Some(evidence);
     }
     pub fn start(&mut self) -> io::Result<()> {
         self.record.state = "running".into();

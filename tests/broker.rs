@@ -450,6 +450,8 @@ fn memory_first_runs_four_unmeasured_jobs_and_blocks_fifth() {
     }
     let fifth = b.submit(&["--class", "a", "--", "/usr/bin/true"]);
     assert_eq!(b.get(&["job", &fifth])["state"], "queued");
+    std::thread::sleep(Duration::from_millis(80));
+    assert_eq!(b.get(&["job", &fifth])["wait_reason"], "memory_budget");
     fs::write(marker, b"").unwrap();
     let done: Vec<_> = ids.iter().map(|id| b.get(&["wait", id])).collect();
     for row in &done {
@@ -470,6 +472,28 @@ fn memory_first_runs_four_unmeasured_jobs_and_blocks_fifth() {
     let fifth = b.get(&["wait", &fifth]);
     assert_eq!(fifth["state"], "succeeded");
     assert!(fifth["started_us"].as_u64().unwrap() >= first_end);
+    assert!(
+        fifth["broker_evidence"]["queue_reason_us"]["memory_budget"]
+            .as_u64()
+            .unwrap()
+            >= 50_000
+    );
+    assert_eq!(done[0]["broker_evidence"]["peak_gpu_children"], 4);
+    let history = b.get(&["history"]);
+    let rows = history["groups"].as_array().unwrap();
+    let evidence = &rows.iter().find(|r| r["label"] == "a").unwrap()["broker_evidence"];
+    assert_eq!(evidence["observed_runs"], 5);
+    assert!(
+        evidence["queue_reason_us"]["memory_budget"]
+            .as_u64()
+            .unwrap()
+            >= 50_000
+    );
+    assert_eq!(
+        evidence["successful_run_by_peak_gpu_children"]["4"]["count"],
+        4
+    );
+
     b.shutdown();
 }
 

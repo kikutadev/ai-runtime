@@ -269,3 +269,5 @@ ai-runtime run --try -- python3 benchmarks/stage_latency.py --runtime target/rel
 粒度の適応制御を比較するには `--targets-us 5000 15000` を追加します。長時間プローブが4演算から開始し、直前の command buffer の完了までの時間（lease 待機を除く）を使って次の演算数を1〜32に調整します。短時間プローブは固定です。各構成は試行ごとに順序を混ぜ、中央値・P95・最大保持時間と実際の演算数を記録します。5回のP95は最大値に相当し、長期的なテール性能の推定には標本数が不足しています。目標時間は制御の目安であり、強制的な時間上限ではありません。実運用でこの関数を使う場合も、同種の演算で比較し、GPU の完了を確認してから lease を解放してください。
 
 実エンジンの比較（benchmarks/engine.py）では、各 manifest job に任意の arrival_ms（既定0）を指定できます。長時間ジョブを起動した後で短時間ジョブを投入し、予定受付から完了までの response_ms と、全ジョブ完了の makespan_ms を比較します。出力ハッシュは全ジョブ完了後に取得し、計測時間に混ぜません。固定時刻の投入であり、GPU の実際の開始通知とは異なります。
+
+受付制御の調査には `ai-runtime history --since-hours 24` の insights を利用します。top_wait_groups は待ち時間の大きいグループ、broker_queue_reason_us は新しい broker の理由別累積時間、successful_memory_risk_groups は成功してもホストのメモリ悪化が観測されたグループです。個別ジョブは `ai-runtime jobs` / `ai-runtime job ID` の wait_reason と broker_evidence で確認できます。古い履歴の理由は推定せず、observed_runs で観測範囲を確認します。

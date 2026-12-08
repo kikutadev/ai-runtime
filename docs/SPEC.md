@@ -109,3 +109,7 @@ broker の submit は既定で同じ履歴に記録します。明示 label が�
 固定ジョブ集合で直接単独・直列・無制御並列・基盤経由を比較します。ジョブごとの生成品質、完了時間、待ち時間、全ジョブ完了時間、同種ジョブのスループット、混合ワークロードの内訳、P50/P95 遅延、メモリピーク、swap 増分、GPU 時間、電力・操作応答性を記録します。環境、エンジン revision、プロンプト/seed/設定、cold/warm、同時数、試行回数を明記し、最速の比較方式に勝てないケースも公開します。
 
 OSS として再現可能なベンチマーク、サンプル設定、アダプター仕様、導入手順を提供します。非公開の個人用パス、ログ、モデル重み、認証情報は配布しません。ローカル IPC は利用者権限で動作し、任意の外部公開 API や特権をデフォルトで要求しません。
+
+### 受付判断の履歴
+
+新しい broker の job/jobs/wait は wait_reason（現在の待機理由、待機終了後は null）と broker_evidence を返します。queue_reason_us は broker が観測した理由区間の累積マイクロ秒です。slot_limit、memory_pressure_or_missing、unknown_class、memory_budget、measured_policy、memory_telemetry_missing、swap_growth、cohort_headroom、live_headroom、external_lease、behind_head、scheduling を区別します。最初に該当した理由であり、同時に成立する全制約や因果関係ではありません。キュー順の後続は behind_head とします。進行中の区間は理由変更・起動・取消時に閉じます。受付から起動処理開始までの計測であり、既存の queue_ms と厳密には一致しません。gpu_children_at_start と peak_gpu_children は broker が観測した GPU 子の稼働数（自身を含む）で、GPU カーネルの同時実行数ではありません。終端時に履歴へ保存し、古い記録は欠測です。history の groups[].broker_evidence と insights に理由別時間、成功時の最大同時稼働数別実行時間、長い待機の上位5グループ、成功しても圧力・swap の悪化を観測したグループを出力します。推論の因果比較や自動予算変更には使用しません。

@@ -49,6 +49,9 @@ struct Summary {
     max_child_peak_rss_bytes: Option<u64>,
     max_system_gpu_allocated_bytes: Option<u64>,
     max_system_pressure_raw: Option<u32>,
+    broker_evidence_runs: u64,
+    broker_queue_reason_us: BTreeMap<String, u64>,
+    successful_by_peak_gpu_children_ms: BTreeMap<usize, Vec<u64>>,
 }
 fn quantiles(v: &mut [u64]) -> (Option<u64>, Option<u64>) {
     v.sort_unstable();
@@ -104,6 +107,23 @@ pub fn report(root: &Path, since_hours: Option<u64>) -> io::Result<()> {
                 r.runtime_revision,
             ))
             .or_default();
+        if !matches!(r.state.as_str(), "queued" | "running")
+            && let Some(e) = &r.broker_evidence
+        {
+            s.broker_evidence_runs += 1;
+            for (reason, us) in &e.queue_reason_us {
+                let total = s.broker_queue_reason_us.entry(reason.clone()).or_default();
+                *total = total.saturating_add(*us);
+            }
+            if r.state == "succeeded"
+                && let Some((n, ms)) = e.peak_gpu_children.zip(r.run_ms)
+            {
+                s.successful_by_peak_gpu_children_ms
+                    .entry(n)
+                    .or_default()
+                    .push(ms);
+            }
+        }
         match r.state.as_str() {
             "queued" | "running" => {
                 s.unfinished += 1;
@@ -279,15 +299,79 @@ pub fn report(root: &Path, since_hours: Option<u64>) -> io::Result<()> {
             "successful_max_swapout_growth_pages": s.successful_max_swapout_growth_pages,
             "successful_max_swap_growth_bytes": s.successful_max_swap_growth_bytes,
         });
+        let broker = serde_json::json!({
+            "observed_runs": s.broker_evidence_runs,
+            "queue_reason_us": s.broker_queue_reason_us,
+            "successful_run_by_peak_gpu_children": s.successful_by_peak_gpu_children_ms.iter_mut().map(|(n,ms)| (n.to_string(), distribution(ms))).collect::<BTreeMap<_,_>>(),
+        });
+        row["broker_evidence"] = broker;
         if let (Some(row), serde_json::Value::Object(evidence)) = (row.as_object_mut(), evidence) {
             row.extend(evidence);
         }
         row
     }).collect();
+    let mut queue_reasons = BTreeMap::<String, u64>::new();
+    let mut observed = 0u64;
+    let mut total_queue = 0u64;
+    let mut pressure_runs = 0u64;
+    let mut risk_groups = Vec::new();
+    for row in &rows {
+        observed += row["broker_evidence"]["observed_runs"]
+            .as_u64()
+            .unwrap_or(0);
+        total_queue = total_queue.saturating_add(row["total_queue_ms"].as_u64().unwrap_or(0));
+        pressure_runs += row["successful_pressure_events"].as_u64().unwrap_or(0);
+        if let Some(reasons) = row["broker_evidence"]["queue_reason_us"].as_object() {
+            for (reason, us) in reasons {
+                let total = queue_reasons.entry(reason.clone()).or_default();
+                *total = total.saturating_add(us.as_u64().unwrap_or(0));
+            }
+        }
+        if row["successful_pressure_events"].as_u64().unwrap_or(0) > 0
+            || row["successful_max_swap_growth_bytes"]
+                .as_u64()
+                .unwrap_or(0)
+                > 0
+            || row["successful_max_swapout_growth_pages"]
+                .as_u64()
+                .unwrap_or(0)
+                > 0
+        {
+            risk_groups.push(serde_json::json!({
+                "label":row["label"],"source":row["source"],"runtime_revision":row["runtime_revision"],
+                "successful_pressure_events":row["successful_pressure_events"],
+                "successful_max_swap_growth_bytes":row["successful_max_swap_growth_bytes"],
+                "successful_max_swapout_growth_pages":row["successful_max_swapout_growth_pages"]
+            }));
+        }
+    }
+    let mut wait_groups: Vec<_> = rows
+        .iter()
+        .filter(|r| r["total_queue_ms"].as_u64().unwrap_or(0) > 0)
+        .collect();
+    wait_groups.sort_by_key(|r| std::cmp::Reverse(r["total_queue_ms"].as_u64().unwrap_or(0)));
+    let top_wait_groups: Vec<_> = wait_groups
+        .into_iter()
+        .take(5)
+        .map(|r| {
+            serde_json::json!({
+                "label":r["label"],"source":r["source"],"runtime_revision":r["runtime_revision"],
+                "total_queue_ms":r["total_queue_ms"],"completed":r["completed"]
+            })
+        })
+        .collect();
+    let insights = serde_json::json!({
+        "completed_queue_ms":total_queue,
+        "broker_evidence_runs":observed,
+        "broker_queue_reason_us":queue_reasons,
+        "top_wait_groups":top_wait_groups,
+        "successful_pressure_events":pressure_runs,
+        "successful_memory_risk_groups":risk_groups
+    });
     println!(
         "{}",
         serde_json::to_string_pretty(
-            &serde_json::json!({"groups":rows,"unreadable_records":unreadable,"since_hours":since_hours})
+            &serde_json::json!({"groups":rows,"unreadable_records":unreadable,"since_hours":since_hours,"insights":insights})
         )?
     );
     Ok(())
