@@ -66,3 +66,7 @@ footprint は正確な現在の物理占有量ではない。共有・圧縮・�
 ## 追補: 実行中の時間超過と追加受付
 
 [Netflix Adaptive Concurrency Limits](https://github.com/Netflix/concurrency-limits) は遅延を輻輳の信号に使い、[Paella](https://doi.org/10.1145/3600006.3613163) と [REEF](https://www.usenix.org/conference/osdi22/presentation/han) はGPUカーネル単位の競合制御を行います。既存の独立Metal CLIでは安全なカーネルプリエンプションや進捗率は取得できません。そこで既存の受付経路に、明示した経過時間閾値を超えた並列経験済みジョブがいる間だけ追加を止める限定機能を設けます。無条件の同時数削減、タイムアウトによる強制終了、全履歴走査は行いません。CPU制御試験では重複が解消する一方、後続待機と全完了が増えるため、GPU実測で利益を確認するまで既定無効とします。実行時間だけで競合原因を特定できないこと、到着がない場合は効果がないことを制約として残します。
+
+## 追補: LLMと画像生成の工程別性能比較
+
+[Sarathi-Serve (OSDI 2024)](https://www.usenix.org/conference/osdi24/presentation/agrawal) はprefillを分割し、継続中のdecodeの停滞を抑える方式を示します。[DistServe (OSDI 2024)](https://www.usenix.org/conference/osdi24/presentation/zhong-yinmin) はprefillとdecodeの要求特性を分けて評価・配置します。単一Macでは複数GPU配置ではなく、工程ごとの時間・帯域競合を測り、エンジンの協調境界で制御する方向を採用します。CPU限定のLLM実測では生成速度の差より起動から最初の可視出力までの差が大きく、プロセス全体の経過時間だけでdecodeの競合を判定することは不適切です。可視出力までの時間、prompt/decode、broker待機、全完了、ツリーメモリを分離し、実GPU混合の比較を先に行います。GPUカーネルの自動プリエンプションや工程制御の優位性は未検証です。

@@ -347,3 +347,17 @@ I/O・CPU観測の確認: `python3 benchmarks/sampled_work.py --runtime target/r
 並列数ごとの実モデル比較は、既存engine benchmarkと同じ形式で1ジョブのmanifestを作り、`python3 benchmarks/cohort.py --runtime target/release/ai-runtime --manifest manifest.json --sizes 1 2 3 4 --repeats 3 --output evidence.json` を実行します。現行brokerを利用し、他のジョブやメモリ圧力、成果物不一致が観測された場合は中断します。投入数と実同時数を区別します。出力ファイルは新規パスを指定してください。
 
 時間超過による受付停止を制御試験で比較するには `python3 benchmarks/overrun.py --runtime target/release/ai-runtime` を使用します。CPU sleepをGPUタグで受付させるスケジューラー試験であり、GPU推論は行いません。profileのparallel_overrun_msは同一構成の実GPUで待機コストと競合軽減を比較した後に設定してください。
+
+### LLMの実生成と異種ベンチマーク
+
+llama.cppのllama-completionを使う例（モデルは[公式GGUF](https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF)のQ4_K_Mを別途取得）。
+
+```sh
+ai-runtime run --record qwen25-05b-q4km-128-metal -- \
+  python3 benchmarks/llama_completion.py --llama /path/to/llama-completion \
+  --model /path/to/model.gguf --output completion.txt --tokens 128
+```
+
+CPU限定の診断にはrunの--resource cpuとスクリプトの--cpuを両方指定します。固定入力・seed・greedy、warmupなしで生成し、completion.txtとcompletion.txt.metrics.jsonを作ります。後者はprompt/decodeの実測時間と回数、プロセス起動から最初の可視出力までの時間を含みます。最初の可視出力はpipe上の観測であり厳密なtoken callbackのTTFTではありません。brokerの待機時間も別に扱います。
+
+engine.pyのmanifestでは、LLMジョブのargvに上記スクリプトと--output {output}、suffixに.txt、numeric_metrics_suffixに.metrics.jsonを指定します。画像ジョブと同じmanifestに入れ、--modes broker_serial broker_parallel --repeats 3で比較します。数値sidecarは成果物ハッシュから除外し、中央値と観測数をモード別に集計します。live brokerで実並列になるには実測で校正済みの登録クラスが必要です。未登録クラスを使った比較は実並列数を確認してください。サブプロセスを持つラッパーはtime -lの親プロセスの値だけで予約を決めず、historyのツリー観測値を使用してください。

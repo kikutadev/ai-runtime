@@ -6,7 +6,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from engine import run_case
+from engine import LiveTrialError, live_case, median_numeric_metrics, run_case, validate_jobs
+from llama_completion import capture, parse_perf
 
 
 class EngineBenchmarkTest(unittest.TestCase):
@@ -66,6 +67,58 @@ class EngineBenchmarkTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             with self.assertRaises(FileNotFoundError):
                 run_case("",jobs,Path(d),"serial",5)
+
+    def test_numeric_metrics_are_not_part_of_output_identity(self):
+        jobs=[{"id":"a","suffix":".txt","numeric_metrics_suffix":".metrics.json",
+               "argv":[sys.executable,"-c","import sys;open(sys.argv[1],'w').write('same');open(sys.argv[1]+'.metrics.json','w').write('{\"decode_per_second\":12.5}')","{output}"]}]
+        validate_jobs(jobs,["serial"])
+        with tempfile.TemporaryDirectory() as d:
+            row=run_case("",jobs,Path(d),"serial",5)["jobs"][0]
+        self.assertEqual(row["sha256"],hashlib.sha256(b"same").hexdigest())
+        self.assertEqual(row["numeric_metrics"],{"decode_per_second":12.5})
+        self.assertEqual(median_numeric_metrics([{"jobs":[row]}]),
+                         {"a":{"decode_per_second":{"count":1,"median":12.5}}})
+
+        jobs[0]["numeric_metrics_suffix"]="../secret"
+        with self.assertRaises(ValueError):
+            validate_jobs(jobs,["serial"])
+
+    def test_llama_phase_metrics_and_first_visible_output(self):
+        text=("llama_perf_context_print: prompt eval time = 20.00 ms / 10 tokens\n"
+              "llama_perf_context_print: eval time = 100.00 ms / 5 runs\n"
+              "llama_perf_context_print: load time = 30.00 ms\n")
+        self.assertEqual(parse_perf(text)["decode_per_second"],50)
+        with self.assertRaises(ValueError):
+            parse_perf("no counters")
+        with tempfile.TemporaryDirectory() as d:
+            out=Path(d)/"out.txt"
+            argv=[sys.executable,"-c","import sys;print('  ',flush=True);print('token',flush=True);sys.stderr.write(sys.argv[1])",text]
+            result=capture(argv,out)
+            self.assertIn(b"token",out.read_bytes())
+            self.assertGreaterEqual(result["process_wall_ms"],result["first_visible_ms"])
+            self.assertEqual(result["prompt_tokens"],10)
+
+    def test_live_case_distinguishes_requested_from_observed_parallelism(self):
+        import json
+        jobs=[{"label":"a"},{"label":"b"}]
+        metrics={"memory_pressure_raw":1,"swapout_pages":10,"swap_used_bytes":0}
+        def job(id_,label,start,end):
+            return {"id":id_,"state":"succeeded","class":label,"queue_ms":0,"run_ms":100,
+                    "started_us":start,"ended_us":end,"broker_evidence":{}}
+        done=[job(1,"a",0,100),job(2,"b",100,200)]
+        answers=[[],{"profiles":{"a":{},"b":{}}},metrics,metrics,done]
+        with patch("engine.subprocess.check_output",side_effect=[json.dumps(x) for x in answers]), patch("engine.run_case",return_value={"jobs":[]}):
+            row=live_case("runtime",jobs,Path("."),"broker_parallel",5)
+        self.assertEqual(row["requested_jobs"],2)
+        self.assertEqual(row["actual_parallel"],1)
+        self.assertTrue(row["clean_endpoints"])
+        with patch("engine.subprocess.check_output",return_value=json.dumps([{"state":"running"}])):
+            with self.assertRaisesRegex(LiveTrialError,"broker_busy"):
+                live_case("runtime",jobs,Path("."),"broker_parallel",5)
+        done.append(job(3,"a",200,300))
+        with patch("engine.subprocess.check_output",side_effect=[json.dumps(x) for x in answers]), patch("engine.run_case",return_value={"jobs":[]}):
+            with self.assertRaisesRegex(LiveTrialError,"unexpected_broker_jobs"):
+                live_case("runtime",jobs,Path("."),"broker_parallel",5)
 
 
 if __name__ == "__main__":

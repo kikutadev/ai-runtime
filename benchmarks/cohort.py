@@ -4,16 +4,12 @@ import argparse
 import json
 from pathlib import Path
 import random
-import subprocess
 import tempfile
 
-from engine import run_case, validate_jobs
-from broker import peak_parallel
+from engine import LiveTrialError, live_case, validate_jobs
 
 
 def sweep(runtime, job, sizes, repeats, timeout, output):
-    def cli(*args):
-        return json.loads(subprocess.check_output([runtime,*args],timeout=10))
     validate_jobs([{**job,"id":"0","arrival_ms":0}],["broker_parallel"])
     if output.exists():
         raise FileExistsError(output)
@@ -25,35 +21,19 @@ def sweep(runtime, job, sizes, repeats, timeout, output):
         order=list(sizes)
         rng.shuffle(order)
         for n in order:
-            old=cli("jobs")
-            if any(j["state"] not in ("succeeded","failed","cancelled") for j in old):
-                data["stopped_reason"]="broker_busy";break
-            before=cli("metrics","--samples","1")
-            if (before["memory_pressure_raw"]!=1
-                or before["swapout_pages"] is None or before["swap_used_bytes"] is None):
-                data["stopped_reason"]="memory_pressure";break
-            old_ids={j["id"] for j in old}
             jobs=[{**job,"id":str(i),"arrival_ms":0} for i in range(n)]
-            with tempfile.TemporaryDirectory(prefix="air-cohort-") as tmp:
-                row=run_case(runtime,jobs,Path(tmp),"broker_parallel",timeout)
-            after=cli("metrics","--samples","1")
-            new=[j for j in cli("jobs") if j["id"] not in old_ids]
-            if len(new)!=n or any(j["state"]!="succeeded" or j["class"]!=job["label"] for j in new):
-                data["stopped_reason"]="unexpected_broker_jobs";break
+            try:
+                with tempfile.TemporaryDirectory(prefix="air-cohort-") as tmp:
+                    row=live_case(runtime,jobs,Path(tmp),"broker_parallel",timeout)
+            except LiveTrialError as e:
+                data["stopped_reason"]=str(e);break
             hashes={j["sha256"] for j in row["jobs"]}
             if len(hashes)!=1 or (digest is not None and digest not in hashes):
                 data["stopped_reason"]="artifact_mismatch";break
             digest=next(iter(hashes))
-            clean=(after["swapout_pages"] is not None and after["swap_used_bytes"] is not None
-                   and before["memory_pressure_raw"]==after["memory_pressure_raw"]==1
-                   and before["swapout_pages"]==after["swapout_pages"]
-                   and after["swap_used_bytes"]<=before["swap_used_bytes"])
-            row.update(requested_jobs=n,actual_parallel=peak_parallel(new),clean_endpoints=clean,
-                       metrics_before=before,metrics_after=after,
-                       broker_jobs=[{k:j[k] for k in ("state","queue_ms","run_ms","started_us","ended_us","broker_evidence")} for j in new])
             data["trials"].append(row)
             output.write_text(json.dumps(data,indent=2)+"\n")
-            if not clean:
+            if not row["clean_endpoints"]:
                 data["stopped_reason"]="memory_risk";break
         if data["stopped_reason"]:break
     output.write_text(json.dumps(data,indent=2)+"\n")

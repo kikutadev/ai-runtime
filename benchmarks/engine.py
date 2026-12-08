@@ -8,12 +8,17 @@ to the output prefix, be repeatable and safe to run concurrently. The engine mus
 honor AI_RUNTIME_COOPERATIVE=1 for cooperative trials.
 Explicit broker_serial/broker_parallel modes use the existing broker and each
 job requires a label matching the workload profile. They do not bypass the
-shared GPU lease. Other broker clients can affect the measured times.
+shared GPU lease. Live comparisons reject a busy start or unexpected broker
+submissions and report actual overlap. External GPU users remain possible.
+Optional numeric_metrics_suffix captures a bounded numeric JSON sidecar; its
+volatile metrics are excluded from the deterministic artifact identity.
 """
 import argparse
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import random
@@ -23,6 +28,8 @@ import statistics
 import subprocess
 import tempfile
 import time
+
+from broker import peak_parallel
 
 MODES = ("serial", "parallel", "whole_lease", "cooperative")
 BROKER_MODES = ("broker_serial", "broker_parallel")
@@ -106,6 +113,17 @@ def run_case(runtime, jobs, root, mode, timeout):
                 for chunk in iter(lambda: stream.read(1024 * 1024), b""):
                     digest.update(chunk)
             files.append({"suffix": suffix, "bytes": size, "sha256": digest.hexdigest()})
+        if "numeric_metrics_suffix" in job:
+            metrics_path = Path(str(artifact) + job["numeric_metrics_suffix"])
+            if metrics_path.stat().st_size > 16 * 1024:
+                raise ValueError("numeric metrics file too large")
+            metrics = json.loads(metrics_path.read_text())
+            if (not isinstance(metrics, dict) or not 1 <= len(metrics) <= 64
+                    or not all(re.fullmatch(r"[a-z][a-z0-9_]{0,63}", k)
+                               and type(v) in (int, float) and 0 <= v <= 1e15 and math.isfinite(v)
+                               for k, v in metrics.items())):
+                raise ValueError("metrics must be bounded nonnegative numeric values")
+            row["numeric_metrics"] = metrics
         row["artifact_bytes"] = sum(f["bytes"] for f in files)
         if "artifact_suffixes" in job:
             row["artifacts"] = files
@@ -116,6 +134,48 @@ def run_case(runtime, jobs, root, mode, timeout):
             row["sha256"] = files[0]["sha256"]
     return {"wall_ms_including_hash": (time.perf_counter()-start)*1000,
             "makespan_ms": max(row["completed_ms"] for row in rows), "jobs": rows}
+
+
+class LiveTrialError(RuntimeError):
+    """A trial cannot be compared with the requested broker workload."""
+
+
+def live_case(runtime, jobs, root, mode, timeout):
+    """Collect real broker lifetimes, not just the number of submitted jobs.
+
+    The existing broker is shared. Refuse a busy start and reject additional
+    submissions observed during the trial. External GPU users remain possible.
+    """
+    if mode not in BROKER_MODES:
+        raise ValueError("live_case requires a broker mode")
+    def cli(*args):
+        return json.loads(subprocess.check_output([runtime, *args], timeout=10))
+    old = cli("jobs")
+    if any(j["state"] not in ("succeeded", "failed", "cancelled") for j in old):
+        raise LiveTrialError("broker_busy")
+    policy = cli("policy") or {}
+    profiles = policy.get("profiles", {})
+    expected = Counter(j["label"] if j["label"] in profiles else None for j in jobs)
+    before = cli("metrics", "--samples", "1")
+    if (before["memory_pressure_raw"] != 1
+            or before["swapout_pages"] is None or before["swap_used_bytes"] is None):
+        raise LiveTrialError("memory_pressure")
+    old_ids = {j["id"] for j in old}
+    row = run_case(runtime, jobs, root, mode, timeout)
+    after = cli("metrics", "--samples", "1")
+    new = [j for j in cli("jobs") if j["id"] not in old_ids]
+    if (len(new) != len(jobs) or any(j["state"] != "succeeded" for j in new)
+            or Counter(j["class"] for j in new) != expected):
+        raise LiveTrialError("unexpected_broker_jobs")
+    clean = (after["swapout_pages"] is not None and after["swap_used_bytes"] is not None
+             and before["memory_pressure_raw"] == after["memory_pressure_raw"] == 1
+             and before["swapout_pages"] == after["swapout_pages"]
+             and after["swap_used_bytes"] <= before["swap_used_bytes"])
+    row.update(requested_jobs=len(jobs), actual_parallel=peak_parallel(new),
+               clean_endpoints=clean, metrics_before=before, metrics_after=after,
+               broker_jobs=[{k: j[k] for k in ("class", "state", "queue_ms", "run_ms",
+                            "started_us", "ended_us", "broker_evidence")} for j in new])
+    return row
 
 
 def validate_jobs(jobs, modes):
@@ -136,11 +196,27 @@ def validate_jobs(jobs, modes):
                 or not all(isinstance(s,str) and re.fullmatch(r"[-._][A-Za-z0-9_.-]{0,63}",s) and ".." not in s for s in suffixes)
                 or len(set(suffixes)) != len(suffixes)):
             raise ValueError("artifact_suffixes requires 1..32 unique safe suffixes")
+        if "numeric_metrics_suffix" in j:
+            suffix = j["numeric_metrics_suffix"]
+            if (not isinstance(suffix, str) or not re.fullmatch(r"[-._][A-Za-z0-9_.-]{0,63}", suffix)
+                    or ".." in suffix or suffix in suffixes):
+                raise ValueError("numeric_metrics_suffix must be safe and separate from artifacts")
     if any(m in BROKER_MODES for m in modes):
         if not all(re.fullmatch(r"[A-Za-z0-9._-]{1,96}",j.get("label","")) for j in jobs):
             raise ValueError("broker modes require an exact non-sensitive workload label for each job")
         if any(m not in BROKER_MODES for m in modes):
             raise ValueError("compare live broker modes separately from isolated direct modes")
+
+
+def median_numeric_metrics(rows):
+    values = {}
+    for row in rows:
+        for job in row["jobs"]:
+            for name, value in job.get("numeric_metrics", {}).items():
+                values.setdefault(job["id"], {}).setdefault(name, []).append(value)
+    return {job: {name: {"count": len(samples), "median": statistics.median(samples)}
+                  for name, samples in metrics.items()}
+            for job, metrics in values.items()}
 
 
 def main():
@@ -171,19 +247,32 @@ def main():
         for mode in order:
             with tempfile.TemporaryDirectory(prefix="air-engine-",dir="/tmp") as temp:
                 root = Path(temp)
-                pre = metrics()
-                row = run_case(runtime,jobs,root,mode,args.timeout)
-                post = metrics()
-                row["metrics_before"] = pre
-                row["metrics_after"] = post
+                if mode in BROKER_MODES:
+                    try:
+                        row = live_case(runtime,jobs,root,mode,args.timeout)
+                    except LiveTrialError as e:
+                        print(json.dumps({"stopped_reason":str(e),"samples":results},indent=2))
+                        return 1
+                else:
+                    pre = metrics()
+                    row = run_case(runtime,jobs,root,mode,args.timeout)
+                    row["metrics_before"] = pre
+                    row["metrics_after"] = metrics()
                 for job in row["jobs"]:
                     hashes.setdefault(job["id"],set()).add(job["sha256"])
                 results[mode].append(row)
+                if mode in BROKER_MODES and any(len(values)>1 for values in hashes.values()):
+                    print(json.dumps({"stopped_reason":"artifact_mismatch","samples":results},indent=2))
+                    return 1
+                if mode in BROKER_MODES and not row["clean_endpoints"]:
+                    print(json.dumps({"stopped_reason":"memory_risk","samples":results},indent=2))
+                    return 1
     exact = all(len(values)==1 for values in hashes.values())
     print(json.dumps({"repeats":args.repeats,"artifacts_exact":exact,
                       "median_makespan_ms":{m:statistics.median(r["makespan_ms"] for r in rows) for m,rows in results.items()},
                       "median_response_ms":{m:{j["id"]:statistics.median(next(x["response_ms"] for x in row["jobs"] if x["id"]==j["id"]) for row in rows) for j in jobs} for m,rows in results.items()},
                       "median_ms_including_hash":{m:statistics.median(r["wall_ms_including_hash"] for r in rows) for m,rows in results.items()},
+                      "median_numeric_metrics":{m:median_numeric_metrics(rows) for m,rows in results.items()},
                       "samples":results},indent=2))
     return 0 if exact else 1
 
