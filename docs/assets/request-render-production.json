@@ -1,0 +1,33 @@
+[
+  {
+    "mode": "complete",
+    "state": "succeeded",
+    "exit_code": 0,
+    "completed_requests": 2,
+    "total_requests": 2,
+    "progress_status": "complete",
+    "completion_us": [
+      8222922,
+      14287663
+    ],
+    "outputs_exact": true,
+    "runtime_revision": "c4acb81fb0a80562ba307377fb0ae193a13998df",
+    "run_ms": 14314,
+    "queue_ms": 20
+  },
+  {
+    "mode": "partial",
+    "state": "failed",
+    "exit_code": 1,
+    "completed_requests": 1,
+    "total_requests": 2,
+    "progress_status": "partial",
+    "completion_us": [
+      9364115
+    ],
+    "outputs_exact": true,
+    "runtime_revision": "c4acb81fb0a80562ba307377fb0ae193a13998df",
+    "run_ms": 9391,
+    "queue_ms": 14
+  }
+]
