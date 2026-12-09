@@ -9,11 +9,16 @@ use std::collections::BTreeMap;
 
 type Revision = (String, String);
 type Session = (u32, u64, Revision);
-type SoloKey = (Revision, String, u8);
-type PairKey = (Revision, [String; 2], u8);
+#[derive(Clone, Eq, PartialEq, Ord, PartialOrd)]
+struct Workload {
+    label: String,
+    key: Option<String>,
+}
+type SoloKey = (Revision, Workload, u8);
+type PairKey = (Revision, [Workload; 2], u8);
 
 struct Run {
-    label: String,
+    workload: Workload,
     start: u64,
     submitted: u64,
     queue_ms: Option<u64>,
@@ -45,6 +50,7 @@ struct PairEvidence {
 #[derive(Serialize)]
 struct MemberTiming {
     label: String,
+    workload_key: Option<String>,
     clean_solo_runs: usize,
     clean_parallel_runs: usize,
     median_solo_ms: Option<u64>,
@@ -55,6 +61,7 @@ struct MemberTiming {
 #[derive(Serialize)]
 struct PairReport {
     labels: [String; 2],
+    workload_keys: [Option<String>; 2],
     runtime_version: String,
     runtime_revision: String,
     start_gpu_band: &'static str,
@@ -85,6 +92,8 @@ struct StaggeredEvidence {
 struct StaggeredReport {
     leader_label: String,
     follower_label: String,
+    leader_workload_key: Option<String>,
+    follower_workload_key: Option<String>,
     runtime_version: String,
     runtime_revision: String,
     start_gpu_band: &'static str,
@@ -114,6 +123,7 @@ struct CohortEvidence {
 #[derive(Serialize)]
 struct HomogeneousReport {
     label: String,
+    workload_key: Option<String>,
     runtime_version: String,
     runtime_revision: String,
     start_gpu_band: &'static str,
@@ -196,7 +206,13 @@ impl Interference {
             && valid_label(&r.label)
             && r.label != "unclassified";
         self.sessions.entry(session).or_default().push(Run {
-            label: r.label.clone(),
+            workload: Workload {
+                label: r.label.clone(),
+                key: r
+                    .broker_evidence
+                    .as_ref()
+                    .and_then(|e| e.automatic_key.clone()),
+            },
             start,
             submitted: r.submitted_unix_ms,
             queue_ms: r.queue_ms.filter(|q| {
@@ -225,8 +241,12 @@ impl Interference {
                             .zip(r.broker_evidence.as_ref().and_then(|e| e.declared_peak_mib))
                             .is_some_and(|(b, m)| b > 0 && b <= m.saturating_mul(1024 * 1024))
                 })
-                && r.broker_evidence.as_ref().and_then(|e| e.class.as_deref())
-                    == Some(r.label.as_str()),
+                && r.broker_evidence.as_ref().is_some_and(|e| {
+                    e.class.as_deref() == Some(r.label.as_str())
+                        || e.automatic_key
+                            .as_ref()
+                            .is_some_and(|key| e.class.as_ref() == Some(key))
+                }),
         });
     }
 
@@ -261,18 +281,18 @@ impl Interference {
                 let shortest = cohort.iter().map(|r| r.duration).min().unwrap();
                 let full_overlap = cohort.iter().all(|r| r.end > cohort[n - 1].start);
                 let same_class = (1..=8).contains(&n)
-                    && valid_label(&first.label)
-                    && first.label != "unclassified"
+                    && valid_label(&first.workload.label)
+                    && first.workload.label != "unclassified"
                     && end != u64::MAX
                     && full_overlap
                     && start_gap <= 100
                     && start_gap <= shortest / 10
                     && cohort
                         .iter()
-                        .all(|r| r.label == first.label && r.peak == Some(n));
+                        .all(|r| r.workload == first.workload && r.peak == Some(n));
                 if same_class {
                     let e = homogeneous
-                        .entry(((revision.clone(), first.label.clone(), first.band), n))
+                        .entry(((revision.clone(), first.workload.clone(), first.band), n))
                         .or_default();
                     e.total += 1;
                     let read = cohort.iter().map(|r| r.read_band).max().unwrap();
@@ -281,7 +301,7 @@ impl Interference {
                         .filter(|c| cohort.iter().all(|r| r.cache_decile == Some(*c)));
                     contexts
                         .entry((
-                            (revision.clone(), first.label.clone(), first.band),
+                            (revision.clone(), first.workload.clone(), first.band),
                             read,
                             cache,
                             n,
@@ -299,7 +319,7 @@ impl Interference {
                 match cohort {
                     [a] if a.clean && a.peak == Some(1) && a.band < 3 => {
                         report.isolated_solo_runs += 1;
-                        solo.entry((revision.clone(), a.label.clone(), a.band))
+                        solo.entry((revision.clone(), a.workload.clone(), a.band))
                             .or_default()
                             .push(a.duration);
                     }
@@ -308,19 +328,19 @@ impl Interference {
                             && b.end != u64::MAX
                             && a.peak == Some(2)
                             && b.peak == Some(2)
-                            && valid_label(&a.label)
-                            && valid_label(&b.label)
-                            && a.label != "unclassified"
-                            && b.label != "unclassified" =>
+                            && valid_label(&a.workload.label)
+                            && valid_label(&b.workload.label)
+                            && a.workload.label != "unclassified"
+                            && b.workload.label != "unclassified" =>
                     {
                         let wall = end - a.start;
                         let overlap = a.end.min(b.end) - b.start;
                         let gap = b.start - a.start;
                         if gap <= 100 && gap <= a.duration.min(b.duration) / 10 {
-                            let mut labels = [a.label.clone(), b.label.clone()];
+                            let mut labels = [a.workload.clone(), b.workload.clone()];
                             labels.sort();
                             let same = labels[0] == labels[1];
-                            let first_index = usize::from(a.label != labels[0]);
+                            let first_index = usize::from(a.workload != labels[0]);
                             let e = pairs.entry((revision.clone(), labels, a.band)).or_default();
                             e.wall.push(wall);
                             e.overlap.push(overlap);
@@ -337,7 +357,7 @@ impl Interference {
                             let e = staggered
                                 .entry((
                                     revision.clone(),
-                                    [a.label.clone(), b.label.clone()],
+                                    [a.workload.clone(), b.workload.clone()],
                                     a.band,
                                 ))
                                 .or_default();
@@ -397,7 +417,8 @@ impl Interference {
                         None
                     };
                     MemberTiming {
-                        label: labels[i].clone(),
+                        label: labels[i].label.clone(),
+                        workload_key: labels[i].key.clone(),
                         clean_solo_runs: counts[i],
                         clean_parallel_runs: n,
                         median_solo_ms: solo,
@@ -407,7 +428,8 @@ impl Interference {
                 })
                 .collect();
             report.pairs.push(PairReport {
-                labels,
+                workload_keys: labels.clone().map(|w| w.key),
+                labels: labels.map(|w| w.label),
                 runtime_version: revision.0,
                 runtime_revision: revision.1,
                 start_gpu_band: band_name(band),
@@ -437,8 +459,10 @@ impl Interference {
                 None
             };
             report.staggered_pairs.push(StaggeredReport {
-                leader_label,
-                follower_label,
+                leader_workload_key: leader_label.key,
+                follower_workload_key: follower_label.key,
+                leader_label: leader_label.label,
+                follower_label: follower_label.label,
                 runtime_version: revision.0,
                 runtime_revision: revision.1,
                 start_gpu_band: band_name(band),
@@ -483,7 +507,8 @@ impl Interference {
             }
             let ((version, revision), label, band) = key;
             report.homogeneous_cohorts.push(HomogeneousReport {
-                label,
+                label: label.label,
+                workload_key: label.key,
                 runtime_version: version,
                 runtime_revision: revision,
                 start_gpu_band: band_name(band),

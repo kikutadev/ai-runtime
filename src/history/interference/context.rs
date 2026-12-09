@@ -22,6 +22,7 @@ impl ContextEvidence {
 #[derive(Serialize)]
 pub(super) struct ContextReport {
     label: String,
+    workload_key: Option<String>,
     runtime_version: String,
     runtime_revision: String,
     start_gpu_band: &'static str,
@@ -81,7 +82,8 @@ pub(super) fn contextual_reports(
         }
         let ((version, revision), label, band) = key;
         rows.push(ContextReport {
-            label,
+            label: label.label,
+            workload_key: label.key,
             runtime_version: version,
             runtime_revision: revision,
             start_gpu_band: band_name(band),
@@ -114,7 +116,14 @@ mod context_tests {
     use super::*;
     #[test]
     fn context_candidates_require_recent_clean_stable_matching_evidence() {
-        let key = (("v".to_string(), "r".to_string()), "a".to_string(), 0);
+        let key = (
+            ("v".to_string(), "r".to_string()),
+            super::super::Workload {
+                label: "a".into(),
+                key: None,
+            },
+            0,
+        );
         let mut m = BTreeMap::<ContextKey, ContextEvidence>::new();
         let a = m.entry((key.clone(), 0, Some(8), 1)).or_default();
         a.add(0, 9999, false);
@@ -156,7 +165,14 @@ mod context_tests {
     }
     #[test]
     fn prefer_smaller_requires_matching_repeated_measurements() {
-        let key = (("v".into(), "r".into()), "a".into(), 0);
+        let key = (
+            ("v".into(), "r".into()),
+            super::super::Workload {
+                label: "a".into(),
+                key: None,
+            },
+            0,
+        );
         let mut m = BTreeMap::<ContextKey, ContextEvidence>::new();
         for (n, wall) in [(2, 1000), (3, 1550), (4, 1700)] {
             let e = m.entry((key.clone(), 0, Some(8), n)).or_default();

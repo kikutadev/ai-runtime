@@ -792,6 +792,32 @@ fn interference_uses_isolated_pairs_and_matched_solo_baselines() {
         assert_eq!(member["observed_slowdown"], 1.2);
     }
 
+    // Same public label, different observed executable identity must not
+    // supply a baseline for the original label or count as homogeneous.
+    put("auto-old.json", "a", 110000, 8000, 1, "test-revision", 10);
+    put("auto-new.json", "a", 118000, 500, 1, "test-revision", 10);
+    for (name, key) in [("auto-old.json", "auto-old"), ("auto-new.json", "auto-new")] {
+        let path = dir.join(name);
+        let mut r: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        r["broker_evidence"]["automatic_key"] = key.into();
+        fs::write(path, serde_json::to_vec(&r).unwrap()).unwrap();
+    }
+    let report = s.history();
+    let pair = &report["insights"]["interference"]["pairs"][0];
+    assert_eq!(pair["median_serial_ms"], 2000);
+    assert_eq!(pair["workload_keys"], serde_json::json!([null, null]));
+    let rows = report["insights"]["interference"]["homogeneous_cohorts"]
+        .as_array()
+        .unwrap();
+    assert!(rows.iter().any(|r| r["label"] == "a"
+        && r["workload_key"] == "auto-old"
+        && r["median_wall_ms"] == 8000));
+    assert!(rows.iter().any(|r| r["label"] == "a"
+        && r["workload_key"] == "auto-new"
+        && r["median_wall_ms"] == 500));
+    fs::remove_file(dir.join("auto-old.json")).unwrap();
+    fs::remove_file(dir.join("auto-new.json")).unwrap();
+
     // A staggered arrival is separate from the simultaneous baseline.
     put("stagger-a.json", "a", 120000, 1000, 2, "test-revision", 10);
     put("stagger-b.json", "b", 120500, 1000, 2, "test-revision", 10);

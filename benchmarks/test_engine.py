@@ -40,7 +40,7 @@ class EngineBenchmarkTest(unittest.TestCase):
         for mode in ("broker_serial","broker_parallel"):
             with tempfile.TemporaryDirectory() as d, patch.dict("os.environ", {"AI_RUNTIME_STATE_DIR":"/example/shared","AI_RUNTIME_GPU_LEASE_HELD":"1"}):
                 def fake(argv, env, timeout, broker=False):
-                    self.assertEqual(argv[:7], ["runtime","run","--record","known","--","/usr/bin/time","-l"])
+                    self.assertEqual(argv[:6], ["runtime","run","--record","known","--","engine"])
                     self.assertEqual(env["AI_RUNTIME_STATE_DIR"],"/example/shared")
                     self.assertNotIn("AI_RUNTIME_GPU_LEASE_HELD",env)
                     self.assertTrue(broker)

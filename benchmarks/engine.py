@@ -83,7 +83,7 @@ def run_case(runtime, jobs, root, mode, timeout):
         elif mode == "cooperative":
             command = [runtime, "direct", "--resource", "cooperative", "--", *command]
         elif broker:
-            command = [runtime, "run", "--record", job["label"], "--", *command]
+            command = [runtime, "run", "--record", job["label"], "--", *argv]
         row = timed(command, env, timeout, broker=broker)
         finished = time.perf_counter()
         row["id"] = job["id"]
