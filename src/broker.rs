@@ -358,6 +358,41 @@ impl Job {
             let _ = last.send(value);
         }
     }
+    fn observe_request_progress(&mut self, pid: u32, terminal: bool) {
+        if self.row.resource != Resource::Gpu {
+            return;
+        }
+        let Some(started) = self.row.started else {
+            return;
+        };
+        let elapsed_us = started.elapsed().as_micros().min(u64::MAX as u128) as u64;
+        let path = self.row.log_dir.join("request-progress.json");
+        match crate::history::RequestProgress::read(
+            &path,
+            pid,
+            elapsed_us,
+            self.row.evidence.request_progress.as_ref(),
+        ) {
+            Ok(progress) => {
+                let complete = progress.completed.len() == usize::from(progress.total_requests);
+                self.row.evidence.request_progress = Some(progress);
+                self.row.evidence.request_progress_status = Some(
+                    if complete {
+                        "complete"
+                    } else if terminal {
+                        "partial"
+                    } else {
+                        "active"
+                    }
+                    .into(),
+                );
+            }
+            Err(e)
+                if e.kind() == io::ErrorKind::NotFound
+                    && self.row.evidence.request_progress.is_none() => {}
+            Err(_) => self.row.evidence.request_progress_status = Some("invalid".into()),
+        }
+    }
     fn reap(
         &mut self,
         adaptation: Option<(&mut Policy, &mut RecoveryCohort)>,
@@ -367,6 +402,7 @@ impl Job {
     ) -> io::Result<()> {
         if let Some(child) = &self.child {
             let child_id = child.id();
+            self.observe_request_progress(child_id, false);
             if let Some(recorder) = &mut self.recorder {
                 recorder.observe_child(child_id);
             }
@@ -385,6 +421,7 @@ impl Job {
                 recorder.observe_host(snapshot);
             }
             self.peak_rss = peak_rss;
+            self.observe_request_progress(child_id, true);
             if self.row.resource == Resource::Gpu
                 && status.success()
                 && self.row.state != State::Cancelling
@@ -475,6 +512,10 @@ fn launch(
         command.env(
             "AI_RUNTIME_METAL_REPORT",
             job.row.log_dir.join("metal-allocation.json"),
+        );
+        command.env(
+            "AI_RUNTIME_REQUEST_REPORT",
+            job.row.log_dir.join("request-progress.json"),
         );
     }
     if let Some(recorder) = &mut job.recorder {

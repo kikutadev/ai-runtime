@@ -293,6 +293,7 @@ pub extern "C" fn air_stage_next_chunk(current: u32, elapsed: u64, target: u64, 
 /// deadlock diagnostic, not proof of lock ownership or a security boundary.
 pub fn configure_engine(command: &mut std::process::Command, full_lease: bool, cooperative: bool) {
     command.env_remove("AI_RUNTIME_METAL_REPORT");
+    command.env_remove("AI_RUNTIME_REQUEST_REPORT");
     if full_lease {
         command.env("AI_RUNTIME_GPU_LEASE_HELD", "1");
     }

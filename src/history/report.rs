@@ -200,6 +200,11 @@ struct Summary {
     engine_completed_requests: u64,
     engine_input_tokens: u64,
     engine_work_run_ms: u64,
+    request_progress_runs: u64,
+    request_progress_partial_runs: u64,
+    request_progress_planned: u64,
+    request_progress_completed: u64,
+    request_response_us: Vec<u64>,
     engine_encode_us: Vec<u64>,
     engine_commit_us: Vec<u64>,
     engine_host_wait_us: Vec<u64>,
@@ -245,6 +250,27 @@ impl Summary {
                 .reservation_observation_bases
                 .entry(basis.clone())
                 .or_default() += 1;
+        }
+        if let Some(progress) = &e.request_progress
+            && progress.valid()
+            && matches!(
+                e.request_progress_status.as_deref(),
+                Some("complete" | "partial")
+            )
+        {
+            self.request_progress_runs += 1;
+            self.request_progress_partial_runs +=
+                u64::from(progress.completed.len() < usize::from(progress.total_requests));
+            self.request_progress_planned += u64::from(progress.total_requests);
+            self.request_progress_completed += progress.completed.len() as u64;
+            if let Some(queue) = r.queue_ms {
+                self.request_response_us.extend(
+                    progress
+                        .completed
+                        .iter()
+                        .map(|c| queue.saturating_mul(1000).saturating_add(c.elapsed_us)),
+                );
+            }
         }
         if let Some(report) = &e.engine_allocation {
             self.engine_allocation_peaks
@@ -724,6 +750,13 @@ pub fn report(root: &Path, since_hours: Option<u64>) -> io::Result<()> {
                 "input_tokens":s.engine_input_tokens,
                 "summed_run_ms":s.engine_work_run_ms,
                 "requests_per_summed_run_second":(s.engine_work_run_ms>0).then(||s.engine_completed_requests as f64*1000.0/s.engine_work_run_ms as f64)
+            },
+            "request_progress":{
+                "reported_runs":s.request_progress_runs,
+                "partial_runs":s.request_progress_partial_runs,
+                "planned_requests":s.request_progress_planned,
+                "completed_requests":s.request_progress_completed,
+                "queue_inclusive_response_us":counter_distribution(&mut s.request_response_us)
             },
             "engine_command_timing":{
                 "completed":counter_distribution(&mut s.engine_command_counts),

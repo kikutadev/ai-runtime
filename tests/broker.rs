@@ -1821,3 +1821,94 @@ fn engine_allocation_report_is_attributed_to_direct_child() {
     assert!(r["broker_evidence"]["engine_allocation"].is_null());
     b.shutdown();
 }
+
+#[test]
+fn request_progress_preserves_published_results_after_partial_failure() {
+    let mut b = Broker::new(None);
+    let script = r#"
+import json,os,tempfile,time,sys
+p=os.environ["AI_RUNTIME_REQUEST_REPORT"]
+def publish(completed,pid=os.getpid()):
+    fd,tmp=tempfile.mkstemp(dir=os.path.dirname(p))
+    with os.fdopen(fd,"w") as f:
+        json.dump(dict(version=1,pid=pid,total_requests=2,completed=completed),f)
+    os.replace(tmp,p)
+publish([])
+time.sleep(.15)
+first=dict(index=0,elapsed_us=100000)
+publish([first])
+time.sleep(1.2)
+if sys.argv[1]=="bad":
+    publish([first,first])
+else:
+    sys.exit(2)
+"#;
+    let id = b.submit(&[
+        "--record",
+        "request-progress-partial",
+        "--",
+        "/usr/bin/python3",
+        "-c",
+        script,
+        "partial",
+    ]);
+    b.until(&id, "running");
+    let until = Instant::now() + Duration::from_secs(2);
+    loop {
+        let row = b.get(&["job", &id]);
+        if row["broker_evidence"]["request_progress"]["completed"]
+            .as_array()
+            .is_some_and(|v| v.len() == 1)
+        {
+            assert_eq!(row["state"], "running");
+            assert_eq!(row["broker_evidence"]["request_progress_status"], "active");
+            break;
+        }
+        assert!(Instant::now() < until, "{row}");
+        std::thread::sleep(Duration::from_millis(40));
+    }
+    let result = b.call(&["wait", &id]);
+    assert_eq!(result.status.code(), Some(2));
+    let row: Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(row["state"], "failed");
+    assert_eq!(row["broker_evidence"]["request_progress_status"], "partial");
+    assert_eq!(
+        row["broker_evidence"]["request_progress"]["completed"][0]["index"],
+        0
+    );
+    let h = b.get(&["history"]);
+    let g = h["groups"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|g| g["label"] == "request-progress-partial")
+        .unwrap();
+    assert_eq!(
+        g["broker_evidence"]["request_progress"]["planned_requests"],
+        2
+    );
+    assert_eq!(
+        g["broker_evidence"]["request_progress"]["completed_requests"],
+        1
+    );
+    assert_eq!(g["broker_evidence"]["request_progress"]["partial_runs"], 1);
+    let id = b.submit(&[
+        "--record",
+        "request-progress-invalid",
+        "--",
+        "/usr/bin/python3",
+        "-c",
+        script,
+        "bad",
+    ]);
+    let row = b.get(&["wait", &id]);
+    assert_eq!(row["broker_evidence"]["request_progress_status"], "invalid");
+    assert_eq!(
+        row["broker_evidence"]["request_progress"]["completed"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    b.shutdown();
+}

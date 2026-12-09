@@ -158,28 +158,34 @@ pub(crate) struct EngineAllocation {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub work: Option<EngineWork>,
 }
+// Reports are bounded, private, regular files written atomically by a
+// direct child. Keep the same filesystem contract for allocation and work.
+fn read_engine_report<T: serde::de::DeserializeOwned>(path: &Path, limit: u64) -> io::Result<T> {
+    use std::io::Read;
+    let mut file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)?;
+    let m = file.metadata()?;
+    if !m.is_file()
+        || m.uid() != unsafe { libc::geteuid() }
+        || m.mode() & 0o077 != 0
+        || m.nlink() != 1
+        || m.len() > limit
+    {
+        return Err(io::Error::other("invalid engine report"));
+    }
+    let mut bytes = Vec::new();
+    (&mut file).take(limit + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > limit {
+        return Err(io::Error::other("oversized engine report"));
+    }
+    Ok(serde_json::from_slice(&bytes)?)
+}
+
 impl EngineAllocation {
     pub(crate) fn read(path: &Path, pid: u32) -> io::Result<Self> {
-        use std::io::Read;
-        let mut file = OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-            .open(path)?;
-        let m = file.metadata()?;
-        if !m.is_file()
-            || m.uid() != unsafe { libc::geteuid() }
-            || m.mode() & 0o077 != 0
-            || m.nlink() != 1
-            || m.len() > 1024
-        {
-            return Err(io::Error::other("invalid engine allocation report"));
-        }
-        let mut bytes = Vec::new();
-        (&mut file).take(1025).read_to_end(&mut bytes)?;
-        if bytes.len() > 1024 {
-            return Err(io::Error::other("oversized allocation report"));
-        }
-        let r: Self = serde_json::from_slice(&bytes)?;
+        let r: Self = read_engine_report(path, 1024)?;
         if r.version != 1
             || r.pid != pid
             || r.peak_allocated_bytes == 0
@@ -188,6 +194,65 @@ impl EngineAllocation {
             || r.work.as_ref().is_some_and(|w| !w.valid())
         {
             return Err(io::Error::other("invalid engine allocation counters"));
+        }
+        Ok(r)
+    }
+}
+/// A completion is emitted only after its independent result is published
+/// and its GPU work has finished. No request text or result paths are stored.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RequestCompletion {
+    pub index: u16,
+    pub elapsed_us: u64,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RequestProgress {
+    pub version: u32,
+    pub pid: u32,
+    pub total_requests: u16,
+    pub completed: Vec<RequestCompletion>,
+}
+impl RequestProgress {
+    pub(crate) fn valid(&self) -> bool {
+        if !(1..=128).contains(&self.total_requests)
+            || self.completed.len() > usize::from(self.total_requests)
+        {
+            return false;
+        }
+        let mut seen = [false; 128];
+        let mut elapsed = 0;
+        for item in &self.completed {
+            if item.index >= self.total_requests
+                || seen[usize::from(item.index)]
+                || item.elapsed_us < elapsed
+            {
+                return false;
+            }
+            seen[usize::from(item.index)] = true;
+            elapsed = item.elapsed_us;
+        }
+        true
+    }
+    pub(crate) fn read(
+        path: &Path,
+        pid: u32,
+        elapsed_us: u64,
+        previous: Option<&Self>,
+    ) -> io::Result<Self> {
+        let r: Self = read_engine_report(path, 8192)?;
+        if r.version != 1
+            || r.pid != pid
+            || !r.valid()
+            || r.completed
+                .last()
+                .is_some_and(|c| c.elapsed_us > elapsed_us.saturating_add(1_000_000))
+            || previous.is_some_and(|p| {
+                p.total_requests != r.total_requests || !r.completed.starts_with(&p.completed)
+            })
+        {
+            return Err(io::Error::other("invalid request progress"));
         }
         Ok(r)
     }
@@ -226,6 +291,10 @@ pub(crate) struct BrokerEvidence {
     pub engine_allocation: Option<EngineAllocation>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub engine_report_status: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_progress: Option<RequestProgress>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_progress_status: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reservation_observation_basis: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
