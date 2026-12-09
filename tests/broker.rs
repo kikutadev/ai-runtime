@@ -173,6 +173,53 @@ fn priority_logs_wait_cancel_and_singleton() {
 }
 
 #[test]
+fn broker_signal_drains_jobs_and_releases_lease() {
+    let mut b = Broker::new(None);
+    let running = b.submit(&["--record", "signal-running", "--", "/bin/sleep", "10"]);
+    b.until(&running, "running");
+    let marker = b.dir.join("must-not-run");
+    let queued = b.submit(&[
+        "--record",
+        "signal-queued",
+        "--",
+        "/usr/bin/touch",
+        marker.to_str().unwrap(),
+    ]);
+    assert_eq!(b.get(&["job", &queued])["state"], "queued");
+    assert_eq!(
+        String::from_utf8_lossy(&b.call(&["status"]).stdout).trim(),
+        "busy"
+    );
+
+    assert_eq!(unsafe { libc::kill(b.child.id() as i32, libc::SIGTERM) }, 0);
+    let deadline = Instant::now() + Duration::from_secs(4);
+    loop {
+        if let Some(status) = b.child.try_wait().unwrap() {
+            assert!(status.success());
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "broker failed to drain on SIGTERM"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(!marker.exists());
+    assert!(!b.dir.join("broker.sock").exists());
+    assert!(
+        b.call(&["direct", "--try", "--", "/usr/bin/true"])
+            .status
+            .success()
+    );
+    let history = b.get(&["history"]);
+    let groups = history["groups"].as_array().unwrap();
+    for label in ["signal-running", "signal-queued"] {
+        let group = groups.iter().find(|g| g["label"] == label).unwrap();
+        assert_eq!(group["cancelled"], 1, "{group}");
+    }
+}
+
+#[test]
 fn external_lease_is_respected_and_cpu_bypasses() {
     let mut b = Broker::new(None);
     let mut external = Broker::command(&b.dir)
@@ -1618,7 +1665,19 @@ fn automatic_learning_measures_rolling_queue_without_barriers() {
     ));
     let m = b.get(&["metrics"]);
     assert_eq!(m["memory_pressure_raw"], 1);
-    let args = ["--record", "auto-backlog", "--", "/bin/sleep", "1.2"];
+    // This is a scheduling test, not an uninstrumented Metal measurement.
+    // Use the same synthetic per-engine allocation contract as the adjacent
+    // restart test so unrelated host GPU allocations cannot poison discovery.
+    let source = "import json, os, sys, time\nwith os.fdopen(os.open(os.environ['AI_RUNTIME_METAL_REPORT'],os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600),'w') as f: json.dump(dict(version=1,pid=os.getpid(),peak_allocated_bytes=33554432,allocation_samples=8),f)\ntime.sleep(float(sys.argv[1]))\n";
+    let args = [
+        "--record",
+        "auto-backlog",
+        "--",
+        "/usr/bin/python3",
+        "-c",
+        source,
+        "1.2",
+    ];
     let id = b.submit(&args);
     let r = b.get(&["wait", &id]);
     assert_eq!(
@@ -1641,7 +1700,9 @@ fn automatic_learning_measures_rolling_queue_without_barriers() {
                 "--record",
                 "auto-backlog",
                 "--",
-                "/bin/sleep",
+                "/usr/bin/python3",
+                "-c",
+                source,
                 if i % 2 == 0 { "1.0" } else { "1.2" },
             ])
         })

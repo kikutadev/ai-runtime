@@ -1,6 +1,9 @@
 //! Queue waiting and bounded backfill selection.
 use super::{Job, Resource, State};
-use crate::{history::BackfillEvidence, planner::Policy};
+use crate::{
+    history::{BackfillEvidence, Recorder},
+    planner::Policy,
+};
 use std::{
     collections::BTreeMap,
     time::{Duration, Instant},
@@ -295,6 +298,243 @@ pub(super) fn mark_waiting(
             },
         );
     }
+}
+
+/// Scheduling output contains only the selected job and its reservation evidence.
+/// The runtime owns leases, process creation and the transition to Running.
+pub(super) enum Selection {
+    Empty,
+    Blocked,
+    Retry,
+    Ready(AdmissionGrant),
+}
+
+pub(super) struct AdmissionGrant {
+    pub id: u64,
+    pub allocated_credit: Option<u64>,
+    pub released_mib: u64,
+    pub tail_counterfactual_block: Option<&'static str>,
+}
+
+pub(super) fn select_next(
+    jobs: &mut BTreeMap<u64, Job>,
+    resource: Resource,
+    running: usize,
+    limit: usize,
+    policy: Option<&Policy>,
+    host_risk: &mut HostRisk,
+    memory_at_group_start: Option<crate::planner::MemoryHeadroom>,
+) -> Selection {
+    let selection_time = Instant::now();
+    let candidate = jobs
+        .values()
+        .filter(|j| {
+            j.state == State::Queued
+                && if resource == Resource::Gpu {
+                    j.resource == Resource::Gpu
+                } else {
+                    j.resource != Resource::Gpu
+                }
+        })
+        .max_by(|a, b| {
+            // Evaluate both jobs at the same instant. Keep priority
+            // and aging ahead of any predicted service time.
+            let now = selection_time;
+            let estimate = |j: &Job| {
+                if resource == Resource::Gpu {
+                    policy.map_or(f64::INFINITY, |p| p.queue_estimate_ms(j.class.as_deref()))
+                } else {
+                    f64::INFINITY
+                }
+            };
+            queue_rank(a, now)
+                .cmp(&queue_rank(b, now))
+                .then_with(|| estimate(b).total_cmp(&estimate(a)))
+                .then_with(|| b.id.cmp(&a.id))
+        })
+        .map(|j| j.id);
+    let Some(mut id) = candidate else {
+        return Selection::Empty;
+    };
+    if running >= limit {
+        mark_waiting(jobs, resource, id, "slot_limit", true);
+        return Selection::Blocked;
+    }
+    if jobs.values().any(|j| j.child.is_some()) {
+        let pressure = crate::telemetry::memory_pressure_raw();
+        if resource == Resource::Gpu && running > 0 {
+            host_risk.observe_pressure(pressure);
+        }
+        if pressure != Some(1) {
+            mark_waiting(jobs, resource, id, "memory_pressure_or_missing", true);
+            return Selection::Blocked;
+        }
+    }
+    // Only the candidate being considered for admission needs
+    // filesystem revalidation; no repeated stats on the queue.
+    if resource == Resource::Gpu && jobs.get_mut(&id).unwrap().refresh_identity(policy) {
+        return Selection::Retry;
+    }
+    let mut allocated_credit = None;
+    let mut released_mib = 0u64;
+    let mut tail_counterfactual_block = None;
+    if resource == Resource::Gpu && running > 0 {
+        if let Some(reason) = host_risk.reason() {
+            mark_waiting(jobs, resource, id, reason, true);
+            return Selection::Blocked;
+        }
+        if policy.is_some_and(|p| p.checkpoint_error) {
+            mark_waiting(jobs, resource, id, "adaptive_checkpoint_error", true);
+            return Selection::Blocked;
+        }
+        if policy.is_some_and(|p| p.drain_after_risk) {
+            mark_waiting(jobs, resource, id, "adaptive_cohort_drain", true);
+            return Selection::Blocked;
+        }
+
+        if jobs
+            .values()
+            .any(|j| j.resource == Resource::Gpu && j.child.is_some() && j.tail_blocks())
+        {
+            mark_waiting(jobs, resource, id, "tail_reservation_unverified", true);
+            return Selection::Blocked;
+        }
+        if policy.is_some_and(|p| jobs.values().any(|j| j.reservation_exceeded(p))) {
+            mark_waiting(jobs, resource, id, "observed_reservation_exceeded", true);
+            return Selection::Blocked;
+        }
+        if policy.is_some_and(|p| parallel_overrun(jobs, p, Instant::now())) {
+            mark_waiting(jobs, resource, id, "parallel_overrun", true);
+            return Selection::Blocked;
+        }
+        let running_classes: Option<Vec<&str>> = jobs
+            .values()
+            .filter(|j| j.resource == Resource::Gpu && j.child.is_some())
+            .map(|j| j.class.as_deref())
+            .collect();
+        let mut backfill = BackfillSearch::default();
+        let reason = match (running_classes, policy) {
+            (Some(mut classes), Some(p)) => {
+                let current = if p.admission == crate::planner::Admission::MemoryFirst {
+                    crate::telemetry::memory_headroom()
+                } else {
+                    None
+                };
+                host_risk.observe_headroom(current, memory_at_group_start);
+                if let Some(reason) = host_risk.reason() {
+                    mark_waiting(jobs, resource, id, reason, true);
+                    return Selection::Blocked;
+                }
+                released_mib = jobs
+                    .values()
+                    .filter(|j| j.resource == Resource::Gpu && j.child.is_some())
+                    .filter_map(|j| j.evidence.tail_released_mib)
+                    .fold(0u64, u64::saturating_add);
+                let credit = if p.live_reservation_credit_pct > 0 {
+                    let credit = jobs
+                        .values()
+                        .filter(|j| {
+                            j.resource == Resource::Gpu
+                                && j.child.is_some()
+                                && j.evidence.tail_released_mib.is_none()
+                        })
+                        .map(|j| {
+                            p.allocation_credit_mib(
+                                j.class.as_deref().unwrap_or(""),
+                                j.recorder.as_ref().map_or(0, Recorder::fresh_footprint_mib),
+                            )
+                        })
+                        .fold(0u64, u64::saturating_add);
+                    allocated_credit = Some(credit);
+                    credit
+                } else {
+                    0
+                };
+                let block = if let Some(class) = jobs[&id].class.as_deref() {
+                    classes.push(class);
+                    let block = p.admission_block(
+                        &classes,
+                        memory_at_group_start,
+                        current,
+                        credit,
+                        released_mib,
+                    );
+                    classes.pop();
+                    block
+                } else {
+                    Some("unknown_class".into())
+                };
+                if let Some(ref block) = block {
+                    backfill = backfill_candidate(
+                        jobs,
+                        id,
+                        p,
+                        selection_time,
+                        &classes,
+                        (memory_at_group_start, current, credit, released_mib),
+                        block.reason,
+                    );
+                }
+                // Same candidate, headroom and allocation credit.
+                // Only run this diagnostic when a release exists and
+                // the candidate actually passed admission.
+                if released_mib > 0 {
+                    let admitted = if block.is_none() {
+                        Some(id)
+                    } else {
+                        backfill.selected.as_ref().map(|(id, _)| *id)
+                    };
+                    if let Some(class) = admitted.and_then(|id| jobs[&id].class.as_deref()) {
+                        classes.push(class);
+                        tail_counterfactual_block = p
+                            .admission_block(&classes, memory_at_group_start, current, credit, 0)
+                            .map(|b| b.reason);
+                    }
+                }
+                block
+            }
+            _ => Some("unknown_class".into()),
+        };
+        if let Some(block) = reason {
+            if let Some(gap) = block.shortfall {
+                let slot = jobs
+                    .get_mut(&id)
+                    .unwrap()
+                    .evidence
+                    .admission_shortfalls
+                    .entry(block.reason.into())
+                    .or_insert(gap);
+                if gap.deficit_mib() > slot.deficit_mib() {
+                    *slot = gap;
+                }
+            }
+            mark_waiting(jobs, resource, id, block.reason, false);
+            for vetoed in backfill.cache_vetoes {
+                jobs.get_mut(&vetoed)
+                    .unwrap()
+                    .evidence
+                    .backfill_cache_vetoed = true;
+            }
+            if let Some((next, evidence)) = backfill.selected {
+                let job = jobs.get_mut(&next).unwrap();
+                if job.refresh_identity(policy) {
+                    return Selection::Retry;
+                }
+
+                jobs.get_mut(&id).unwrap().evidence.bypassed_by_jobs += 1;
+                jobs.get_mut(&next).unwrap().evidence.backfilled = Some(evidence);
+                id = next;
+            } else {
+                return Selection::Blocked;
+            }
+        }
+    }
+    Selection::Ready(AdmissionGrant {
+        id,
+        allocated_credit,
+        released_mib,
+        tail_counterfactual_block,
+    })
 }
 
 #[cfg(test)]

@@ -1,0 +1,511 @@
+//! Single owner of live broker state. Transport dispatches requests and wakes this runtime.
+use super::*;
+
+pub(super) struct Runtime {
+    // Field order matters: drop/reap children before releasing their GPU lease.
+    jobs: BTreeMap<u64, Job>,
+    lease: Option<GpuLease>,
+    active_policy: Option<Policy>,
+    policy_generation: u64,
+    memory_at_group_start: Option<MemoryHeadroom>,
+    origin: Instant,
+    next: u64,
+    stopping: bool,
+    shutdown_reply: Option<Reply>,
+    recovery_cohort: RecoveryCohort,
+    host_sampler: Sampler,
+    last_host_sample: Option<Instant>,
+    host_risk: HostRisk,
+}
+impl Runtime {
+    pub(super) fn new(active_policy: Option<Policy>) -> Self {
+        Self {
+            jobs: BTreeMap::new(),
+            lease: None,
+            active_policy,
+            policy_generation: 1,
+            memory_at_group_start: None,
+            origin: Instant::now(),
+            next: 1,
+            stopping: false,
+            shutdown_reply: None,
+            recovery_cohort: RecoveryCohort::default(),
+            host_sampler: Sampler::new(),
+            last_host_sample: None,
+            host_risk: HostRisk::default(),
+        }
+    }
+    pub(super) fn has_children(&self) -> bool {
+        self.jobs.values().any(|j| j.child.is_some())
+    }
+    pub(super) fn has_cancellations(&self) -> bool {
+        self.jobs.values().any(|j| j.state == State::Cancelling)
+    }
+    pub(super) fn stop(&mut self) {
+        self.stopping = true;
+        for job in self.jobs.values_mut() {
+            job.cancel();
+        }
+    }
+    pub(super) fn acknowledge_shutdown(&mut self) -> bool {
+        if !self.stopping || !self.jobs.values().all(|j| j.state.terminal()) {
+            return false;
+        }
+        if let Some(reply) = self.shutdown_reply.take() {
+            let _ = reply.send(ok(json!({"stopped":true})));
+        }
+        true
+    }
+    pub(super) fn reap(&mut self) -> io::Result<()> {
+        let Self {
+            jobs,
+            lease,
+            active_policy,
+            memory_at_group_start,
+            recovery_cohort,
+            host_sampler,
+            last_host_sample,
+            host_risk,
+            ..
+        } = self;
+        if jobs.values().any(|j| j.child.is_some()) {
+            if last_host_sample.is_none_or(|t| t.elapsed() >= Duration::from_millis(200)) {
+                let snapshot = host_sampler.sample();
+                *last_host_sample = Some(Instant::now());
+                if jobs
+                    .values()
+                    .any(|j| j.resource == Resource::Gpu && j.child.is_some())
+                {
+                    host_risk.observe(snapshot, *memory_at_group_start);
+                }
+                for job in jobs.values_mut().filter(|j| j.child.is_some()) {
+                    if let Some(recorder) = &mut job.recorder {
+                        recorder.observe_host(snapshot);
+                    }
+                }
+            }
+        } else {
+            *last_host_sample = None;
+            host_sampler.reset_cpu_baseline();
+        }
+        for job in jobs.values_mut() {
+            job.reap(
+                active_policy
+                    .as_mut()
+                    .filter(|p| p.adaptive_memory)
+                    .map(|p| (p, &mut *recovery_cohort)),
+                host_sampler,
+                host_risk,
+                *memory_at_group_start,
+            )?;
+            if job.state == State::Cancelling
+                && job
+                    .cancel_at
+                    .is_some_and(|t| t.elapsed() >= Duration::from_secs(2))
+                && let Some(child) = &job.child
+            {
+                unsafe {
+                    libc::kill(-(child.id() as i32), libc::SIGKILL);
+                }
+            }
+        }
+        if !jobs
+            .values()
+            .any(|j| j.resource == Resource::Gpu && j.child.is_some())
+        {
+            *lease = None;
+            *recovery_cohort = RecoveryCohort::default();
+            *host_risk = HostRisk::default();
+            if let Some(p) = active_policy.as_mut() {
+                p.drain_after_risk = false;
+            }
+        }
+        Ok(())
+    }
+    pub(super) fn handle(
+        &mut self,
+        Envelope { request, reply }: Envelope,
+        dir: &Path,
+        session: &Path,
+        policy_path: Option<&Path>,
+    ) {
+        let Self {
+            jobs,
+            active_policy,
+            policy_generation,
+            memory_at_group_start,
+            origin,
+            next,
+            stopping,
+            shutdown_reply,
+            host_risk,
+            ..
+        } = self;
+        let policy = active_policy.as_ref();
+        let value = match request {
+            Request::Submit {
+                argv,
+                cwd,
+                resource,
+                priority,
+                class,
+                record,
+                environment,
+            } => {
+                if *stopping {
+                    error("broker stopping")
+                } else if argv.is_empty()
+                    || argv[0].is_empty()
+                    || argv.iter().any(|a| a.contains('\0'))
+                    || !cwd.is_absolute()
+                    || priority > 9
+                    || environment.as_ref().is_some_and(|vars| {
+                        vars.iter().any(|(k, v)| {
+                            k.is_empty() || k.contains(['=', '\0']) || v.contains('\0')
+                        })
+                    })
+                {
+                    error("invalid job")
+                } else if record.as_ref().is_some_and(|r| !valid_label(r)) {
+                    error("invalid record label")
+                } else if class.as_ref().is_some_and(|c| {
+                    resource != Resource::Gpu
+                        || policy.is_none_or(|p| {
+                            !p.profiles.contains_key(c) || p.automatic.contains_key(c)
+                        })
+                }) {
+                    error("unknown GPU class or missing policy")
+                } else {
+                    if jobs.len() >= MAX_JOBS
+                        && let Some(id) = jobs
+                            .iter()
+                            .find(|(_, j)| j.state.terminal())
+                            .map(|(&id, _)| id)
+                    {
+                        jobs.remove(&id);
+                    }
+                    if jobs.len() >= MAX_JOBS {
+                        error("queue full")
+                    } else {
+                        // Explicit policy profiles override automatic learning.
+                        // Unobserved configurations start with solo observation.
+                        let class = class.or_else(|| {
+                            if resource != Resource::Gpu {
+                                return None;
+                            }
+                            record
+                                .as_ref()
+                                .filter(|label| {
+                                    policy.is_some_and(|p| {
+                                        p.profiles.contains_key(*label)
+                                            && !p.automatic.contains_key(*label)
+                                    })
+                                })
+                                .cloned()
+                        });
+                        let automatic_key = if resource == Resource::Gpu
+                            && class.is_none()
+                            && policy.is_some_and(|p| p.adaptive_memory)
+                        {
+                            record.as_deref().and_then(|label| {
+                                crate::planner::workload_key(
+                                    label,
+                                    &argv,
+                                    &cwd,
+                                    environment.as_ref(),
+                                )
+                            })
+                        } else {
+                            None
+                        };
+                        let class = class.or_else(|| {
+                            automatic_key
+                                .as_deref()
+                                .and_then(|key| policy?.learned_class(key))
+                        });
+                        let id = *next;
+                        *next += 1;
+                        let label = record
+                            .as_deref()
+                            .or(class.as_deref().filter(|c| valid_label(c)))
+                            .unwrap_or("unclassified");
+                        let label = label.to_owned();
+                        let recorder =
+                            match Recorder::with_source(dir, &label, resource.label(), "broker") {
+                                Ok(r) => r,
+                                Err(e) => {
+                                    let _ = reply.send(error(e));
+                                    return;
+                                }
+                            };
+                        let submitted = Instant::now();
+                        let job = Job {
+                            id,
+                            argv,
+                            cwd,
+                            environment,
+                            resource,
+                            priority,
+                            class,
+                            label,
+                            state: State::Queued,
+                            origin: *origin,
+                            submitted,
+                            started: None,
+                            ended: None,
+                            exit_code: None,
+                            signal: None,
+                            message: None,
+                            log_dir: session.join(id.to_string()),
+                            child: None,
+                            waiters: Vec::new(),
+                            cancel_at: None,
+                            recorder: Some(recorder),
+                            peak_rss: None,
+                            evidence: BrokerEvidence {
+                                automatic_key,
+                                ..Default::default()
+                            },
+                            waiting: Some(("scheduling", submitted)),
+                            tail_seen: None,
+                            unknown_blocker: None,
+                        };
+                        let view = job.view();
+                        jobs.insert(id, job);
+                        ok(view)
+                    }
+                }
+            }
+            Request::Jobs => ok(json!(jobs.values().map(Job::view).collect::<Vec<_>>())),
+            Request::Job { id } => jobs
+                .get(&id)
+                .map(|j| ok(j.view()))
+                .unwrap_or_else(|| error("unknown job")),
+            Request::Wait { id } => {
+                for job in jobs.values_mut() {
+                    job.waiters
+                        .retain(|r| !r.disconnected.load(Ordering::Relaxed));
+                }
+                let wait_count = jobs.values().map(|j| j.waiters.len()).sum::<usize>();
+                match jobs.get_mut(&id) {
+                    Some(j) if j.state.terminal() => ok(j.view()),
+                    Some(j) if wait_count < 48 => {
+                        j.waiters.push(reply);
+                        return;
+                    }
+                    Some(_) => error("too many outstanding waits"),
+                    None => error("unknown job"),
+                }
+            }
+            Request::Cancel { id } => match jobs.get_mut(&id) {
+                Some(j) => {
+                    j.cancel();
+                    ok(j.view())
+                }
+                None => error("unknown job"),
+            },
+            Request::Policy => ok(match policy {
+                Some(p) => {
+                    json!({"policy_generation":policy_generation,"adaptive_memory":p.adaptive_memory,
+                    "drain_after_risk":p.drain_after_risk,"checkpoint_error":p.checkpoint_error,"observed_host_risk":host_risk.reason(),"max_gpu_jobs":p.max_gpu_jobs,
+                    "memory_budget_mib":p.memory_budget_mib,"reserve_free_mib":p.reserve_free_mib,"cache_credit_pct":p.cache_credit_pct,"profiles":p.profiles,"automatic":p.automatic})
+                }
+                None => Value::Null,
+            }),
+            Request::Reload => {
+                if *stopping || jobs.values().any(|j| !j.state.terminal()) {
+                    error("reload requires an idle broker")
+                } else if let Some(path) = policy_path {
+                    match active_policy
+                        .as_mut()
+                        .filter(|p| p.checkpoint_error)
+                        .map_or(Ok(()), Policy::save_checkpoint)
+                        .and_then(|_| Policy::load_for_broker(path, dir))
+                    {
+                        Ok(next) => {
+                            *policy_generation = policy_generation.saturating_add(1);
+                            let result = ok(
+                                json!({"reloaded":true,"policy_generation":policy_generation,
+                                "max_gpu_jobs":next.max_gpu_jobs,"memory_budget_mib":next.memory_budget_mib,
+                                "live_reservation_credit_pct":next.live_reservation_credit_pct}),
+                            );
+                            *active_policy = Some(next);
+                            *memory_at_group_start = None;
+                            result
+                        }
+                        Err(e) => error(e),
+                    }
+                } else {
+                    error("broker started without --policy")
+                }
+            }
+            Request::Shutdown => {
+                if jobs.values().any(|j| !j.state.terminal()) {
+                    error("jobs outstanding; cancel or wait first")
+                } else if *stopping {
+                    error("broker stopping")
+                } else if let Err(e) = active_policy
+                    .as_mut()
+                    .filter(|p| p.checkpoint_error)
+                    .map_or(Ok(()), Policy::save_checkpoint)
+                {
+                    error(format!("adaptive checkpoint not saved: {e}"))
+                } else {
+                    *stopping = true;
+                    *shutdown_reply = Some(reply);
+                    return;
+                }
+            }
+        };
+        let _ = reply.send(value);
+    }
+    pub(super) fn schedule(&mut self, dir: &Path, fd: i32) -> io::Result<bool> {
+        let Self {
+            jobs,
+            lease,
+            active_policy,
+            policy_generation,
+            memory_at_group_start,
+            recovery_cohort,
+            host_sampler,
+            host_risk,
+            stopping,
+            ..
+        } = self;
+        let policy = active_policy.as_ref();
+        // A completion can promote jobs that were already queued.
+        for j in jobs.values_mut().filter(|j| j.state == State::Queued) {
+            if let Some(key) = j.evidence.automatic_key.as_deref() {
+                j.class = policy.and_then(|p| p.learned_class(key));
+            }
+        }
+        let mut blocked = false;
+        if !*stopping {
+            for resource in [Resource::Gpu, Resource::Cpu] {
+                let limit = if resource == Resource::Gpu {
+                    policy.map_or(1, |p| p.max_gpu_jobs)
+                } else {
+                    2
+                };
+                let mut running = jobs
+                    .values()
+                    .filter(|j| {
+                        j.child.is_some()
+                            && if resource == Resource::Gpu {
+                                j.resource == Resource::Gpu
+                            } else {
+                                j.resource != Resource::Gpu
+                            }
+                    })
+                    .count();
+                loop {
+                    let AdmissionGrant {
+                        id,
+                        allocated_credit,
+                        released_mib,
+                        tail_counterfactual_block,
+                    } = match select_next(
+                        jobs,
+                        resource,
+                        running,
+                        limit,
+                        policy,
+                        host_risk,
+                        *memory_at_group_start,
+                    ) {
+                        Selection::Empty | Selection::Blocked => break,
+                        Selection::Retry => continue,
+                        Selection::Ready(grant) => grant,
+                    };
+                    if resource == Resource::Gpu && lease.is_none() {
+                        let candidate = GpuLease::open(dir)?;
+                        if !candidate.acquire(true)? {
+                            blocked = true;
+                            mark_waiting(jobs, resource, id, "external_lease", true);
+                            break;
+                        }
+                        *lease = Some(candidate);
+                    }
+                    if resource == Resource::Gpu && running == 0 {
+                        *host_risk = HostRisk::default();
+                        *memory_at_group_start = policy
+                            .filter(|p| p.admission == crate::planner::Admission::MemoryFirst)
+                            .and_then(|_| crate::telemetry::memory_headroom());
+                    }
+                    let job = jobs.get_mut(&id).unwrap();
+                    if resource == Resource::Gpu {
+                        job.evidence.policy_generation = policy.map(|_| *policy_generation);
+                        job.evidence.live_reservation_credit_mib = allocated_credit;
+                        job.evidence.class = job.class.as_ref().filter(|c| valid_label(c)).cloned();
+                        job.evidence.declared_peak_mib = policy
+                            .and_then(|p| p.profiles.get(job.evidence.class.as_deref()?))
+                            .map(|profile| profile.peak_mib);
+                        job.evidence.tail_peak_mib = policy
+                            .and_then(|p| p.profiles.get(job.evidence.class.as_deref()?))
+                            .and_then(|p| p.tail_peak_mib);
+                        job.evidence.released_reservation_mib_at_start =
+                            (released_mib > 0).then_some(released_mib);
+                        job.evidence.tail_release_counterfactual_block =
+                            tail_counterfactual_block.map(str::to_owned);
+                        job.evidence.cache_at_start = policy
+                            .and_then(|p| p.profiles.get(job.evidence.class.as_deref()?))
+                            .filter(|p| !p.cache_files.is_empty())
+                            .map(|p| crate::cache::probe(&p.cache_files));
+                    }
+                    if let Err(e) = launch(job, fd, running + 1, host_sampler) {
+                        if let Some(mut child) = job.child.take() {
+                            if matches!(child.try_wait(), Ok(None)) {
+                                unsafe {
+                                    libc::kill(-(child.id() as i32), libc::SIGKILL);
+                                }
+                            }
+                            let _ = child.wait();
+                        }
+                        job.finish(
+                            State::Failed,
+                            if e.kind() == io::ErrorKind::NotFound {
+                                127
+                            } else {
+                                126
+                            },
+                            None,
+                            Some(e.to_string()),
+                            None,
+                        );
+                    }
+                    if job.child.is_some() {
+                        running += 1;
+                        if resource == Resource::Gpu {
+                            if policy.is_some_and(|p| p.adaptive_memory) {
+                                recovery_cohort.start(
+                                    job.recorder.as_ref().and(job.class.as_deref()),
+                                    job.started.unwrap_or_else(Instant::now),
+                                );
+                                recovery_cohort.set_initial_gpu(
+                                    job.recorder.as_ref().and_then(Recorder::start_gpu_pct),
+                                );
+                                job.evidence.occupancy_stamp = recovery_cohort.stamp();
+                            }
+                            for active in jobs
+                                .values_mut()
+                                .filter(|j| j.resource == Resource::Gpu && j.child.is_some())
+                            {
+                                active.evidence.peak_gpu_children = Some(
+                                    active.evidence.peak_gpu_children.unwrap_or(0).max(running),
+                                );
+                            }
+                        }
+                    }
+                    // Re-evaluate the next candidate in this same scheduling pass.
+                }
+            }
+        }
+        if !jobs
+            .values()
+            .any(|j| j.resource == Resource::Gpu && j.child.is_some())
+        {
+            *lease = None;
+        }
+        Ok(blocked)
+    }
+}
