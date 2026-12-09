@@ -5,12 +5,16 @@ use crate::{
     planner::{MemoryHeadroom, Policy, RecoveryCohort},
     telemetry::Sampler,
 };
+use crate::{
+    execution::Resource,
+    kernel::{SignalGuard, event, register},
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Read, Write};
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
@@ -75,23 +79,6 @@ fn wait_for_reply(
                     return None;
                 }
             }
-        }
-    }
-}
-
-#[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-enum Resource {
-    Gpu,
-    Cpu,
-    Cooperative,
-}
-impl Resource {
-    fn label(self) -> &'static str {
-        match self {
-            Self::Gpu => "gpu",
-            Self::Cpu => "cpu",
-            Self::Cooperative => "cooperative",
         }
     }
 }
@@ -210,7 +197,7 @@ impl Job {
         if self.evidence.automatic_key.is_none() && self.class.is_some() {
             return false;
         }
-        if self.label == "unclassified" || !policy.is_some_and(|p| p.adaptive_memory) {
+        if self.label == "unclassified" || !policy.is_some_and(|p| p.config.adaptive_memory) {
             return false;
         }
         let key = crate::planner::workload_key(
@@ -232,7 +219,7 @@ impl Job {
             && self
                 .class
                 .as_ref()
-                .and_then(|c| policy.profiles.get(c))
+                .and_then(|c| policy.profiles().get(c))
                 .zip(self.recorder.as_ref())
                 .is_some_and(|(profile, recorder)| {
                     recorder.exceeds_reservation(
@@ -345,20 +332,25 @@ impl Job {
                 (end.duration_since(start).as_millis().min(u64::MAX as u128) as u64)
                     .saturating_sub(released)
             });
-        if let Some(recorder) = self.recorder.take() {
+        if let Some(mut recorder) = self.recorder.take() {
             let state = match state {
                 State::Succeeded => "succeeded",
                 State::Cancelled => "cancelled",
                 _ => "failed",
             };
-            if let Err(e) = recorder.finish_broker_outcome(
-                state,
-                Some(code.into()),
-                signal,
-                self.peak_rss,
-                &mut self.evidence,
-                adaptation,
-            ) {
+            recorder.finalize_broker(state, Some(code.into()), signal, self.peak_rss);
+            if let Some((policy, cohort)) = adaptation
+                && let Some(observation) = recorder.completion_observation(&self.evidence)
+                && policy.observe_completion(
+                    cohort,
+                    observation,
+                    &mut self.evidence,
+                    Instant::now(),
+                )
+            {
+                policy.checkpoint_completion(&mut self.evidence);
+            }
+            if let Err(e) = recorder.persist_broker(&self.evidence) {
                 eprintln!("ai-runtime: could not finalize broker record: {e}");
             }
         }
@@ -469,23 +461,6 @@ impl Drop for Job {
     }
 }
 
-fn event(id: usize, filter: i16, fflags: u32) -> libc::kevent {
-    libc::kevent {
-        ident: id,
-        filter,
-        flags: libc::EV_ADD | libc::EV_ENABLE,
-        fflags,
-        data: 0,
-        udata: std::ptr::null_mut(),
-    }
-}
-fn register(fd: i32, event: libc::kevent) -> io::Result<()> {
-    if unsafe { libc::kevent(fd, &event, 1, std::ptr::null_mut(), 0, std::ptr::null()) } < 0 {
-        Err(io::Error::last_os_error())
-    } else {
-        Ok(())
-    }
-}
 fn open_log(path: &Path) -> io::Result<File> {
     OpenOptions::new()
         .write(true)
@@ -504,11 +479,7 @@ fn launch(job: &mut Job, fd: i32, gpu_children: usize, sampler: &mut Sampler) ->
         command.env_remove("AI_RUNTIME_GPU_LEASE_HELD");
         command.env_remove("AI_RUNTIME_COOPERATIVE");
     }
-    ai_runtime::configure_engine(
-        &mut command,
-        job.resource == Resource::Gpu,
-        job.resource == Resource::Cooperative,
-    );
+    job.resource.configure(&mut command);
     if job.resource == Resource::Gpu {
         command.env(
             "AI_RUNTIME_METAL_REPORT",
@@ -566,16 +537,6 @@ impl Drop for SocketGuard {
     }
 }
 extern "C" fn noop(_: i32) {}
-struct SignalGuard(Vec<(i32, libc::sigaction)>);
-impl Drop for SignalGuard {
-    fn drop(&mut self) {
-        for (sig, action) in &self.0 {
-            unsafe {
-                libc::sigaction(*sig, action, std::ptr::null_mut());
-            }
-        }
-    }
-}
 struct CountGuard(Arc<AtomicUsize>);
 impl Drop for CountGuard {
     fn drop(&mut self) {
@@ -611,14 +572,8 @@ fn serve(dir: &Path, policy_path: Option<&Path>) -> io::Result<()> {
             .as_nanos()
     ));
     fs::DirBuilder::new().mode(0o700).create(&session)?;
-    let fd = unsafe { libc::kqueue() };
-    if fd < 0 {
-        return Err(io::Error::last_os_error());
-    }
-    let queue = unsafe { OwnedFd::from_raw_fd(fd) };
-    if unsafe { libc::fcntl(queue.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC) } < 0 {
-        return Err(io::Error::last_os_error());
-    }
+    let queue = crate::kernel::open()?;
+    let fd = queue.as_raw_fd();
     let (mut wake_read, wake_write) = UnixStream::pair()?;
     wake_read.set_nonblocking(true)?;
     wake_write.set_nonblocking(true)?;
@@ -631,19 +586,10 @@ fn serve(dir: &Path, policy_path: Option<&Path>) -> io::Result<()> {
         fd,
         event(wake_read.as_raw_fd() as usize, libc::EVFILT_READ, 0),
     )?;
-    let mut signals = SignalGuard(Vec::new());
+    let mut signals = SignalGuard::default();
     for sig in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
         register(fd, event(sig as usize, libc::EVFILT_SIGNAL, 0))?;
-        let mut action: libc::sigaction = unsafe { std::mem::zeroed() };
-        let mut old: libc::sigaction = unsafe { std::mem::zeroed() };
-        action.sa_sigaction = noop as *const () as usize;
-        unsafe {
-            libc::sigemptyset(&mut action.sa_mask);
-        }
-        if unsafe { libc::sigaction(sig, &action, &mut old) } < 0 {
-            return Err(io::Error::last_os_error());
-        }
-        signals.0.push((sig, old));
+        signals.install(sig, noop, 0)?;
     }
     let (tx, rx) = mpsc::channel::<Envelope>();
     let connections = Arc::new(AtomicUsize::new(0));

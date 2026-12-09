@@ -160,11 +160,12 @@ impl RecoveryCohort {
         clean: bool,
         peak_children: Option<usize>,
         run_ms: Option<u64>,
+        now: Instant,
     ) -> Option<CohortAdaptation> {
         if self.finished >= self.count {
             return None;
         }
-        self.advance(Instant::now());
+        self.advance(now);
         self.finished += 1;
         self.clean &= clean && peak_children == Some(self.count);
         self.shortest_ms = self.shortest_ms.min(run_ms.unwrap_or(0));
@@ -175,9 +176,9 @@ impl RecoveryCohort {
         if gap > 100 || gap > self.shortest_ms / 10 {
             return None;
         }
-        let wall = self.first?.elapsed().as_millis() as u64;
+        let wall = now.saturating_duration_since(self.first?).as_millis() as u64;
         let class = self.class.as_deref()?;
-        if self.count >= 2 && !policy.automatic.contains_key(class) {
+        if self.count >= 2 && !policy.learning.automatic.contains_key(class) {
             policy.observe_cohort(class, self.count, wall, self.clean)
         } else {
             None
@@ -213,7 +214,6 @@ struct AdaptiveCheckpoint {
 
 pub(super) struct Checkpoint {
     path: PathBuf,
-    base: serde_json::Value,
 }
 
 impl Policy {
@@ -222,7 +222,7 @@ impl Policy {
     pub(crate) fn load_for_broker(path: &Path, dir: &Path) -> io::Result<Self> {
         let mut p = Self::load(path)?;
         let path = dir.join("adaptive-memory.json");
-        if !p.adaptive_memory {
+        if !p.config.adaptive_memory {
             // An explicit opt-out resets adaptive state.
             match std::fs::remove_file(&path) {
                 Ok(()) => (),
@@ -231,7 +231,6 @@ impl Policy {
             }
             return Ok(p);
         }
-        let base = serde_json::to_value(&p)?;
         let saved = match std::fs::symlink_metadata(&path) {
             Ok(m)
                 if m.is_file()
@@ -252,7 +251,7 @@ impl Policy {
             if saved.schema != 1 {
                 return Err(invalid("unknown adaptive checkpoint schema"));
             }
-            if saved.base == base {
+            if saved.base == serde_json::to_value(&p.config)? {
                 if saved.automatic.len() > 1024 {
                     return Err(invalid("too many automatic profiles"));
                 }
@@ -272,13 +271,14 @@ impl Policy {
                             .evidence
                             .bands
                             .iter()
-                            .any(|(b, v)| *b > 19 || !v.valid(p.max_gpu_jobs))
-                        || p.profiles.contains_key(&key)
+                            .any(|(b, v)| *b > 19 || !v.valid(p.config.max_gpu_jobs))
+                        || p.profiles().contains_key(&key)
                     {
                         return Err(invalid("invalid automatic checkpoint"));
                     }
                     if auto.profile.is_none()
-                        && trial_reservation_mib(auto.evidence.peak_bytes) > p.memory_budget_mib
+                        && trial_reservation_mib(auto.evidence.peak_bytes)
+                            > p.config.memory_budget_mib
                     {
                         // Prior discovery could retain an unfunded observation
                         // forever. Keep no unqualified reservation on upgrade.
@@ -286,11 +286,11 @@ impl Policy {
                     }
                     if let Some(profile) = auto.profile {
                         if profile.peak_mib == 0
-                            || profile.peak_mib > p.memory_budget_mib
+                            || profile.peak_mib > p.config.memory_budget_mib
                             || !super::positive(profile.solo_ms)
                             || !profile
                                 .max_cohort_jobs
-                                .is_some_and(|n| n >= 1 && n <= p.max_gpu_jobs)
+                                .is_some_and(|n| n >= 1 && n <= p.config.max_gpu_jobs)
                             || !profile.cache_files.is_empty()
                             || profile.cache_timing.is_some()
                             || profile.tail_peak_mib.is_some()
@@ -298,7 +298,11 @@ impl Policy {
                         {
                             return Err(invalid("invalid automatic profile"));
                         }
-                        p.profiles.insert(key.clone(), profile);
+                        p.learning
+                            .profiles
+                            .as_mut()
+                            .unwrap()
+                            .insert(key.clone(), profile);
                         if let Some(r) = auto.recovery {
                             if r.target > 2
                                 || r.target == 0
@@ -307,25 +311,28 @@ impl Policy {
                             {
                                 return Err(invalid("invalid automatic recovery"));
                             }
-                            p.recovery.insert(key.clone(), r);
+                            p.learning.recovery.insert(key.clone(), r);
                         }
                     } else if auto.recovery.is_some() {
                         return Err(invalid("automatic recovery without profile"));
                     }
-                    p.automatic.insert(key, auto.evidence);
+                    p.learning.automatic.insert(key, auto.evidence);
                 }
 
                 for (name, learned) in saved.learned {
                     let profile = p
+                        .learning
                         .profiles
+                        .as_mut()
+                        .unwrap()
                         .get_mut(&name)
                         .ok_or_else(|| invalid("unknown checkpoint class"))?;
                     let cap = profile
                         .max_cohort_jobs
-                        .unwrap_or(p.max_gpu_jobs)
-                        .min(p.max_gpu_jobs);
+                        .unwrap_or(p.config.max_gpu_jobs)
+                        .min(p.config.max_gpu_jobs);
                     if learned.peak_mib < profile.peak_mib
-                        || learned.peak_mib > p.memory_budget_mib
+                        || learned.peak_mib > p.config.memory_budget_mib
                         || !(1..=cap).contains(&learned.cap)
                         || learned.recovery.as_ref().is_some_and(|r| {
                             !(1..=cap).contains(&r.target)
@@ -344,55 +351,60 @@ impl Policy {
                     profile.peak_mib = learned.peak_mib;
                     profile.max_cohort_jobs = Some(learned.cap);
                     if let Some(r) = learned.recovery {
-                        p.recovery.insert(name, r);
+                        p.learning.recovery.insert(name, r);
                     }
                 }
             }
         }
-        p.checkpoint = Some(Checkpoint { path, base });
+        p.learning.checkpoint = Some(Checkpoint { path });
         // Establish the new baseline durably, including after a policy edit.
         p.save_checkpoint()?;
         Ok(p)
     }
 
     pub(crate) fn save_checkpoint(&mut self) -> io::Result<()> {
-        let Some(c) = &self.checkpoint else {
+        let Some(c) = &self.learning.checkpoint else {
             return Ok(());
         };
         let result = (|| {
             let mut learned = BTreeMap::new();
-            for (name, p) in &self.profiles {
-                if self.automatic.contains_key(name) {
+            for (name, p) in self.profiles() {
+                if self.learning.automatic.contains_key(name) {
                     continue;
                 }
-                let base: Profile = serde_json::from_value(c.base["profiles"][name].clone())?;
+                let base = self
+                    .config
+                    .profiles
+                    .get(name)
+                    .ok_or_else(|| invalid("unknown base profile"))?;
                 let cap = p
                     .max_cohort_jobs
-                    .unwrap_or(self.max_gpu_jobs)
-                    .min(self.max_gpu_jobs);
+                    .unwrap_or(self.config.max_gpu_jobs)
+                    .min(self.config.max_gpu_jobs);
                 if p.peak_mib != base.peak_mib
                     || cap
                         != base
                             .max_cohort_jobs
-                            .unwrap_or(self.max_gpu_jobs)
-                            .min(self.max_gpu_jobs)
-                    || self.recovery.contains_key(name)
+                            .unwrap_or(self.config.max_gpu_jobs)
+                            .min(self.config.max_gpu_jobs)
+                    || self.learning.recovery.contains_key(name)
                 {
                     learned.insert(
                         name.clone(),
                         LearnedProfile {
                             peak_mib: p.peak_mib,
                             cap,
-                            recovery: self.recovery.get(name).cloned(),
+                            recovery: self.learning.recovery.get(name).cloned(),
                         },
                     );
                 }
             }
             let snapshot = AdaptiveCheckpoint {
                 schema: 1,
-                base: c.base.clone(),
+                base: serde_json::to_value(&self.config)?,
                 learned,
                 automatic: self
+                    .learning
                     .automatic
                     .iter()
                     .map(|(key, e)| {
@@ -400,34 +412,35 @@ impl Policy {
                             key.clone(),
                             AutomaticCheckpoint {
                                 evidence: e.clone(),
-                                profile: self.profiles.get(key).cloned(),
-                                recovery: self.recovery.get(key).cloned(),
+                                profile: self.profiles().get(key).cloned(),
+                                recovery: self.learning.recovery.get(key).cloned(),
                             },
                         )
                     })
                     .collect(),
             };
-            crate::history::persist_json(&c.path, &snapshot)
+            crate::storage::persist_json(&c.path, &snapshot)
         })();
-        self.checkpoint_error = result.is_err();
+        self.learning.checkpoint_error = result.is_err();
         result
     }
 
     fn homogeneous_wall(&self, class: &str, n: usize) -> Option<f64> {
-        self.groups
+        self.config
+            .groups
             .iter()
             .find(|g| g.classes.len() == n && g.classes.iter().all(|c| c == class))
             .map(|g| g.wall_ms)
     }
 
     fn measured_recovery_target(&self, class: &str) -> usize {
-        let Some(p) = self.profiles.get(class) else {
+        let Some(p) = self.profiles().get(class) else {
             return 1;
         };
         let cap = p
             .max_cohort_jobs
-            .unwrap_or(self.max_gpu_jobs)
-            .min(self.max_gpu_jobs);
+            .unwrap_or(self.config.max_gpu_jobs)
+            .min(self.config.max_gpu_jobs);
         let mut target = cap.min(2);
         for n in 3..=cap {
             let (Some(previous), Some(next)) = (
@@ -438,7 +451,9 @@ impl Policy {
             };
             if n as f64 / next < (n - 1) as f64 / previous * 1.05
                 || next >= 0.95 * p.solo_ms * n as f64
-                || self.saturated_homogeneous_group(&vec![class; n])
+                || self
+                    .admission_policy()
+                    .saturated_homogeneous_group(&vec![class; n])
             {
                 break;
             }
@@ -454,17 +469,17 @@ impl Policy {
         wall: u64,
         clean: bool,
     ) -> Option<CohortAdaptation> {
-        if self.drain_after_risk || self.checkpoint_error {
+        if self.learning.drain_after_risk || self.learning.checkpoint_error {
             return None;
         }
-        let p = self.profiles.get(class)?;
+        let p = self.profiles().get(class)?;
         if p.max_cohort_jobs != Some(n) {
             return None;
         }
         let current = self.homogeneous_wall(class, n)?;
         let next = self.homogeneous_wall(class, n + 1)?;
-        let fits = p.peak_mib.saturating_mul((n + 1) as u64) <= self.memory_budget_mib;
-        let r = self.recovery.get_mut(class)?;
+        let fits = p.peak_mib.saturating_mul((n + 1) as u64) <= self.config.memory_budget_mib;
+        let r = self.learning.recovery.get_mut(class)?;
         if r.target <= n || r.unfunded {
             return None;
         }
@@ -500,10 +515,14 @@ impl Policy {
         let count = r.clean_cohorts;
         let target = r.target;
         if cap > n {
-            self.profiles.get_mut(class)?.max_cohort_jobs = Some(cap);
+            self.learning
+                .profiles
+                .as_mut()?
+                .get_mut(class)?
+                .max_cohort_jobs = Some(cap);
             r.clean_cohorts = 0;
             if cap == target {
-                self.recovery.remove(class);
+                self.learning.recovery.remove(class);
             }
         }
         Some(CohortAdaptation {
@@ -531,14 +550,16 @@ impl Policy {
         peak: Option<u64>,
     ) -> Option<MemoryAdaptation> {
         let class = class?;
-        let e = self.automatic.get_mut(class)?;
-        let p = self.profiles.get_mut(class)?;
-        let recovery = self.recovery.get_mut(class);
+        let e = self.learning.automatic.get_mut(class)?;
+        let p = self.learning.profiles.as_mut()?.get_mut(class)?;
+        let recovery = self.learning.recovery.get_mut(class);
         let unfunded = recovery.as_ref().is_some_and(|r| r.unfunded);
         let Some(peak) = peak
-            .filter(|b| *b > 0 && trial_reservation_mib(*b) <= self.memory_budget_mib)
+            .filter(|b| *b > 0 && trial_reservation_mib(*b) <= self.config.memory_budget_mib)
             .filter(|_| {
-                !self.drain_after_risk && !self.checkpoint_error && (recovery.is_none() || unfunded)
+                !self.learning.drain_after_risk
+                    && !self.learning.checkpoint_error
+                    && (recovery.is_none() || unfunded)
             })
         else {
             e.requalification_peaks.clear();
@@ -592,33 +613,33 @@ impl Policy {
         clean_solo: bool,
         launch_peak_mib: Option<u64>,
     ) -> Option<MemoryAdaptation> {
-        if !self.adaptive_memory {
+        if !self.config.adaptive_memory {
             return None;
         }
-        let profile = class.and_then(|c| self.profiles.get(c));
+        let profile = class.and_then(|c| self.profiles().get(c));
         let before_peak = profile.as_ref().map(|p| p.peak_mib);
         let before_cap = profile.as_ref().map(|p| {
             p.max_cohort_jobs
-                .unwrap_or(self.max_gpu_jobs)
-                .min(self.max_gpu_jobs)
+                .unwrap_or(self.config.max_gpu_jobs)
+                .min(self.config.max_gpu_jobs)
         });
         let overrun = peak
             .zip(before_peak.map(|m| m.min(launch_peak_mib.unwrap_or(m))))
             .is_some_and(|(b, m)| b > m.saturating_mul(1024 * 1024));
         let risk = clean == Some(false);
         let target = if overrun || risk {
-            self.drain_after_risk = true;
+            self.learning.drain_after_risk = true;
             class.map_or(1, |c| self.measured_recovery_target(c))
         } else {
             1
         };
         if (overrun || risk)
-            && let Some(e) = class.and_then(|c| self.automatic.get_mut(c))
+            && let Some(e) = class.and_then(|c| self.learning.automatic.get_mut(c))
         {
             e.bands.clear();
             e.clear_pending();
         }
-        let profile = class.and_then(|c| self.profiles.get_mut(c));
+        let profile = class.and_then(|c| self.learning.profiles.as_mut()?.get_mut(c));
         let mut event = MemoryAdaptation {
             reason: if overrun {
                 "reservation_exceeded"
@@ -641,18 +662,22 @@ impl Policy {
             return risk.then_some(event);
         };
         if overrun || risk {
-            let recovery = self.recovery.entry(class.into()).or_insert(Recovery {
-                target,
-                clean_solos: 0,
-                unfunded: false,
-                clean_cohorts: 0,
-            });
+            let recovery = self
+                .learning
+                .recovery
+                .entry(class.into())
+                .or_insert(Recovery {
+                    target,
+                    clean_solos: 0,
+                    unfunded: false,
+                    clean_cohorts: 0,
+                });
             recovery.clean_solos = 0;
             recovery.clean_cohorts = 0;
             profile.max_cohort_jobs = Some(1);
             if overrun {
                 let target = trial_reservation_mib(peak.unwrap());
-                if target <= self.memory_budget_mib {
+                if target <= self.config.memory_budget_mib {
                     profile.peak_mib = profile.peak_mib.max(target);
                 } else {
                     recovery.unfunded = true;
@@ -663,7 +688,7 @@ impl Policy {
             event.reservation_unfunded = recovery.unfunded;
             return Some(event);
         }
-        let recovery = self.recovery.get_mut(class)?;
+        let recovery = self.learning.recovery.get_mut(class)?;
         if recovery.unfunded || before_cap.unwrap_or(1) > 1 {
             return None;
         }
@@ -671,7 +696,7 @@ impl Policy {
             let target = trial_reservation_mib(peak.unwrap());
             if target > profile.peak_mib {
                 recovery.clean_solos = 0;
-                if target <= self.memory_budget_mib {
+                if target <= self.config.memory_budget_mib {
                     profile.peak_mib = target;
                     event.peak_mib_after = Some(target);
                     event.reason = "requalification_reservation_increased".into();
@@ -691,7 +716,7 @@ impl Policy {
                 event.reason = "requalified".into();
                 recovery.clean_solos = 0;
                 if cap == recovery.target {
-                    self.recovery.remove(class);
+                    self.learning.recovery.remove(class);
                 }
             } else {
                 event.reason = "requalification_progress".into();
@@ -725,12 +750,12 @@ mod tests {
         .unwrap();
         p.observe_memory(Some("a"), Some(32 * 1024 * 1024), Some(true), true, None)
             .unwrap();
-        p.drain_after_risk = false;
+        p.learning.drain_after_risk = false;
         for _ in 0..3 {
             p.observe_memory(Some("a"), Some(32 * 1024 * 1024), Some(true), true, None)
                 .unwrap();
         }
-        assert_eq!(p.profiles["a"].max_cohort_jobs, Some(2));
+        assert_eq!(p.profiles()["a"].max_cohort_jobs, Some(2));
         p
     }
 
@@ -766,8 +791,8 @@ mod tests {
                 assert_eq!(e.next_limit, if i == 3 { n + 1 } else { n });
             }
         }
-        assert_eq!(p.profiles["a"].max_cohort_jobs, Some(4));
-        assert!(p.recovery.is_empty());
+        assert_eq!(p.profiles()["a"].max_cohort_jobs, Some(4));
+        assert!(p.learning.recovery.is_empty());
     }
 
     #[test]
@@ -777,15 +802,30 @@ mod tests {
         let now = Instant::now();
         c.start(Some("a"), now);
         c.start(Some("b"), now);
-        assert!(c.finish(&mut p, true, Some(2), Some(1000)).is_none());
-        assert!(c.finish(&mut p, true, Some(2), Some(1000)).is_none());
+        assert!(
+            c.finish(&mut p, true, Some(2), Some(1000), Instant::now())
+                .is_none()
+        );
+        assert!(
+            c.finish(&mut p, true, Some(2), Some(1000), Instant::now())
+                .is_none()
+        );
         c.start(Some("a"), now);
         c.start(Some("a"), now);
-        assert!(c.finish(&mut p, true, Some(2), Some(1000)).is_none());
+        assert!(
+            c.finish(&mut p, true, Some(2), Some(1000), Instant::now())
+                .is_none()
+        );
         c.start(Some("a"), now);
-        assert!(c.finish(&mut p, true, Some(2), Some(1000)).is_none());
-        assert!(c.finish(&mut p, true, Some(2), Some(1000)).is_none());
-        assert_eq!(p.recovery["a"].clean_cohorts, 0);
+        assert!(
+            c.finish(&mut p, true, Some(2), Some(1000), Instant::now())
+                .is_none()
+        );
+        assert!(
+            c.finish(&mut p, true, Some(2), Some(1000), Instant::now())
+                .is_none()
+        );
+        assert_eq!(p.learning.recovery["a"].clean_cohorts, 0);
     }
     #[test]
     fn rolling_exposure_excludes_mixed_and_underfilled_jobs() {
@@ -829,7 +869,7 @@ mod tests {
             p.requalify_attributed_reservation(Some("auto-a"), None)
                 .is_none()
         );
-        assert_eq!(p.profiles["auto-a"].peak_mib, 1024);
+        assert_eq!(p.profiles()["auto-a"].peak_mib, 1024);
         for b in [200, 220] {
             assert!(
                 p.requalify_attributed_reservation(Some("auto-a"), Some(b * 1048576))
@@ -840,8 +880,8 @@ mod tests {
             .requalify_attributed_reservation(Some("auto-a"), Some(210 * 1048576))
             .unwrap();
         assert_eq!(event.reason, "attributed_reservation_reduced");
-        assert_eq!(p.profiles["auto-a"].peak_mib, 512);
-        assert_eq!(p.profiles["auto-a"].max_cohort_jobs, Some(2));
+        assert_eq!(p.profiles()["auto-a"].peak_mib, 512);
+        assert_eq!(p.profiles()["auto-a"].max_cohort_jobs, Some(2));
         p.observe_memory(
             Some("auto-a"),
             Some(2048 * 1048576),
@@ -849,8 +889,8 @@ mod tests {
             false,
             Some(512),
         );
-        p.drain_after_risk = false;
-        assert!(p.recovery["auto-a"].unfunded);
+        p.learning.drain_after_risk = false;
+        assert!(p.learning.recovery["auto-a"].unfunded);
         for _ in 0..2 {
             assert!(
                 p.requalify_attributed_reservation(Some("auto-a"), Some(220 * 1048576))
@@ -861,8 +901,8 @@ mod tests {
             .requalify_attributed_reservation(Some("auto-a"), Some(220 * 1048576))
             .unwrap();
         assert_eq!(event.reason, "attributed_requalification");
-        assert!(!p.recovery["auto-a"].unfunded);
-        assert_eq!(p.profiles["auto-a"].max_cohort_jobs, Some(1));
+        assert!(!p.learning.recovery["auto-a"].unfunded);
+        assert_eq!(p.profiles()["auto-a"].max_cohort_jobs, Some(1));
     }
 
     #[test]

@@ -8,9 +8,9 @@
 
 1. **実装済み:** broker の Runtime が状態を所有し、IPCイベントループから要求処理・受付・回収を分離した。子回収がGPU lease解放より先であることを維持する。[ADR 0008](adr/0008-runtime-ownership.md)。
 2. **実装済み（受付判断の中核）:** SchedulingJob と ReservationSnapshot でキュー順・通常受付・backfill・解放なしの反実仮想を共通入力から評価する。判定は Job/Recorder を直接参照せず、cache probe は必要時だけ注入する。固定時刻・固定観測による4件の単体試験を追加した。ホストリスク検知、実行ファイル再確認、待機記録は select_next に残す。履歴からの再生と実測による退行確認は未完了。
-3. Policyの静的設定、学習状態、checkpointを整理し、履歴の保存と制御用観測を分離する。
-4. batch/rollingの実行経路と実利用を棚卸しし、共通の実行モデルへ収束させる。常駐要求・工程境界は必要な契約から設計する。
-5. macOS回帰試験、異常終了・取消・lease、公平性、既存の実GPU条件での速度・メモリ比較を通過してから稼働版へ反映する。実行中のbrokerは停止しない。SIGTERM時の実行中・待機中の取消とlease解放の回帰試験を追加した。自動学習の制御試験ではホストGPU割当増加（約865/513 MiB）による予約超過を2回観測したため、模擬エンジンの帰属割当を使う試験に変更した。実GPUの観測と制御試験を混同しない。
+3. **実装済み:** PolicyConfig と LearningState を分離し、学習は有効profileだけを更新する。AdmissionPolicy は設定・有効profileの読取専用ビュー。CompletionObservation による完了判断を記録・checkpoint保存から分離し、固定時刻による単体試験で設定不変性を検証した。checkpointの形式は維持する。
+4. **共通化済み:** broker・direct・batch・rollingで Resource、起動環境、kqueue、シグナル管理と測定済みグループの適格性判定を共有。foregroundの終了・出力契約とbrokerの管理契約は異なるため、モードは維持する。常駐要求と工程境界の新規契約は機能開発として扱う。
+5. **検証:** macOSの全93件、Clippy、releaseビルドを通過。異常終了・取消・lease、公平性、checkpoint障害からの復帰を確認。[実GPUでの変更前後比較](assets/refactor-real-gpu.json)は各3回・全12要求・全試行2並列・対応出力完全一致・swap増加なし。全完了中央値1413→1390ms、単一ツリーpeak中央値497→527MiB、Metal帰属peak386.6MiBで同一。初回の旧版に読込等の非統制差があり、速度改善やメモリ退行なしとは断定しない。稼働中の他ジョブがあるため切替は未実施。実行中のbrokerは停止しない。SIGTERM時の実行中・待機中の取消とlease解放の回帰試験を追加した。自動学習の制御試験ではホストGPU割当増加（約865/513 MiB）による予約超過を2回観測したため、模擬エンジンの帰属割当を使う試験に変更した。実GPUの観測と制御試験を混同しない。
 
 ## 現在地と優先ロードマップ
 
@@ -35,6 +35,7 @@
 
 | 対象 | 根拠と制約 |
 | --- | --- |
+| [実行基盤リファクタリングA/B](assets/refactor-real-gpu.json) | 旧新版各3回、全12要求の対応出力一致、全試行2並列、swap増加なし。中央値1413→1390ms、単一ツリーpeak497→527MiB。負荷・読込非統制。 |
 | [重み共有packed batch](assets/text-batch-gpu.json) | 4件×各3組、直列5.560秒、実2〜3並列3.178秒、バッチ1.850秒。全出力一致。 |
 | [非同期2スロット](assets/text-pipeline-gpu.json) | 6件、完全一致、ホスト待ち大幅減、全完了改善なし。既定化しない。 |
 | [異種混合の受付試験](assets/mixed-auto-admission-gpu.json) | 実LLM+画像工程3件、3並列の全完了悪化につき変更棄却。 |
@@ -80,10 +81,13 @@
 | src/broker/runtime.rs | ジョブ・lease・policyの単一所有者、要求処理と実行制御 |
 | src/broker/admission.rs | 受付判定、予約の根拠、待機理由、制限付きbackfill候補の選択 |
 | src/broker/client.rs | CLI要求構築、同期dispatch、出力転送 |
-| src/planner.rs | 予算、競合判定、実行計画 |
+| src/execution.rs、src/kernel.rs | 共通の実行リソース・起動環境、macOSイベントとシグナル管理 |
+| src/planner.rs | 設定、学習状態、読取専用の受付policy、実行計画 |
+| src/planner/completion.rs | 完了観測からの学習判断とcheckpointへの反映 |
 | src/planner/adaptive.rs | メモリ補正、稼働枠の時間積分、復帰、checkpoint |
 | src/planner/automatic.rs | 未知構成の識別と予約・並列度の自動学習 |
-| src/history.rs、src/history/ | 実行記録、集計、校正、競合分析 |
+| src/history.rs、src/history/ | 実行観測・記録、集計、校正、競合分析 |
+| src/storage.rs | 履歴とcheckpointで共有する原子的なJSON永続化 |
 | src/cache.rs | ファイルのページ常駐率の上限付き観測 |
 | src/telemetry.rs | macOS資源観測 |
 | src/lib.rs | GPU lease、協調実行のRust/C API |

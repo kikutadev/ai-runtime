@@ -2,7 +2,7 @@
 use super::{Job, Resource, State};
 use crate::{
     history::{BackfillEvidence, Recorder},
-    planner::{AdmissionBlock, MemoryHeadroom, Policy, ReservationSnapshot},
+    planner::{AdmissionBlock, AdmissionPolicy, MemoryHeadroom, Policy, ReservationSnapshot},
 };
 use std::{
     collections::BTreeMap,
@@ -115,7 +115,7 @@ pub(super) fn parallel_overrun(
         let Some(threshold) = j
             .class
             .as_ref()
-            .and_then(|c| policy.profiles.get(c))
+            .and_then(|c| policy.profiles().get(c))
             .and_then(|p| p.parallel_overrun_ms)
         else {
             continue;
@@ -147,7 +147,7 @@ pub(super) fn parallel_overrun(
 fn backfill_candidate<'a>(
     jobs: impl Iterator<Item = SchedulingJob<'a>>,
     head: SchedulingJob<'a>,
-    policy: &Policy,
+    policy: &AdmissionPolicy<'_>,
     observation: &ParallelObservation<'_>,
     reason: &'static str,
     mut probe_cache: impl FnMut(&[std::path::PathBuf]) -> crate::cache::CacheProbe,
@@ -155,8 +155,8 @@ fn backfill_candidate<'a>(
     let mut result = BackfillSearch::default();
     let now = observation.now;
     let h = head;
-    if policy.backfill_max_jobs == 0
-        || h.bypassed_by_jobs >= u64::from(policy.backfill_max_jobs)
+    if policy.settings.backfill_max_jobs == 0
+        || h.bypassed_by_jobs >= u64::from(policy.settings.backfill_max_jobs)
         || now.duration_since(h.submitted) >= Duration::from_secs(5)
         || !matches!(
             reason,
@@ -265,7 +265,7 @@ fn backfill_candidate<'a>(
                 cache_at_selection: observed,
             },
         ));
-        if policy.queue_order == crate::planner::QueueOrder::Fifo {
+        if policy.settings.queue_order == crate::planner::QueueOrder::Fifo {
             break;
         }
     }
@@ -325,7 +325,7 @@ pub(super) fn mark_waiting(
 // a live allocation credit, and never discount the waiting candidate.
 fn observe_reservations(
     active: &[&Job],
-    policy: &Policy,
+    policy: &AdmissionPolicy<'_>,
     initial: Option<MemoryHeadroom>,
     current: Option<MemoryHeadroom>,
 ) -> ReservationSnapshot {
@@ -337,7 +337,7 @@ fn observe_reservations(
     for job in active {
         if let Some(released) = job.evidence.tail_released_mib {
             memory.released_mib = memory.released_mib.saturating_add(released);
-        } else if policy.live_reservation_credit_pct > 0 {
+        } else if policy.settings.live_reservation_credit_pct > 0 {
             let credit = policy.allocation_credit_mib(
                 job.class.as_deref().unwrap_or(""),
                 job.recorder
@@ -369,7 +369,7 @@ struct ParallelDecision {
 fn evaluate_parallel<'a>(
     jobs: impl Iterator<Item = SchedulingJob<'a>> + Clone,
     head: SchedulingJob<'a>,
-    policy: &Policy,
+    policy: &AdmissionPolicy<'_>,
     observation: &ParallelObservation<'_>,
     probe_cache: impl FnMut(&[std::path::PathBuf]) -> crate::cache::CacheProbe,
 ) -> ParallelDecision {
@@ -442,7 +442,7 @@ pub(super) struct AdmissionGrant {
 fn queue_head<'a>(
     jobs: impl Iterator<Item = SchedulingJob<'a>>,
     resource: Resource,
-    policy: Option<&Policy>,
+    policy: Option<&AdmissionPolicy<'_>>,
     now: Instant,
 ) -> Option<u64> {
     jobs.filter(|j| {
@@ -485,7 +485,7 @@ pub(super) fn select_next(
     let candidate = queue_head(
         jobs.values().map(SchedulingJob::from),
         resource,
-        policy,
+        policy.map(Policy::admission_policy).as_ref(),
         selection_time,
     );
     let Some(mut id) = candidate else {
@@ -518,11 +518,11 @@ pub(super) fn select_next(
             mark_waiting(jobs, resource, id, reason, true);
             return Selection::Blocked;
         }
-        if policy.is_some_and(|p| p.checkpoint_error) {
+        if policy.is_some_and(|p| p.learning.checkpoint_error) {
             mark_waiting(jobs, resource, id, "adaptive_checkpoint_error", true);
             return Selection::Blocked;
         }
-        if policy.is_some_and(|p| p.drain_after_risk) {
+        if policy.is_some_and(|p| p.learning.drain_after_risk) {
             mark_waiting(jobs, resource, id, "adaptive_cohort_drain", true);
             return Selection::Blocked;
         }
@@ -551,7 +551,7 @@ pub(super) fn select_next(
         let mut backfill = BackfillSearch::default();
         let reason = match (running_classes, policy) {
             (Some(classes), Some(p)) => {
-                let current = if p.admission == crate::planner::Admission::MemoryFirst {
+                let current = if p.config.admission == crate::planner::Admission::MemoryFirst {
                     crate::telemetry::memory_headroom()
                 } else {
                     None
@@ -561,15 +561,20 @@ pub(super) fn select_next(
                     mark_waiting(jobs, resource, id, reason, true);
                     return Selection::Blocked;
                 }
-                let memory = observe_reservations(&active, p, memory_at_group_start, current);
+                let memory = observe_reservations(
+                    &active,
+                    &p.admission_policy(),
+                    memory_at_group_start,
+                    current,
+                );
                 released_mib = memory.released_mib;
-                allocated_credit =
-                    (p.live_reservation_credit_pct > 0).then_some(memory.allocated_credit_mib);
+                allocated_credit = (p.config.live_reservation_credit_pct > 0)
+                    .then_some(memory.allocated_credit_mib);
                 let active_facts: Vec<_> = active.iter().map(|j| SchedulingJob::from(*j)).collect();
                 let decision = evaluate_parallel(
                     jobs.values().map(SchedulingJob::from),
                     SchedulingJob::from(&jobs[&id]),
-                    p,
+                    &p.admission_policy(),
                     &ParallelObservation {
                         now: selection_time,
                         active: &active_facts,
@@ -688,6 +693,7 @@ mod decision_tests {
     fn head_order_respects_priority_age_and_resource() {
         let now = Instant::now();
         let p = policy();
+        let view = p.admission_policy();
         let mut rows = [
             job(1, "large", now),
             job(2, "small", now),
@@ -700,14 +706,14 @@ mod decision_tests {
         ];
         let head =
             |rows: &[SchedulingJob<'_>], p| queue_head(rows.iter().copied(), Resource::Gpu, p, now);
-        assert_eq!(head(&rows, Some(&p)), Some(2));
+        assert_eq!(head(&rows, Some(&view)), Some(2));
         assert_eq!(head(&rows, None), Some(1));
         rows[0].submitted = now - Duration::from_secs(5);
-        assert_eq!(head(&rows, Some(&p)), Some(1));
+        assert_eq!(head(&rows, Some(&view)), Some(1));
         rows[2].priority = 2;
-        assert_eq!(head(&rows, Some(&p)), Some(3));
+        assert_eq!(head(&rows, Some(&view)), Some(3));
         assert_eq!(
-            queue_head(rows.iter().copied(), Resource::Cpu, Some(&p), now),
+            queue_head(rows.iter().copied(), Resource::Cpu, Some(&view), now),
             Some(4)
         );
     }
@@ -726,9 +732,13 @@ mod decision_tests {
             memory,
         };
         let decide = |memory| {
-            evaluate_parallel(queued.iter().copied(), head, &p, &observe(memory), |_| {
-                panic!("no cache observation required")
-            })
+            evaluate_parallel(
+                queued.iter().copied(),
+                head,
+                &p.admission_policy(),
+                &observe(memory),
+                |_| panic!("no cache observation required"),
+            )
         };
         let no_release = decide(memory(0));
         assert_eq!(no_release.block.unwrap().reason, "memory_budget");
@@ -742,7 +752,7 @@ mod decision_tests {
         let direct = evaluate_parallel(
             queued.iter().copied(),
             queued[1],
-            &p,
+            &p.admission_policy(),
             &observe(memory(200)),
             |_| panic!("no probe"),
         );
@@ -754,7 +764,7 @@ mod decision_tests {
     fn missing_memory_does_not_allow_backfill() {
         let now = Instant::now();
         let mut p = policy();
-        p.memory_budget_mib = 2000;
+        p.config.memory_budget_mib = 2000;
         let head = job(2, "large", now);
         let queued = [head, job(3, "small", now)];
         let active = [running(now)];
@@ -767,9 +777,13 @@ mod decision_tests {
                 ..memory(0)
             },
         };
-        let decision = evaluate_parallel(queued.iter().copied(), head, &p, &obs, |_| {
-            panic!("missing telemetry cannot probe")
-        });
+        let decision = evaluate_parallel(
+            queued.iter().copied(),
+            head,
+            &p.admission_policy(),
+            &obs,
+            |_| panic!("missing telemetry cannot probe"),
+        );
         assert_eq!(decision.block.unwrap().reason, "memory_telemetry_missing");
         assert!(decision.backfill.selected.is_none());
     }
@@ -788,15 +802,25 @@ mod decision_tests {
             memory: memory(200),
         };
         let mut probes = 0;
-        let decision = evaluate_parallel(queued.iter().copied(), head, &p, &obs, |_| {
-            probes += 1;
-            crate::cache::CacheProbe::default()
-        });
+        let decision = evaluate_parallel(
+            queued.iter().copied(),
+            head,
+            &p.admission_policy(),
+            &obs,
+            |_| {
+                probes += 1;
+                crate::cache::CacheProbe::default()
+            },
+        );
         assert_eq!(probes, 1);
         assert_eq!(decision.backfill.cache_vetoes, vec![3, 4]);
         assert!(decision.backfill.selected.is_none());
-        let warm = evaluate_parallel(queued.iter().copied(), head, &p, &obs, |_| {
-            crate::cache::CacheProbe {
+        let warm = evaluate_parallel(
+            queued.iter().copied(),
+            head,
+            &p.admission_policy(),
+            &obs,
+            |_| crate::cache::CacheProbe {
                 files_requested: 1,
                 files_observed: 1,
                 bytes_observed: 4096,
@@ -804,8 +828,8 @@ mod decision_tests {
                 pages_resident: 1,
                 estimated_resident_bytes: 4096,
                 sample_us: 0,
-            }
-        });
+            },
+        );
         let (id, evidence) = warm.backfill.selected.unwrap();
         assert_eq!(id, 3);
         assert_eq!(evidence.cache_cost_basis.as_deref(), Some("resident"));
@@ -813,17 +837,25 @@ mod decision_tests {
             submitted: now - Duration::from_secs(5),
             ..head
         };
-        let decision = evaluate_parallel(queued.iter().copied(), aged, &p, &obs, |_| {
-            panic!("aged head cannot be bypassed")
-        });
+        let decision = evaluate_parallel(
+            queued.iter().copied(),
+            aged,
+            &p.admission_policy(),
+            &obs,
+            |_| panic!("aged head cannot be bypassed"),
+        );
         assert!(decision.backfill.selected.is_none());
         let capped = SchedulingJob {
             bypassed_by_jobs: 2,
             ..head
         };
-        let decision = evaluate_parallel(queued.iter().copied(), capped, &p, &obs, |_| {
-            panic!("bypass cap must hold")
-        });
+        let decision = evaluate_parallel(
+            queued.iter().copied(),
+            capped,
+            &p.admission_policy(),
+            &obs,
+            |_| panic!("bypass cap must hold"),
+        );
         assert!(decision.backfill.selected.is_none());
     }
 }

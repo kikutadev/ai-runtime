@@ -2,13 +2,19 @@
 mod broker;
 #[cfg(target_os = "macos")]
 mod cache;
+mod execution;
 #[cfg(target_os = "macos")]
 mod history;
+#[cfg(target_os = "macos")]
+mod kernel;
 mod planner;
+#[cfg(target_os = "macos")]
+mod storage;
 mod supervisor;
+use execution::Resource;
 #[cfg(target_os = "macos")]
 mod telemetry;
-use ai_runtime::{GpuLease, configure_engine, state_dir};
+use ai_runtime::{GpuLease, state_dir};
 use std::env;
 use std::ffi::{OsStr, OsString};
 use std::io;
@@ -17,13 +23,6 @@ use std::path::PathBuf;
 use std::process::{Command, ExitCode};
 
 const USAGE: &str = "Usage: ai-runtime run [--resource gpu|cpu|cooperative] [--priority 0..9] [--record LABEL] -- COMMAND [ARGS...]\n       ai-runtime direct [--resource gpu|cpu|cooperative] [--try] [--supervise] [--record LABEL] -- COMMAND [ARGS...]\n       ai-runtime --version\n       ai-runtime status\n       ai-runtime history [--since-hours N]\n       ai-runtime serve [--policy PROFILE.json] | jobs | policy | reload | shutdown\n       ai-runtime submit [--resource gpu|cpu|cooperative] [--priority 0..9] [--class CLASS] [--record LABEL] -- COMMAND [ARGS...]\n       ai-runtime job|wait|cancel ID\n       ai-runtime plan MANIFEST.json\n       ai-runtime batch [--rolling] MANIFEST.json\n       ai-runtime cache FILE [FILE...]\n       ai-runtime metrics [--samples N] [--interval-ms MS]\n\nGPU jobs share one per-user advisory lock; CPU jobs bypass it.\nAI_RUNTIME_STATE_DIR overrides the private state directory.";
-
-#[derive(Clone, Copy, PartialEq)]
-enum Resource {
-    Gpu,
-    Cpu,
-    Cooperative,
-}
 
 enum Action {
     Run {
@@ -137,12 +136,8 @@ fn parse(args: Vec<OsString>) -> Result<Action, String> {
             while let Some(arg) = iter.next() {
                 match arg.to_str() {
                     Some("--resource") => {
-                        resource = match iter.next().as_deref().and_then(OsStr::to_str) {
-                            Some("gpu") => Resource::Gpu,
-                            Some("cpu") => Resource::Cpu,
-                            Some("cooperative") => Resource::Cooperative,
-                            _ => return Err("expected gpu, cpu or cooperative".into()),
-                        };
+                        resource =
+                            Resource::parse(iter.next().as_deref()).map_err(|e| e.to_string())?;
                     }
                     Some("--try") => nonblocking = true,
                     Some("--supervise") => supervise = true,
@@ -258,7 +253,7 @@ fn execute(action: Action) -> io::Result<u8> {
                     .collect();
                 let order = manifest.rolling_order(&plan);
                 let statuses =
-                    supervisor::run_scheduled(&commands, true, false, |pending, active| {
+                    supervisor::run_scheduled(&commands, Resource::Gpu, |pending, active| {
                         #[cfg(target_os = "macos")]
                         let normal = telemetry::pressure_normal();
                         #[cfg(not(target_os = "macos"))]
@@ -272,7 +267,7 @@ fn execute(action: Action) -> io::Result<u8> {
                 return Ok(0);
             }
             for wave in &plan.waves {
-                let statuses = supervisor::run_wave(&manifest.commands(wave), true, false)?;
+                let statuses = supervisor::run_wave(&manifest.commands(wave), Resource::Gpu)?;
                 if let Some(status) = statuses.into_iter().find(|s| !s.success()) {
                     drop(lease);
                     return Ok(supervisor::exit_like(status));
@@ -334,11 +329,7 @@ fn execute(action: Action) -> io::Result<u8> {
                 None
             };
             if supervise {
-                let result = supervisor::run(
-                    &argv,
-                    resource == Resource::Gpu,
-                    resource == Resource::Cooperative,
-                );
+                let result = supervisor::run(&argv, resource);
                 drop(lease);
                 return match result {
                     Ok(status) => Ok(supervisor::exit_like(status)),
@@ -356,11 +347,7 @@ fn execute(action: Action) -> io::Result<u8> {
             // termination status survive unchanged. The GPU lease stays open.
             let mut command = Command::new(&argv[0]);
             command.args(&argv[1..]);
-            configure_engine(
-                &mut command,
-                resource == Resource::Gpu,
-                resource == Resource::Cooperative,
-            );
+            resource.configure(&mut command);
             let error = command.exec();
             drop(lease);
             eprintln!("ai-runtime: exec failed: {error}");
@@ -381,15 +368,7 @@ fn recorded_run(
     argv: &[OsString],
 ) -> io::Result<u8> {
     let dir = state_dir()?;
-    let mut record = history::Recorder::new(
-        &dir,
-        label,
-        match resource {
-            Resource::Gpu => "gpu",
-            Resource::Cpu => "cpu",
-            Resource::Cooperative => "cooperative",
-        },
-    )?;
+    let mut record = history::Recorder::new(&dir, label, resource.label())?;
     let mut busy = false;
     let mut lease = None;
     let result = (|| {
@@ -406,12 +385,7 @@ fn recorded_run(
             lease = Some(l);
         }
         record.start()?;
-        supervisor::run_observed(
-            argv,
-            resource == Resource::Gpu,
-            resource == Resource::Cooperative,
-            &mut |pid| record.observe_child(pid),
-        )
+        supervisor::run_observed(argv, resource, &mut |pid| record.observe_child(pid))
     })();
     drop(lease);
     if let Err(e) = record.finish(&result, busy) {

@@ -92,7 +92,7 @@ impl Runtime {
             job.reap(
                 active_policy
                     .as_mut()
-                    .filter(|p| p.adaptive_memory)
+                    .filter(|p| p.config.adaptive_memory)
                     .map(|p| (p, &mut *recovery_cohort)),
                 host_sampler,
                 host_risk,
@@ -117,7 +117,7 @@ impl Runtime {
             *recovery_cohort = RecoveryCohort::default();
             *host_risk = HostRisk::default();
             if let Some(p) = active_policy.as_mut() {
-                p.drain_after_risk = false;
+                p.learning.drain_after_risk = false;
             }
         }
         Ok(())
@@ -171,7 +171,7 @@ impl Runtime {
                 } else if class.as_ref().is_some_and(|c| {
                     resource != Resource::Gpu
                         || policy.is_none_or(|p| {
-                            !p.profiles.contains_key(c) || p.automatic.contains_key(c)
+                            !p.profiles().contains_key(c) || p.learning.automatic.contains_key(c)
                         })
                 }) {
                     error("unknown GPU class or missing policy")
@@ -197,15 +197,15 @@ impl Runtime {
                                 .as_ref()
                                 .filter(|label| {
                                     policy.is_some_and(|p| {
-                                        p.profiles.contains_key(*label)
-                                            && !p.automatic.contains_key(*label)
+                                        p.profiles().contains_key(*label)
+                                            && !p.learning.automatic.contains_key(*label)
                                     })
                                 })
                                 .cloned()
                         });
                         let automatic_key = if resource == Resource::Gpu
                             && class.is_none()
-                            && policy.is_some_and(|p| p.adaptive_memory)
+                            && policy.is_some_and(|p| p.config.adaptive_memory)
                         {
                             record.as_deref().and_then(|label| {
                                 crate::planner::workload_key(
@@ -306,9 +306,9 @@ impl Runtime {
             },
             Request::Policy => ok(match policy {
                 Some(p) => {
-                    json!({"policy_generation":policy_generation,"adaptive_memory":p.adaptive_memory,
-                    "drain_after_risk":p.drain_after_risk,"checkpoint_error":p.checkpoint_error,"observed_host_risk":host_risk.reason(),"max_gpu_jobs":p.max_gpu_jobs,
-                    "memory_budget_mib":p.memory_budget_mib,"reserve_free_mib":p.reserve_free_mib,"cache_credit_pct":p.cache_credit_pct,"profiles":p.profiles,"automatic":p.automatic})
+                    json!({"policy_generation":policy_generation,"adaptive_memory":p.config.adaptive_memory,
+                    "drain_after_risk":p.learning.drain_after_risk,"checkpoint_error":p.learning.checkpoint_error,"observed_host_risk":host_risk.reason(),"max_gpu_jobs":p.config.max_gpu_jobs,
+                    "memory_budget_mib":p.config.memory_budget_mib,"reserve_free_mib":p.config.reserve_free_mib,"cache_credit_pct":p.config.cache_credit_pct,"profiles":p.profiles(),"automatic":p.learning.automatic})
                 }
                 None => Value::Null,
             }),
@@ -318,7 +318,7 @@ impl Runtime {
                 } else if let Some(path) = policy_path {
                     match active_policy
                         .as_mut()
-                        .filter(|p| p.checkpoint_error)
+                        .filter(|p| p.learning.checkpoint_error)
                         .map_or(Ok(()), Policy::save_checkpoint)
                         .and_then(|_| Policy::load_for_broker(path, dir))
                     {
@@ -326,8 +326,8 @@ impl Runtime {
                             *policy_generation = policy_generation.saturating_add(1);
                             let result = ok(
                                 json!({"reloaded":true,"policy_generation":policy_generation,
-                                "max_gpu_jobs":next.max_gpu_jobs,"memory_budget_mib":next.memory_budget_mib,
-                                "live_reservation_credit_pct":next.live_reservation_credit_pct}),
+                                "max_gpu_jobs":next.config.max_gpu_jobs,"memory_budget_mib":next.config.memory_budget_mib,
+                                "live_reservation_credit_pct":next.config.live_reservation_credit_pct}),
                             );
                             *active_policy = Some(next);
                             *memory_at_group_start = None;
@@ -346,7 +346,7 @@ impl Runtime {
                     error("broker stopping")
                 } else if let Err(e) = active_policy
                     .as_mut()
-                    .filter(|p| p.checkpoint_error)
+                    .filter(|p| p.learning.checkpoint_error)
                     .map_or(Ok(()), Policy::save_checkpoint)
                 {
                     error(format!("adaptive checkpoint not saved: {e}"))
@@ -383,7 +383,7 @@ impl Runtime {
         if !*stopping {
             for resource in [Resource::Gpu, Resource::Cpu] {
                 let limit = if resource == Resource::Gpu {
-                    policy.map_or(1, |p| p.max_gpu_jobs)
+                    policy.map_or(1, |p| p.config.max_gpu_jobs)
                 } else {
                     2
                 };
@@ -429,7 +429,9 @@ impl Runtime {
                     if resource == Resource::Gpu && running == 0 {
                         *host_risk = HostRisk::default();
                         *memory_at_group_start = policy
-                            .filter(|p| p.admission == crate::planner::Admission::MemoryFirst)
+                            .filter(|p| {
+                                p.config.admission == crate::planner::Admission::MemoryFirst
+                            })
                             .and_then(|_| crate::telemetry::memory_headroom());
                     }
                     let job = jobs.get_mut(&id).unwrap();
@@ -438,17 +440,17 @@ impl Runtime {
                         job.evidence.live_reservation_credit_mib = allocated_credit;
                         job.evidence.class = job.class.as_ref().filter(|c| valid_label(c)).cloned();
                         job.evidence.declared_peak_mib = policy
-                            .and_then(|p| p.profiles.get(job.evidence.class.as_deref()?))
+                            .and_then(|p| p.profiles().get(job.evidence.class.as_deref()?))
                             .map(|profile| profile.peak_mib);
                         job.evidence.tail_peak_mib = policy
-                            .and_then(|p| p.profiles.get(job.evidence.class.as_deref()?))
+                            .and_then(|p| p.profiles().get(job.evidence.class.as_deref()?))
                             .and_then(|p| p.tail_peak_mib);
                         job.evidence.released_reservation_mib_at_start =
                             (released_mib > 0).then_some(released_mib);
                         job.evidence.tail_release_counterfactual_block =
                             tail_counterfactual_block.map(str::to_owned);
                         job.evidence.cache_at_start = policy
-                            .and_then(|p| p.profiles.get(job.evidence.class.as_deref()?))
+                            .and_then(|p| p.profiles().get(job.evidence.class.as_deref()?))
                             .filter(|p| !p.cache_files.is_empty())
                             .map(|p| crate::cache::probe(&p.cache_files));
                     }
@@ -476,7 +478,7 @@ impl Runtime {
                     if job.child.is_some() {
                         running += 1;
                         if resource == Resource::Gpu {
-                            if policy.is_some_and(|p| p.adaptive_memory) {
+                            if policy.is_some_and(|p| p.config.adaptive_memory) {
                                 recovery_cohort.start(
                                     job.recorder.as_ref().and(job.class.as_deref()),
                                     job.started.unwrap_or_else(Instant::now),

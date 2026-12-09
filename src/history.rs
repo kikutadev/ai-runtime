@@ -1,7 +1,10 @@
 //! Local, bounded-size per-invocation records. Never store command arguments,
 //! environment, prompts, or output. Atomic replacement makes incomplete runs
 //! distinguishable from completed ones.
-use crate::telemetry::{Sampler, Snapshot};
+use crate::{
+    storage::persist_json,
+    telemetry::{Sampler, Snapshot},
+};
 mod calibration;
 mod interference;
 mod queue_overlap;
@@ -9,7 +12,7 @@ mod report;
 pub use report::report;
 use serde::{Deserialize, Serialize};
 use std::fs::{self, OpenOptions};
-use std::io::{self, Write};
+use std::io;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
@@ -492,40 +495,6 @@ fn unfinished_kind(r: &Record) -> &'static str {
     "unknown"
 }
 
-pub(crate) fn persist_json(path: &Path, record: &impl Serialize) -> io::Result<()> {
-    // Private sibling temp + atomic rename for every state transition.
-    // One writer at a time per record; the sampler joins before final write.
-    // serde_json::to_writer emits many tiny writes. Serialize once, before
-    // opening the file, then write the complete record in one operation.
-    let mut bytes = serde_json::to_vec(record)?;
-    bytes.push(b'\n');
-    if bytes.len() > 4 * 1024 * 1024 {
-        return Err(io::Error::other("state JSON too large"));
-    }
-    // A crash may leave the previous writer's temporary file. Use a
-    // process/sequence-specific sibling rather than blocking future writes.
-    static WRITE_SEQ: AtomicU64 = AtomicU64::new(0);
-    let target = path.with_extension(format!(
-        "{}.{}.pending",
-        std::process::id(),
-        WRITE_SEQ.fetch_add(1, Ordering::Relaxed)
-    ));
-    let mut f = OpenOptions::new()
-        .create_new(true)
-        .write(true)
-        .mode(0o600)
-        .open(&target)?;
-    let result = (|| {
-        f.write_all(&bytes)?;
-        f.sync_all()?;
-        fs::rename(&target, path)?;
-        Ok(())
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(&target);
-    }
-    result
-}
 pub struct Recorder {
     path: PathBuf,
     record: Record,
@@ -803,169 +772,89 @@ impl Recorder {
         self.finalize(state, code, signal, rss);
         self.persist()
     }
-    pub(crate) fn finish_broker_outcome(
-        mut self,
+    /// Finish the observation before control runs; no policy mutation or
+    /// checkpoint I/O is performed by the recorder.
+    pub(crate) fn finalize_broker(
+        &mut self,
         state: &str,
         code: Option<i32>,
         signal: Option<i32>,
         rss: Option<u64>,
-        evidence: &mut BrokerEvidence,
-        adaptation: Option<(
-            &mut crate::planner::Policy,
-            &mut crate::planner::RecoveryCohort,
-        )>,
-    ) -> io::Result<()> {
+    ) {
         self.finalize(state, code, signal, rss);
-        if self.record.resource == "gpu"
-            && self.record.started_unix_ms.is_some()
-            && let Some((policy, cohort)) = adaptation
-        {
-            let tree = self.record.tree_footprint.as_ref();
-            let peak = tree.and_then(TreeEvidence::observed_peak_bytes);
-            let clean = if evidence.tail_violation {
-                Some(false)
-            } else {
-                calibration::clean_memory(&self.record)
-            };
-            let complete = state == "succeeded"
-                && tree.is_some_and(|t| t.samples >= 3 && t.incomplete_samples == 0);
-            let clean_solo = complete && evidence.peak_gpu_children == Some(1);
-            let io_band = read_band(&self.record);
-            // Host allocation growth is meaningful as a conservative
-            // floor only when this was the sole broker GPU job.
-            let solo_gpu_growth = (evidence.peak_gpu_children == Some(1))
-                .then(|| {
-                    self.record
-                        .at_start
-                        .as_ref()
-                        .and_then(|s| s.gpu_allocated_bytes)
-                        .zip(
-                            self.record
-                                .during_run
-                                .as_ref()
-                                .and_then(|a| a.max_gpu_allocated_bytes),
-                        )
-                        .map(|(s, p)| p.saturating_sub(s))
-                })
-                .flatten();
-            let single = tree.is_some_and(|t| t.max_processes == 1 && t.incomplete_samples == 0);
-            let (measured, basis) = reservation_observation(
-                peak,
-                evidence
-                    .engine_allocation
-                    .as_ref()
-                    .map(|e| e.peak_allocated_bytes),
-                solo_gpu_growth,
-                single,
-            );
-            evidence.solo_host_gpu_growth_bytes = solo_gpu_growth;
-            if evidence.automatic_key.is_some() {
-                evidence.reservation_observation_basis = Some(basis.into());
-            }
-            if evidence.class.is_none()
-                && let Some(key) = evidence.automatic_key.as_deref()
-            {
-                evidence.automatic_learning = policy
-                    .discover(
-                        key,
-                        &self.record.label,
-                        clean_solo && clean == Some(true),
-                        measured,
-                        self.record.run_ms,
-                        crate::planner::scale_context(
-                            self.record.at_start.as_ref().and_then(|s| s.gpu_busy_pct),
-                            io_band,
-                        ),
-                    )
-                    .map(str::to_owned);
-            }
-            let adaptive_peak = if evidence.automatic_key.is_some() {
-                measured.or(peak)
-            } else {
-                peak.map(|b| {
-                    b.max(
-                        evidence
-                            .engine_allocation
-                            .as_ref()
-                            .map_or(0, |e| e.peak_allocated_bytes),
-                    )
-                })
-            };
-            evidence.memory_adaptation = policy.observe_memory(
-                evidence.class.as_deref(),
-                adaptive_peak,
-                clean,
-                clean_solo,
-                evidence.declared_peak_mib,
-            );
-            let shrink = policy.requalify_attributed_reservation(
-                evidence.class.as_deref(),
-                (clean_solo
-                    && clean == Some(true)
-                    && basis == "engine_and_tree"
-                    && evidence.memory_adaptation.is_none())
-                .then_some(measured)
-                .flatten(),
-            );
-            if evidence.memory_adaptation.is_none() {
-                evidence.memory_adaptation = shrink;
-            }
-            let qualified = complete
-                && clean == Some(true)
-                && adaptive_peak
-                    .zip(evidence.declared_peak_mib)
-                    .is_some_and(|(b, m)| b > 0 && b <= m.saturating_mul(1024 * 1024));
-            if let Some((n, wall, gpu_pct)) = cohort.service(
-                evidence.occupancy_stamp,
-                evidence.peak_gpu_children,
-                Instant::now(),
-            ) && let Some(key) = evidence.class.as_deref()
-                && policy.automatic.contains_key(key)
-            {
-                evidence.automatic_scale = policy.observe_auto_service(
-                    key,
-                    n,
-                    wall,
-                    qualified,
-                    crate::planner::scale_context(gpu_pct, io_band),
-                );
-            }
-            evidence.cohort_adaptation = cohort.finish(
-                policy,
-                qualified,
-                evidence.peak_gpu_children,
-                self.record.run_ms,
-            );
-            if evidence.automatic_scale.is_some()
-                || evidence.automatic_learning.is_some()
-                || evidence.memory_adaptation.is_some()
-                || evidence
-                    .cohort_adaptation
-                    .as_ref()
-                    .is_some_and(|e| e.checkpoint_required)
-                || policy.checkpoint_error
-            {
-                let started = Instant::now();
-                let saved = policy.save_checkpoint();
-                if let Some(event) = &mut evidence.automatic_scale {
-                    event.checkpoint_saved = Some(saved.is_ok());
-                    event.checkpoint_write_us = Some(started.elapsed().as_micros() as u64);
-                }
-                if let Some(event) = &mut evidence.memory_adaptation {
-                    event.checkpoint_saved = Some(saved.is_ok());
-                    event.checkpoint_write_us = Some(started.elapsed().as_micros() as u64);
-                }
-                if let Some(event) = &mut evidence.cohort_adaptation {
-                    event.checkpoint_saved = Some(saved.is_ok());
-                    event.checkpoint_write_us = Some(started.elapsed().as_micros() as u64);
-                }
-                if let Err(e) = saved {
-                    eprintln!(
-                        "ai-runtime: adaptive checkpoint write failed; additional GPU admission disabled: {e}"
-                    );
-                }
-            }
+    }
+    pub(crate) fn completion_observation(
+        &self,
+        evidence: &BrokerEvidence,
+    ) -> Option<crate::planner::CompletionObservation<'_>> {
+        if self.record.resource != "gpu" || self.record.started_unix_ms.is_none() {
+            return None;
         }
+        let tree = self.record.tree_footprint.as_ref();
+        let peak = tree.and_then(TreeEvidence::observed_peak_bytes);
+        let clean = if evidence.tail_violation {
+            Some(false)
+        } else {
+            calibration::clean_memory(&self.record)
+        };
+        let complete = self.record.state == "succeeded"
+            && tree.is_some_and(|t| t.samples >= 3 && t.incomplete_samples == 0);
+        let clean_solo = complete && evidence.peak_gpu_children == Some(1);
+        let io_band = read_band(&self.record);
+        // Host allocation growth is meaningful as a conservative
+        // floor only when this was the sole broker GPU job.
+        let solo_gpu_growth = (evidence.peak_gpu_children == Some(1))
+            .then(|| {
+                self.record
+                    .at_start
+                    .as_ref()
+                    .and_then(|s| s.gpu_allocated_bytes)
+                    .zip(
+                        self.record
+                            .during_run
+                            .as_ref()
+                            .and_then(|a| a.max_gpu_allocated_bytes),
+                    )
+                    .map(|(s, p)| p.saturating_sub(s))
+            })
+            .flatten();
+        let single = tree.is_some_and(|t| t.max_processes == 1 && t.incomplete_samples == 0);
+        let (measured, basis) = reservation_observation(
+            peak,
+            evidence
+                .engine_allocation
+                .as_ref()
+                .map(|e| e.peak_allocated_bytes),
+            solo_gpu_growth,
+            single,
+        );
+        let adaptive_peak = if evidence.automatic_key.is_some() {
+            measured.or(peak)
+        } else {
+            peak.map(|b| {
+                b.max(
+                    evidence
+                        .engine_allocation
+                        .as_ref()
+                        .map_or(0, |e| e.peak_allocated_bytes),
+                )
+            })
+        };
+        Some(crate::planner::CompletionObservation {
+            label: &self.record.label,
+            run_ms: self.record.run_ms,
+            start_gpu_pct: self.record.at_start.as_ref().and_then(|s| s.gpu_busy_pct),
+            io_band,
+            complete,
+            clean,
+            clean_solo,
+            measured,
+            basis,
+            adaptive_peak,
+            solo_gpu_growth,
+        })
+    }
+    pub(crate) fn persist_broker(mut self, evidence: &BrokerEvidence) -> io::Result<()> {
         self.set_broker_evidence(evidence.clone());
         self.persist()
     }

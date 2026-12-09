@@ -150,7 +150,7 @@ pub(crate) fn workload_key(
 
 impl Policy {
     pub(crate) fn learned_class(&self, key: &str) -> Option<String> {
-        (self.automatic.contains_key(key) && self.profiles.contains_key(key))
+        (self.learning.automatic.contains_key(key) && self.profiles().contains_key(key))
             .then(|| key.to_owned())
     }
     pub(crate) fn discover(
@@ -162,22 +162,26 @@ impl Policy {
         duration: Option<u64>,
         context: Option<u8>,
     ) -> Option<&'static str> {
-        if !self.adaptive_memory || self.profiles.contains_key(key) {
+        if !self.config.adaptive_memory || self.profiles().contains_key(key) {
             return None;
         }
         if !clean || peak.is_none_or(|v| v == 0) || duration.is_none_or(|v| v == 0) {
-            return self.automatic.remove(key).map(|_| "observation_reset");
+            return self
+                .learning
+                .automatic
+                .remove(key)
+                .map(|_| "observation_reset");
         }
         let peak = peak.unwrap();
         let duration = duration.unwrap();
-        if !self.automatic.contains_key(key) && self.automatic.len() >= 1024 {
+        if !self.learning.automatic.contains_key(key) && self.learning.automatic.len() >= 1024 {
             return Some("learning_capacity");
         }
-        if trial_reservation_mib(peak) > self.memory_budget_mib {
-            self.automatic.remove(key);
+        if trial_reservation_mib(peak) > self.config.memory_budget_mib {
+            self.learning.automatic.remove(key);
             return Some("unfunded");
         }
-        let e = self.automatic.entry(key.into()).or_default();
+        let e = self.learning.automatic.entry(key.into()).or_default();
         e.rate_model = 2;
         e.label = label.into();
         e.peak_bytes = e.peak_bytes.max(peak);
@@ -191,12 +195,12 @@ impl Policy {
             return Some("observing");
         }
 
-        self.profiles.insert(
+        self.learning.profiles.as_mut()?.insert(
             key.into(),
             Profile {
                 solo_ms: e.solo_ms as f64,
                 peak_mib: reservation,
-                max_cohort_jobs: Some(2.min(self.max_gpu_jobs)),
+                max_cohort_jobs: Some(2.min(self.config.max_gpu_jobs)),
                 cache_files: vec![],
                 cache_timing: None,
                 parallel_overrun_ms: None,
@@ -220,16 +224,16 @@ impl Policy {
         clean: bool,
         context: Option<u8>,
     ) -> Option<ScaleEvent> {
-        if self.drain_after_risk
-            || self.checkpoint_error
-            || self.recovery.contains_key(key)
+        if self.learning.drain_after_risk
+            || self.learning.checkpoint_error
+            || self.learning.recovery.contains_key(key)
             || n == 0
-            || n > self.profiles.get(key)?.max_cohort_jobs?
+            || n > self.profiles().get(key)?.max_cohort_jobs?
         {
             return None;
         }
         let context = context?;
-        let e = self.automatic.get_mut(key)?;
+        let e = self.learning.automatic.get_mut(key)?;
         if e.rate_model != 2 {
             e.bands.clear();
             e.pending.clear();
@@ -260,11 +264,14 @@ impl Policy {
         clean: bool,
         context: Option<u8>,
     ) -> Option<ScaleEvent> {
-        if self.drain_after_risk || self.checkpoint_error || self.recovery.contains_key(key) {
+        if self.learning.drain_after_risk
+            || self.learning.checkpoint_error
+            || self.learning.recovery.contains_key(key)
+        {
             return None;
         }
-        let p = self.profiles.get_mut(key)?;
-        let e = self.automatic.get_mut(key)?;
+        let p = self.learning.profiles.as_mut()?.get_mut(key)?;
+        let e = self.learning.automatic.get_mut(key)?;
         let cap = p.max_cohort_jobs?;
         let context = context?;
         let gpu_band = context % 5;
@@ -301,7 +308,8 @@ impl Policy {
         let mut next = cap;
         let mut reason = "collecting";
         let funded = |k: usize| {
-            k <= self.max_gpu_jobs && p.peak_mib.saturating_mul(k as u64) <= self.memory_budget_mib
+            k <= self.config.max_gpu_jobs
+                && p.peak_mib.saturating_mul(k as u64) <= self.config.memory_budget_mib
         };
         if n == cap
             && sampled_read_band != Some(3)
@@ -390,12 +398,12 @@ mod tests {
             for _ in 0..3 {
                 p.observe_auto_cohort("auto-test", n, 1100, true, Some(0));
             }
-            assert_eq!(p.profiles["auto-test"].max_cohort_jobs, Some(n + 1));
+            assert_eq!(p.profiles()["auto-test"].max_cohort_jobs, Some(n + 1));
         }
         for _ in 0..3 {
             p.observe_auto_cohort("auto-test", 5, 2200, true, Some(0));
         }
-        assert_eq!(p.profiles["auto-test"].max_cohort_jobs, Some(4));
+        assert_eq!(p.profiles()["auto-test"].max_cohort_jobs, Some(4));
         for _ in 0..5 {
             assert_eq!(
                 p.observe_auto_cohort("auto-test", 4, 1100, true, Some(0))
@@ -413,7 +421,7 @@ mod tests {
         for _ in 0..3 {
             p.observe_auto_cohort("auto-test", 5, 1200, true, Some(0));
         }
-        assert_eq!(p.profiles["auto-test"].max_cohort_jobs, Some(6));
+        assert_eq!(p.profiles()["auto-test"].max_cohort_jobs, Some(6));
     }
     #[test]
     fn expanded_limit_and_observations_survive_checkpoint() {
@@ -446,16 +454,22 @@ mod tests {
         }
         p.save_checkpoint().unwrap();
         let mut p = Policy::load_for_broker(&file, &root).unwrap();
-        assert_eq!(p.profiles["auto-test"].max_cohort_jobs, Some(4));
-        assert_eq!(p.automatic["auto-test"].bands[&0].walls[&3], vec![1100; 3]);
+        assert_eq!(p.profiles()["auto-test"].max_cohort_jobs, Some(4));
+        assert_eq!(
+            p.learning.automatic["auto-test"].bands[&0].walls[&3],
+            vec![1100; 3]
+        );
         for _ in 0..3 {
             p.observe_auto_cohort("auto-test", 4, 3000, true, Some(0));
         }
-        assert_eq!(p.profiles["auto-test"].max_cohort_jobs, Some(3));
+        assert_eq!(p.profiles()["auto-test"].max_cohort_jobs, Some(3));
         p.save_checkpoint().unwrap();
         let p = Policy::load_for_broker(&file, &root).unwrap();
-        assert_eq!(p.profiles["auto-test"].max_cohort_jobs, Some(3));
-        assert_eq!(p.automatic["auto-test"].bands[&0].retry_at, Some(4));
+        assert_eq!(p.profiles()["auto-test"].max_cohort_jobs, Some(3));
+        assert_eq!(
+            p.learning.automatic["auto-test"].bands[&0].retry_at,
+            Some(4)
+        );
     }
 
     #[test]
@@ -472,7 +486,7 @@ mod tests {
             ),
             Some("unfunded")
         );
-        assert!(!p.automatic.contains_key("auto-new"));
+        assert!(!p.learning.automatic.contains_key("auto-new"));
         for reason in ["observing", "parallel_trial_ready"] {
             assert_eq!(
                 p.discover(
@@ -486,7 +500,7 @@ mod tests {
                 Some(reason)
             );
         }
-        assert_eq!(p.profiles["auto-new"].peak_mib, 128);
+        assert_eq!(p.profiles()["auto-new"].peak_mib, 128);
     }
 
     #[test]
@@ -495,18 +509,21 @@ mod tests {
         for (c, wall) in [(10, 20000), (0, 1000), (0, 1100)] {
             p.observe_auto_cohort("auto-test", 2, wall, true, Some(c));
         }
-        assert_eq!(p.profiles["auto-test"].max_cohort_jobs, Some(2));
+        assert_eq!(p.profiles()["auto-test"].max_cohort_jobs, Some(2));
         let e = p
             .observe_auto_cohort("auto-test", 2, 1050, true, Some(0))
             .unwrap();
         assert_eq!(e.sampled_read_band, Some(0));
         assert_eq!(e.limit_after, 3);
-        assert_eq!(p.automatic["auto-test"].bands[&10].walls[&2], vec![20000]);
+        assert_eq!(
+            p.learning.automatic["auto-test"].bands[&10].walls[&2],
+            vec![20000]
+        );
         let mut p = policy();
         for _ in 0..3 {
             p.observe_auto_cohort("auto-test", 2, 1000, true, Some(15));
         }
-        assert_eq!(p.profiles["auto-test"].max_cohort_jobs, Some(2));
+        assert_eq!(p.profiles()["auto-test"].max_cohort_jobs, Some(2));
     }
 
     #[test]
@@ -515,13 +532,17 @@ mod tests {
         for _ in 0..3 {
             p.observe_auto_cohort("auto-test", 2, 1100, true, Some(3));
         }
-        assert_eq!(p.profiles["auto-test"].max_cohort_jobs, Some(3));
+        assert_eq!(p.profiles()["auto-test"].max_cohort_jobs, Some(3));
         let mut p = policy();
         for wall in [1000, 1000, 3000] {
             p.observe_auto_cohort("auto-test", 2, wall, true, Some(0));
         }
-        assert_eq!(p.profiles["auto-test"].max_cohort_jobs, Some(2));
+        assert_eq!(p.profiles()["auto-test"].max_cohort_jobs, Some(2));
         p.observe_auto_cohort("auto-test", 2, 1000, false, Some(0));
-        assert!(!p.automatic["auto-test"].bands[&0].walls.contains_key(&2));
+        assert!(
+            !p.learning.automatic["auto-test"].bands[&0]
+                .walls
+                .contains_key(&2)
+        );
     }
 }

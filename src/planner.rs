@@ -8,12 +8,16 @@ use std::path::Path;
 
 mod adaptive;
 mod automatic;
+#[cfg(target_os = "macos")]
+mod completion;
 use adaptive::{Checkpoint, Recovery};
 pub(crate) use adaptive::{
     CohortAdaptation, MemoryAdaptation, RecoveryCohort, trial_reservation_mib,
 };
 use automatic::AutoEvidence;
 pub(crate) use automatic::{ScaleEvent, scale_context, workload_key};
+#[cfg(target_os = "macos")]
+pub(crate) use completion::CompletionObservation;
 
 const MAX_JOBS: usize = 20;
 
@@ -47,7 +51,7 @@ pub struct CacheTiming {
     pub cold_solo_ms: f64,
     pub warm_min_pct: u8,
 }
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Group {
     pub classes: Vec<String>,
@@ -172,9 +176,9 @@ impl AdmissionBlock {
     }
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub struct Policy {
+pub(crate) struct PolicyConfig {
     #[serde(default)]
     pub admission: Admission,
     #[serde(default = "default_gpu_jobs")]
@@ -191,67 +195,111 @@ pub struct Policy {
     pub backfill_max_jobs: u8,
     #[serde(default)]
     pub adaptive_memory: bool,
-    #[serde(skip)]
-    recovery: BTreeMap<String, Recovery>,
-    #[serde(skip)]
-    pub(crate) automatic: BTreeMap<String, AutoEvidence>,
-    #[serde(skip)]
-    checkpoint: Option<Checkpoint>,
-    #[serde(skip)]
-    pub(crate) checkpoint_error: bool,
-    #[serde(skip)]
-    pub(crate) drain_after_risk: bool,
     pub memory_budget_mib: u64,
     #[serde(default)]
     pub profiles: BTreeMap<String, Profile>,
     #[serde(default)]
     pub groups: Vec<Group>,
 }
+
+/// Runtime learning and persistence status is not part of policy JSON.
+#[derive(Default)]
+pub(crate) struct LearningState {
+    // Allocated only for adaptive policies; the configured profiles never change.
+    profiles: Option<BTreeMap<String, Profile>>,
+    recovery: BTreeMap<String, Recovery>,
+    pub(crate) automatic: BTreeMap<String, AutoEvidence>,
+    checkpoint: Option<Checkpoint>,
+    pub(crate) checkpoint_error: bool,
+    pub(crate) drain_after_risk: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(from = "PolicyConfig")]
+pub struct Policy {
+    pub(crate) config: PolicyConfig,
+    pub(crate) learning: LearningState,
+}
+
+impl From<PolicyConfig> for Policy {
+    fn from(config: PolicyConfig) -> Self {
+        let profiles = config.adaptive_memory.then(|| config.profiles.clone());
+        Self {
+            config,
+            learning: LearningState {
+                profiles,
+                ..Default::default()
+            },
+        }
+    }
+}
+
+/// Borrowed, read-only admission inputs. No learning or persistence state.
+#[derive(Clone, Copy)]
+pub(crate) struct AdmissionPolicy<'a> {
+    pub settings: &'a PolicyConfig,
+    pub profiles: &'a BTreeMap<String, Profile>,
+}
+
 impl Policy {
+    pub(crate) fn profiles(&self) -> &BTreeMap<String, Profile> {
+        self.learning
+            .profiles
+            .as_ref()
+            .unwrap_or(&self.config.profiles)
+    }
+    pub(crate) fn admission_policy(&self) -> AdmissionPolicy<'_> {
+        AdmissionPolicy {
+            settings: &self.config,
+            profiles: self.profiles(),
+        }
+    }
     pub fn load(path: &Path) -> io::Result<Self> {
         let policy: Self = load_json(path)?;
-        if policy.memory_budget_mib == 0 || (policy.profiles.is_empty() && !policy.adaptive_memory)
+        if policy.config.memory_budget_mib == 0
+            || (policy.config.profiles.is_empty() && !policy.config.adaptive_memory)
         {
             return Err(invalid(
                 "policy requires positive budget and profiles or adaptive_memory",
             ));
         }
-        let max = if policy.admission == Admission::MemoryFirst {
+        let max = if policy.config.admission == Admission::MemoryFirst {
             8
         } else {
             3
         };
-        if !(1..=max).contains(&policy.max_gpu_jobs) {
+        if !(1..=max).contains(&policy.config.max_gpu_jobs) {
             return Err(invalid("invalid max_gpu_jobs for admission mode"));
         }
-        if policy.cache_credit_pct > 50 {
+        if policy.config.cache_credit_pct > 50 {
             return Err(invalid("cache_credit_pct must be 0..50"));
         }
-        if policy.live_reservation_credit_pct > 50
-            || (policy.live_reservation_credit_pct > 0
-                && policy.admission != Admission::MemoryFirst)
+        if policy.config.live_reservation_credit_pct > 50
+            || (policy.config.live_reservation_credit_pct > 0
+                && policy.config.admission != Admission::MemoryFirst)
         {
             return Err(invalid(
                 "live_reservation_credit_pct requires memory_first and 0..50",
             ));
         }
-        if policy.backfill_max_jobs > 8
-            || (policy.backfill_max_jobs > 0 && policy.admission != Admission::MemoryFirst)
+        if policy.config.backfill_max_jobs > 8
+            || (policy.config.backfill_max_jobs > 0
+                && policy.config.admission != Admission::MemoryFirst)
         {
             return Err(invalid("backfill_max_jobs requires memory_first and 0..8"));
         }
-        if policy.adaptive_memory && policy.admission != Admission::MemoryFirst {
+        if policy.config.adaptive_memory && policy.config.admission != Admission::MemoryFirst {
             return Err(invalid("adaptive_memory requires memory_first"));
         }
-        for (name, p) in &policy.profiles {
+        for (name, p) in &policy.config.profiles {
             if name.is_empty()
                 || name.len() > 128
                 || !positive(p.solo_ms)
                 || p.peak_mib == 0
-                || p.peak_mib > policy.memory_budget_mib
+                || p.peak_mib > policy.config.memory_budget_mib
                 || p.max_cohort_jobs.is_some_and(|n| !(1..=8).contains(&n))
                 || p.tail_peak_mib.is_some_and(|m| {
-                    m == 0 || m >= p.peak_mib || policy.admission != Admission::MemoryFirst
+                    m == 0 || m >= p.peak_mib || policy.config.admission != Admission::MemoryFirst
                 })
                 || p.cache_files.len() > 8
                 || p.cache_files.iter().any(|f| !f.is_absolute())
@@ -274,10 +322,12 @@ impl Policy {
             }
         }
         let mut seen = BTreeSet::new();
-        for g in &policy.groups {
+        for g in &policy.config.groups {
             if !(2..=max).contains(&g.classes.len())
                 || !positive(g.wall_ms)
-                || g.classes.iter().any(|c| !policy.profiles.contains_key(c))
+                || g.classes
+                    .iter()
+                    .any(|c| !policy.config.profiles.contains_key(c))
                 || !seen.insert(key(g.classes.iter().cloned()))
             {
                 return Err(invalid("invalid or duplicate group measurement"));
@@ -285,8 +335,11 @@ impl Policy {
         }
         Ok(policy)
     }
+}
+
+impl AdmissionPolicy<'_> {
     pub fn queue_estimate_ms(&self, class: Option<&str>) -> f64 {
-        if self.queue_order == QueueOrder::Shortest {
+        if self.settings.queue_order == QueueOrder::Shortest {
             class
                 .and_then(|c| self.profiles.get(c))
                 .map_or(f64::INFINITY, |p| p.solo_ms)
@@ -299,7 +352,7 @@ impl Policy {
         self.profiles.get(class).map_or(0, |p| {
             observed_mib
                 .min(p.peak_mib)
-                .saturating_mul(u64::from(self.live_reservation_credit_pct))
+                .saturating_mul(u64::from(self.settings.live_reservation_credit_pct))
                 / 100
         })
     }
@@ -315,7 +368,7 @@ impl Policy {
             allocated_credit_mib,
             released_mib,
         } = memory;
-        if classes.is_empty() || classes.len() > self.max_gpu_jobs {
+        if classes.is_empty() || classes.len() > self.settings.max_gpu_jobs {
             return Some("slot_limit".into());
         }
         let mut total = 0u64;
@@ -335,24 +388,24 @@ impl Policy {
         }
         // Only running jobs may release a reservation; candidate remains full.
         if released_mib > total.saturating_sub(candidate_peak)
-            || (released_mib > 0 && self.admission != Admission::MemoryFirst)
+            || (released_mib > 0 && self.settings.admission != Admission::MemoryFirst)
         {
             return Some("invalid_reservation_release".into());
         }
         total -= released_mib;
-        if total > self.memory_budget_mib {
+        if total > self.settings.memory_budget_mib {
             return Some(AdmissionBlock::memory(
                 "memory_budget",
                 total,
-                self.memory_budget_mib,
+                self.settings.memory_budget_mib,
                 classes.len(),
             ));
         }
-        if self.admission == Admission::Measured {
+        if self.settings.admission == Admission::Measured {
             return (!eligible_classes(
-                &self.profiles,
-                &self.groups,
-                self.memory_budget_mib,
+                self.profiles,
+                &self.settings.groups,
+                self.settings.memory_budget_mib,
                 classes,
             ))
             .then_some("measured_policy".into());
@@ -360,7 +413,7 @@ impl Policy {
         // Do not repeat a measured unprofitable combination merely because
         // its memory fits. Unknown combinations remain eligible experiments.
         let candidate = classes.last().unwrap();
-        if self.groups.iter().any(|group| {
+        if self.settings.groups.iter().any(|group| {
             group.classes.iter().any(|c| c == candidate)
                 && group.classes.iter().all(|c| {
                     group.classes.iter().filter(|x| *x == c).count()
@@ -392,25 +445,27 @@ impl Policy {
         let headroom = |m: MemoryHeadroom| {
             m.free_mib.saturating_add(
                 m.cache_proxy_mib
-                    .saturating_mul(u64::from(self.cache_credit_pct))
+                    .saturating_mul(u64::from(self.settings.cache_credit_pct))
                     / 100,
             )
         };
         let current_free = headroom(current);
         let cohort_free = headroom(initial).max(current_free);
-        let Some(total_with_reserve) = total.checked_add(self.reserve_free_mib) else {
+        let Some(total_with_reserve) = total.checked_add(self.settings.reserve_free_mib) else {
             return Some("memory_budget".into());
         };
-        let Some(candidate_with_reserve) = candidate_peak.checked_add(self.reserve_free_mib) else {
+        let Some(candidate_with_reserve) =
+            candidate_peak.checked_add(self.settings.reserve_free_mib)
+        else {
             return Some("memory_budget".into());
         };
         if current.swap_bytes > initial.swap_bytes || current.swapouts > initial.swapouts {
             Some("swap_growth".into())
-        } else if self.live_reservation_credit_pct > 0 || released_mib > 0 {
+        } else if self.settings.live_reservation_credit_pct > 0 || released_mib > 0 {
             // Do not reuse stale initial free pages. Even with a discount,
             // charge all unconsumed reservations against current headroom.
             let cap = (total - candidate_peak)
-                .saturating_mul(u64::from(self.live_reservation_credit_pct))
+                .saturating_mul(u64::from(self.settings.live_reservation_credit_pct))
                 / 100;
             let outstanding = total_with_reserve.saturating_sub(allocated_credit_mib.min(cap));
             (outstanding > current_free).then_some(AdmissionBlock::memory(
@@ -474,7 +529,7 @@ impl Policy {
         };
         let mut best_rate = 1.0 / profile.solo_ms;
         let mut measured_rate = None;
-        for g in &self.groups {
+        for g in &self.settings.groups {
             if g.classes.len() > count || !g.classes.iter().all(|c| c == candidate) {
                 continue;
             }
@@ -497,35 +552,51 @@ impl Policy {
         self.block_reason(classes, initial, current, 0).is_none()
     }
 }
+/// Shared measured-group eligibility for the offline DP, rolling and broker.
+/// The measurement lookup differs, not the budget or profitability rules.
+fn measured_group_time(
+    profiles: &BTreeMap<String, Profile>,
+    budget: u64,
+    classes: &[&str],
+    measurement: impl FnOnce(&[&str]) -> Option<f64>,
+) -> Option<f64> {
+    if !(1..=3).contains(&classes.len()) {
+        return None;
+    }
+    let mut memory = 0u64;
+    let mut serial = 0.0;
+    let mut longest = 0.0f64;
+    for class in classes {
+        let profile = profiles.get(*class)?;
+        memory = memory.checked_add(profile.peak_mib)?;
+        serial += profile.solo_ms;
+        longest = longest.max(profile.solo_ms);
+    }
+    if memory > budget {
+        return None;
+    }
+    if classes.len() == 1 {
+        return Some(serial);
+    }
+    let mut sorted = classes.to_vec();
+    sorted.sort_unstable();
+    measurement(&sorted).filter(|&wall| wall < 0.95 * serial && wall >= 0.5 * longest)
+}
+
 fn eligible_classes(
     profiles: &BTreeMap<String, Profile>,
     groups: &[Group],
     budget: u64,
     classes: &[&str],
 ) -> bool {
-    if !(1..=3).contains(&classes.len()) {
-        return false;
-    }
-    let Some(profiles): Option<Vec<_>> = classes.iter().map(|&c| profiles.get(c)).collect() else {
-        return false;
-    };
-    let memory = profiles
-        .iter()
-        .try_fold(0u64, |sum, p| sum.checked_add(p.peak_mib));
-    if memory.is_none_or(|m| m > budget) {
-        return false;
-    }
-    if classes.len() == 1 {
-        return true;
-    }
-    let classes = key(classes.iter().map(|c| c.to_string()));
-    let serial: f64 = profiles.iter().map(|p| p.solo_ms).sum();
-    let longest = profiles.iter().map(|p| p.solo_ms).fold(0.0, f64::max);
-    groups.iter().any(|g| {
-        key(g.classes.iter().cloned()) == classes
-            && g.wall_ms < 0.95 * serial
-            && g.wall_ms >= 0.5 * longest
+    measured_group_time(profiles, budget, classes, |sorted| {
+        groups.iter().find_map(|g| {
+            let mut names: Vec<_> = g.classes.iter().map(String::as_str).collect();
+            names.sort_unstable();
+            (names == sorted).then_some(g.wall_ms)
+        })
     })
+    .is_some()
 }
 
 impl Manifest {
@@ -539,7 +610,6 @@ impl Manifest {
         }
         let mut ids = BTreeSet::new();
         let mut solo = Vec::new();
-        let mut memory = Vec::new();
         for job in &self.jobs {
             if job.id.is_empty()
                 || !ids.insert(&job.id)
@@ -556,7 +626,6 @@ impl Manifest {
                 return Err(invalid("invalid profile or job exceeds memory budget"));
             }
             solo.push(p.solo_ms);
-            memory.push(p.peak_mib);
         }
         let mut groups = BTreeMap::new();
         for p in &self.groups {
@@ -564,7 +633,14 @@ impl Manifest {
                 || !positive(p.wall_ms)
                 || p.classes.iter().any(|c| !self.profiles.contains_key(c))
                 || groups
-                    .insert(key(p.classes.iter().cloned()), p.wall_ms)
+                    .insert(
+                        {
+                            let mut names: Vec<_> = p.classes.iter().map(String::as_str).collect();
+                            names.sort_unstable();
+                            names
+                        },
+                        p.wall_ms,
+                    )
                     .is_some()
             {
                 return Err(invalid("invalid or duplicate group measurement"));
@@ -576,19 +652,16 @@ impl Manifest {
             for j in i + 1..n {
                 for indices in std::iter::once(vec![i, j]).chain((j + 1..n).map(|k| vec![i, j, k]))
                 {
-                    let used = indices
+                    let classes: Vec<_> = indices
                         .iter()
-                        .try_fold(0u64, |sum, &k| sum.checked_add(memory[k]));
-                    if used.is_none_or(|m| m > self.memory_budget_mib) {
-                        continue;
-                    }
-                    let serial: f64 = indices.iter().map(|&k| solo[k]).sum();
-                    let longest = indices.iter().map(|&k| solo[k]).fold(0.0, f64::max);
-                    if let Some(&v) =
-                        groups.get(&key(indices.iter().map(|&k| self.jobs[k].class.clone())))
-                        && v < 0.95 * serial
-                        && v >= 0.5 * longest
-                    {
+                        .map(|&k| self.jobs[k].class.as_str())
+                        .collect();
+                    if let Some(v) = measured_group_time(
+                        &self.profiles,
+                        self.memory_budget_mib,
+                        &classes,
+                        |names| groups.get(names).copied(),
+                    ) {
                         let bits = indices.iter().fold(0usize, |m, &k| m | 1 << k);
                         list.push((bits, v));
                     }
@@ -734,28 +807,61 @@ mod tests {
                 swapouts: 0,
             })
         };
-        assert!(p.allows(&["a", "a", "a", "a"], sample(450, 10), sample(150, 10)));
-        assert!(!p.allows(
+        assert!(p.admission_policy().allows(
+            &["a", "a", "a", "a"],
+            sample(450, 10),
+            sample(150, 10)
+        ));
+        assert!(!p.admission_policy().allows(
             &["a", "a", "a", "a", "a"],
             sample(1000, 10),
             sample(1000, 10)
         ));
-        assert!(!p.allows(&["a", "a"], sample(450, 10), sample(149, 10)));
-        assert!(!p.allows(&["a", "a"], None, sample(1000, 10)));
-        assert!(!p.allows(&["a", "a"], sample(450, 10), None));
-        assert!(!p.allows(&["a", "unknown"], sample(1000, 10), sample(1000, 10)));
+        assert!(
+            !p.admission_policy()
+                .allows(&["a", "a"], sample(450, 10), sample(149, 10))
+        );
+        assert!(
+            !p.admission_policy()
+                .allows(&["a", "a"], None, sample(1000, 10))
+        );
+        assert!(
+            !p.admission_policy()
+                .allows(&["a", "a"], sample(450, 10), None)
+        );
+        assert!(!p.admission_policy().allows(
+            &["a", "unknown"],
+            sample(1000, 10),
+            sample(1000, 10)
+        ));
         // Three jobs still see the same free pages before allocating. Only
         // two can fit in the observed pre-launch headroom.
-        assert!(p.allows(&["a", "a"], sample(250, 10), sample(250, 10)));
-        assert!(!p.allows(&["a", "a", "a"], sample(250, 10), sample(250, 10)));
+        assert!(
+            p.admission_policy()
+                .allows(&["a", "a"], sample(250, 10), sample(250, 10))
+        );
+        assert!(
+            !p.admission_policy()
+                .allows(&["a", "a", "a"], sample(250, 10), sample(250, 10))
+        );
         // Recovered external memory may expand the group.
-        assert!(p.allows(&["a", "a", "a"], sample(250, 10), sample(350, 10)));
+        assert!(
+            p.admission_policy()
+                .allows(&["a", "a", "a"], sample(250, 10), sample(350, 10))
+        );
         // A pre-existing swap allocation is fine, growth blocks additions.
-        assert!(!p.allows(&["a", "a"], sample(450, 10), sample(450, 11)));
-        p.memory_budget_mib = 399;
-        assert!(!p.allows(&["a", "a", "a", "a"], sample(1000, 10), sample(1000, 10)));
-        p.admission = Admission::Measured;
-        assert!(!p.allows(&["a", "a"], None, None));
+        assert!(
+            !p.admission_policy()
+                .allows(&["a", "a"], sample(450, 10), sample(450, 11))
+        );
+        p.config.memory_budget_mib = 399;
+        assert!(!p.admission_policy().allows(
+            &["a", "a", "a", "a"],
+            sample(1000, 10),
+            sample(1000, 10)
+        ));
+        p.config.admission = Admission::Measured;
+        assert!(!p.admission_policy().allows(&["a", "a"], None, None));
     }
 
     #[test]
@@ -774,21 +880,36 @@ mod tests {
             swap_bytes: 10,
             swapouts: 100,
         };
-        assert!(!p.allows(&["a", "a", "a"], Some(sample), Some(sample)));
-        p.cache_credit_pct = 25;
-        assert!(p.allows(&["a", "a", "a"], Some(sample), Some(sample)));
-        assert!(!p.allows(&["a", "a", "a", "a"], Some(sample), Some(sample)));
+        assert!(
+            !p.admission_policy()
+                .allows(&["a", "a", "a"], Some(sample), Some(sample))
+        );
+        p.config.cache_credit_pct = 25;
+        assert!(
+            p.admission_policy()
+                .allows(&["a", "a", "a"], Some(sample), Some(sample))
+        );
+        assert!(
+            !p.admission_policy()
+                .allows(&["a", "a", "a", "a"], Some(sample), Some(sample))
+        );
         let swapped = MemoryHeadroom {
             swapouts: 101,
             ..sample
         };
-        assert!(!p.allows(&["a", "a"], Some(sample), Some(swapped)));
+        assert!(
+            !p.admission_policy()
+                .allows(&["a", "a"], Some(sample), Some(swapped))
+        );
         let depleted = MemoryHeadroom {
             free_mib: 20,
             cache_proxy_mib: 100,
             ..sample
         };
-        assert!(!p.allows(&["a", "a"], Some(sample), Some(depleted)));
+        assert!(
+            !p.admission_policy()
+                .allows(&["a", "a"], Some(sample), Some(depleted))
+        );
     }
 
     #[test]
@@ -812,34 +933,46 @@ mod tests {
         };
         // Old admission can reuse obsolete starting free memory even if
         // neither running job has allocated its promised peak.
-        assert_eq!(p.block_reason(&["a", "a", "a"], m(4000), m(1100), 0), None);
-        p.live_reservation_credit_pct = 50;
         assert_eq!(
-            p.block_reason(&["a", "a", "a"], m(4000), m(1100), 0),
+            p.admission_policy()
+                .block_reason(&["a", "a", "a"], m(4000), m(1100), 0),
+            None
+        );
+        p.config.live_reservation_credit_pct = 50;
+        assert_eq!(
+            p.admission_policy()
+                .block_reason(&["a", "a", "a"], m(4000), m(1100), 0),
             Some("outstanding_reservation")
         );
-        assert_eq!(p.allocation_credit_mib("a", 800), 400);
-        assert_eq!(p.allocation_credit_mib("a", 2000), 500);
-        assert_eq!(p.allocation_credit_mib("unknown", 2000), 0);
+        assert_eq!(p.admission_policy().allocation_credit_mib("a", 800), 400);
+        assert_eq!(p.admission_policy().allocation_credit_mib("a", 2000), 500);
+        assert_eq!(
+            p.admission_policy().allocation_credit_mib("unknown", 2000),
+            0
+        );
         // Fresh allocations make room for a third job even when neither
         // the initial nor the current headroom covers the entire peak sum.
-        p.live_reservation_credit_pct = 0;
+        p.config.live_reservation_credit_pct = 0;
         assert_eq!(
-            p.block_reason(&["a", "a", "a"], m(2500), m(2300), 0),
+            p.admission_policy()
+                .block_reason(&["a", "a", "a"], m(2500), m(2300), 0),
             Some("cohort_headroom")
         );
-        p.live_reservation_credit_pct = 50;
+        p.config.live_reservation_credit_pct = 50;
         assert_eq!(
-            p.block_reason(&["a", "a", "a"], m(2500), m(2300), 800),
+            p.admission_policy()
+                .block_reason(&["a", "a", "a"], m(2500), m(2300), 800),
             None
         );
         // No credit for a missing/stale observation; cap even invalid input.
         assert_eq!(
-            p.block_reason(&["a", "a", "a"], m(2500), m(2300), 0),
+            p.admission_policy()
+                .block_reason(&["a", "a", "a"], m(2500), m(2300), 0),
             Some("outstanding_reservation")
         );
         assert_eq!(
-            p.block_reason(&["a", "a", "a"], m(4000), m(2099), u64::MAX),
+            p.admission_policy()
+                .block_reason(&["a", "a", "a"], m(4000), m(2099), u64::MAX),
             Some("outstanding_reservation")
         );
         let swapped = Some(MemoryHeadroom {
@@ -847,10 +980,12 @@ mod tests {
             ..m(4000).unwrap()
         });
         assert_eq!(
-            p.block_reason(&["a", "a", "a"], m(4000), swapped, 1000),
+            p.admission_policy()
+                .block_reason(&["a", "a", "a"], m(4000), swapped, 1000),
             Some("swap_growth")
         );
         let blocked = p
+            .admission_policy()
             .admission_block(
                 &["a", "a", "a"],
                 ReservationSnapshot {
@@ -871,9 +1006,10 @@ mod tests {
             ),
             (3100, 1100, 3, 2000)
         );
-        p.memory_budget_mib = 2999;
+        p.config.memory_budget_mib = 2999;
         assert_eq!(
-            p.block_reason(&["a", "a", "a"], m(4000), m(4000), 1000),
+            p.admission_policy()
+                .block_reason(&["a", "a", "a"], m(4000), m(4000), 1000),
             Some("memory_budget")
         );
     }
@@ -892,20 +1028,29 @@ mod tests {
             swapouts: 0,
         });
         assert_eq!(
-            p.block_reason(&["a", "b"], m, m, 0),
+            p.admission_policy().block_reason(&["a", "b"], m, m, 0),
             Some("measured_interference")
         );
         assert_eq!(
-            p.block_reason(&["c", "a", "b"], m, m, 0),
+            p.admission_policy().block_reason(&["c", "a", "b"], m, m, 0),
             Some("measured_interference")
         );
         assert_eq!(
-            p.block_reason(&["b", "b"], m, m, 0),
+            p.admission_policy().block_reason(&["b", "b"], m, m, 0),
             Some("measured_interference")
         );
-        assert_eq!(p.block_reason(&["a", "a"], m, m, 0), None);
-        assert_eq!(p.block_reason(&["b", "c"], m, m, 0), None);
-        assert_eq!(p.block_reason(&["a", "b", "c"], m, m, 0), None);
+        assert_eq!(
+            p.admission_policy().block_reason(&["a", "a"], m, m, 0),
+            None
+        );
+        assert_eq!(
+            p.admission_policy().block_reason(&["b", "c"], m, m, 0),
+            None
+        );
+        assert_eq!(
+            p.admission_policy().block_reason(&["a", "b", "c"], m, m, 0),
+            None
+        );
     }
     #[test]
     fn adaptive_memory_requalifies_only_after_clean_solo_evidence() {
@@ -920,9 +1065,9 @@ mod tests {
             .unwrap();
         assert_eq!(event.reason, "reservation_exceeded");
         assert_eq!(event.peak_mib_after, Some(512));
-        assert_eq!(p.profiles["a"].max_cohort_jobs, Some(1));
-        assert!(p.drain_after_risk);
-        assert_eq!(p.profiles["b"].max_cohort_jobs, Some(2));
+        assert_eq!(p.profiles()["a"].max_cohort_jobs, Some(1));
+        assert!(p.learning.drain_after_risk);
+        assert_eq!(p.profiles()["b"].max_cohort_jobs, Some(2));
         for _ in 0..2 {
             assert_eq!(
                 p.observe_memory(Some("a"), Some(220 * mib), Some(true), true, None)
@@ -943,33 +1088,33 @@ mod tests {
                 .unwrap();
             assert_eq!(e.clean_solos, n);
         }
-        assert_eq!(p.profiles["a"].max_cohort_jobs, Some(2));
-        assert_eq!(p.profiles["a"].peak_mib, 512);
+        assert_eq!(p.profiles()["a"].max_cohort_jobs, Some(2));
+        assert_eq!(p.profiles()["a"].peak_mib, 512);
         let e = p
             .observe_memory(Some("a"), Some(1200 * mib), Some(false), false, None)
             .unwrap();
         assert!(e.reservation_unfunded);
-        assert_eq!(p.profiles["a"].max_cohort_jobs, Some(1));
+        assert_eq!(p.profiles()["a"].max_cohort_jobs, Some(1));
         for _ in 0..4 {
             assert!(
                 p.observe_memory(Some("a"), Some(220 * mib), Some(true), true, None)
                     .is_none()
             );
         }
-        assert_eq!(p.profiles["a"].max_cohort_jobs, Some(1));
-        assert_eq!(p.profiles["a"].peak_mib, 512);
+        assert_eq!(p.profiles()["a"].max_cohort_jobs, Some(1));
+        assert_eq!(p.profiles()["a"].peak_mib, 512);
         let e = p
             .observe_memory(None, None, Some(false), false, None)
             .unwrap();
         assert_eq!(e.reason, "pressure_or_swap");
         assert!(e.cohort_limit_after.is_none());
-        assert_eq!(p.profiles.len(), 2);
+        assert_eq!(p.profiles().len(), 2);
         let e = p
             .observe_memory(Some("b"), Some(10 * mib), Some(false), false, None)
             .unwrap();
         assert_eq!(e.reason, "pressure_or_swap");
-        assert_eq!(p.profiles["b"].max_cohort_jobs, Some(1));
-        assert_eq!(p.profiles["b"].peak_mib, 512);
+        assert_eq!(p.profiles()["b"].max_cohort_jobs, Some(1));
+        assert_eq!(p.profiles()["b"].peak_mib, 512);
     }
 
     #[test]
@@ -992,26 +1137,40 @@ mod tests {
             swap_bytes: 0,
             swapouts: 0,
         });
-        assert_eq!(p.block_reason(&["a", "a"], m, m, 0), None);
         assert_eq!(
-            p.block_reason(&["a", "a", "a"], m, m, 0),
+            p.admission_policy().block_reason(&["a", "a"], m, m, 0),
+            None
+        );
+        assert_eq!(
+            p.admission_policy().block_reason(&["a", "a", "a"], m, m, 0),
             Some("measured_throughput_saturation")
         );
-        assert_eq!(p.block_reason(&["a", "a", "a", "a"], m, m, 0), None);
         assert_eq!(
-            p.block_reason(&["a", "a", "b"], m, m, 0),
+            p.admission_policy()
+                .block_reason(&["a", "a", "a", "a"], m, m, 0),
+            None
+        );
+        assert_eq!(
+            p.admission_policy().block_reason(&["a", "a", "b"], m, m, 0),
             Some("profile_cohort_limit")
         );
         assert_eq!(
-            p.block_reason(&["b", "a", "a"], m, m, 0),
+            p.admission_policy().block_reason(&["b", "a", "a"], m, m, 0),
             Some("profile_cohort_limit")
         );
-        assert_eq!(p.block_reason(&["a", "b"], m, m, 0), None);
-        p.groups.retain(|g| g.classes.len() != 3);
-        assert_eq!(p.block_reason(&["a", "a", "a"], m, m, 0), None);
-        p.groups[1].wall_ms = 250.0;
         assert_eq!(
-            p.block_reason(&["a", "a", "a", "a"], m, m, 0),
+            p.admission_policy().block_reason(&["a", "b"], m, m, 0),
+            None
+        );
+        p.config.groups.retain(|g| g.classes.len() != 3);
+        assert_eq!(
+            p.admission_policy().block_reason(&["a", "a", "a"], m, m, 0),
+            None
+        );
+        p.config.groups[1].wall_ms = 250.0;
+        assert_eq!(
+            p.admission_policy()
+                .block_reason(&["a", "a", "a", "a"], m, m, 0),
             Some("measured_throughput_saturation")
         );
     }
@@ -1087,6 +1246,7 @@ mod tests {
         };
         let block = |current, release| {
             policy
+                .admission_policy()
                 .admission_block(
                     &["a", "b"],
                     ReservationSnapshot {

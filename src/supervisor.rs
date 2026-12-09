@@ -1,5 +1,6 @@
 //! Foreground supervisor: the parent retains the GPU lease, independent of
 //! child file descriptors. macOS kqueue wakes on child exit or managed signals.
+use crate::execution::Resource;
 use std::ffi::OsString;
 use std::io;
 use std::os::unix::process::ExitStatusExt;
@@ -8,12 +9,12 @@ use std::process::ExitStatus;
 #[cfg(target_os = "macos")]
 fn run_scheduled_observed(
     commands: &[Vec<OsString>],
-    full_lease: bool,
-    cooperative: bool,
+    resource: Resource,
     mut admit: impl FnMut(&[usize], &[usize]) -> Vec<usize>,
     mut observe: Option<&mut dyn FnMut(u32)>,
 ) -> io::Result<Vec<ExitStatus>> {
-    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    use crate::kernel::{SignalGuard, event, register};
+    use std::os::fd::AsRawFd;
     use std::process::Command;
 
     const SIGNALS: [i32; 4] = [libc::SIGINT, libc::SIGTERM, libc::SIGHUP, libc::SIGQUIT];
@@ -37,55 +38,13 @@ fn run_scheduled_observed(
         }
         pending != 0
     }
-    struct Handlers(Vec<(i32, libc::sigaction)>);
-    impl Drop for Handlers {
-        fn drop(&mut self) {
-            for (sig, old) in &self.0 {
-                unsafe {
-                    libc::sigaction(*sig, old, std::ptr::null_mut());
-                }
-            }
-        }
-    }
-    fn event(ident: usize, filter: i16, fflags: u32) -> libc::kevent {
-        libc::kevent {
-            ident,
-            filter,
-            flags: libc::EV_ADD | libc::EV_ENABLE,
-            fflags,
-            data: 0,
-            udata: std::ptr::null_mut(),
-        }
-    }
-    fn register(fd: i32, event: libc::kevent) -> io::Result<()> {
-        if unsafe { libc::kevent(fd, &event, 1, std::ptr::null_mut(), 0, std::ptr::null()) } == -1 {
-            Err(io::Error::last_os_error())
-        } else {
-            Ok(())
-        }
-    }
-    let fd = unsafe { libc::kqueue() };
-    if fd == -1 {
-        return Err(io::Error::last_os_error());
-    }
-    let queue = unsafe { OwnedFd::from_raw_fd(fd) };
-    if unsafe { libc::fcntl(queue.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC) } == -1 {
-        return Err(io::Error::last_os_error());
-    }
+    let queue = crate::kernel::open()?;
+    let fd = queue.as_raw_fd();
     PENDING_SIGNALS.store(0, Ordering::Relaxed);
-    let mut handlers = Handlers(Vec::new());
+    let mut handlers = SignalGuard::default();
     for sig in SIGNALS {
         register(fd, event(sig as usize, libc::EVFILT_SIGNAL, 0))?;
-        let mut action: libc::sigaction = unsafe { std::mem::zeroed() };
-        let mut old: libc::sigaction = unsafe { std::mem::zeroed() };
-        action.sa_sigaction = record_signal as *const () as usize;
-        unsafe {
-            libc::sigemptyset(&mut action.sa_mask);
-        }
-        if unsafe { libc::sigaction(sig, &action, &mut old) } == -1 {
-            return Err(io::Error::last_os_error());
-        }
-        handlers.0.push((sig, old));
+        handlers.install(sig, record_signal, 0)?;
     }
     // Caught signal dispositions are reset by exec. No lease or kqueue FD
     // is inherited by the engine in supervisor mode.
@@ -168,7 +127,7 @@ fn run_scheduled_observed(
                     let argv = &commands[index];
                     let mut command = Command::new(&argv[0]);
                     command.args(&argv[1..]);
-                    ai_runtime::configure_engine(&mut command, full_lease, cooperative);
+                    resource.configure(&mut command);
                     let child = command.spawn()?;
                     children.push((index, child));
                     let child = &mut children.last_mut().unwrap().1;
@@ -255,49 +214,39 @@ fn run_scheduled_observed(
 #[cfg(target_os = "macos")]
 pub fn run_scheduled(
     commands: &[Vec<OsString>],
-    full_lease: bool,
-    cooperative: bool,
+    resource: Resource,
     admit: impl FnMut(&[usize], &[usize]) -> Vec<usize>,
 ) -> io::Result<Vec<ExitStatus>> {
-    run_scheduled_observed(commands, full_lease, cooperative, admit, None)
+    run_scheduled_observed(commands, resource, admit, None)
 }
 
 #[cfg(target_os = "macos")]
 pub fn run_observed(
     argv: &[OsString],
-    full_lease: bool,
-    cooperative: bool,
+    resource: Resource,
     observe: &mut dyn FnMut(u32),
 ) -> io::Result<ExitStatus> {
     Ok(run_scheduled_observed(
         &[argv.to_vec()],
-        full_lease,
-        cooperative,
+        resource,
         |pending, _| pending.to_vec(),
         Some(observe),
     )?
     .remove(0))
 }
 
-pub fn run_wave(
-    commands: &[Vec<OsString>],
-    full_lease: bool,
-    cooperative: bool,
-) -> io::Result<Vec<ExitStatus>> {
-    run_scheduled(commands, full_lease, cooperative, |pending, _| {
-        pending.to_vec()
-    })
+pub fn run_wave(commands: &[Vec<OsString>], resource: Resource) -> io::Result<Vec<ExitStatus>> {
+    run_scheduled(commands, resource, |pending, _| pending.to_vec())
 }
 
-pub fn run(argv: &[OsString], full_lease: bool, cooperative: bool) -> io::Result<ExitStatus> {
-    Ok(run_wave(&[argv.to_vec()], full_lease, cooperative)?.remove(0))
+pub fn run(argv: &[OsString], resource: Resource) -> io::Result<ExitStatus> {
+    Ok(run_wave(&[argv.to_vec()], resource)?.remove(0))
 }
 
 #[cfg(not(target_os = "macos"))]
 pub fn run_scheduled(
     _commands: &[Vec<OsString>],
-    _full_lease: bool,
-    _cooperative: bool,
+    _resource: Resource,
     _admit: impl FnMut(&[usize], &[usize]) -> Vec<usize>,
 ) -> io::Result<Vec<ExitStatus>> {
     Err(io::Error::other("supervisor requires macOS"))

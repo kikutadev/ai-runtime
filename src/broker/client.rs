@@ -74,12 +74,8 @@ pub(crate) fn command(action: &str, args: Vec<std::ffi::OsString>) -> io::Result
             let argv = loop {
                 match iter.next().as_deref() {
                     Some("--resource") => {
-                        resource = match iter.next().as_deref() {
-                            Some("gpu") => Resource::Gpu,
-                            Some("cpu") => Resource::Cpu,
-                            Some("cooperative") => Resource::Cooperative,
-                            _ => return Err(invalid("expected gpu, cpu or cooperative")),
-                        }
+                        resource =
+                            Resource::parse(iter.next().as_deref().map(std::ffi::OsStr::new))?;
                     }
                     Some("--priority") => {
                         priority = iter
@@ -203,17 +199,9 @@ impl OutputTail {
     }
 }
 fn dispatch(request: Request) -> io::Result<u8> {
-    let mut signals = SignalGuard(Vec::new());
+    let mut signals = SignalGuard::default();
     for sig in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
-        let mut action: libc::sigaction = unsafe { std::mem::zeroed() };
-        let mut old: libc::sigaction = unsafe { std::mem::zeroed() };
-        action.sa_sigaction = dispatch_signal as *const () as usize;
-        action.sa_flags = libc::SA_RESTART;
-        unsafe { libc::sigemptyset(&mut action.sa_mask) };
-        if unsafe { libc::sigaction(sig, &action, &mut old) } < 0 {
-            return Err(io::Error::last_os_error());
-        }
-        signals.0.push((sig, old));
+        signals.install(sig, dispatch_signal, libc::SA_RESTART)?;
     }
     // Never retry a submission after an ambiguous transport error.
     let mut row = client(request)?;

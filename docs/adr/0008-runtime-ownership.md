@@ -15,10 +15,18 @@ broker の serve が IPC、要求処理、ジョブ回収、受付、lease、学
 
 SchedulingJob は順位・クラス・時刻・backfill履歴だけを借用し、子プロセスや Recorder を持たない。ReservationSnapshot は開始時と現在の headroom、稼働中の割当credit、解放済み予約を一つにまとめる。通常受付・backfill・解放なしの反実仮想は同じ観測を参照し、反実仮想だけ解放量を0にする。評価はジョブ状態を変更せず、ファイル常駐率だけ必要時に関数として注入する。観測・失効確認・待機記録を select_next で行う。これにより実GPUを起動せず固定入力から順序・予約・公平性を検証できる。既存の閾値・欠測時の拒否・測定周期は変更しない。履歴の再生用入力への変換は別途検証する。
 
+## 設定・完了・実行経路の境界
+
+PolicyConfig はオペレーターの設定を保持し、学習は LearningState の有効profile・回復状態を更新する。非適応policyではprofileを複製しない。AdmissionPolicy は設定・有効profileの借用だけを持ち、学習状態やcheckpointを操作できない。checkpointは設定との一致を検証し、従来のschema 1を維持する。
+
+Recorder は観測・完了記録を担当し、CompletionObservation を作成する。Policy の完了判断は固定された時刻と観測を入力に更新を返し、書込みは別メソッドで行う。保存失敗による追加受付停止と、子回収→制御更新→履歴保存の順序は維持する。原子的なJSON永続化は storage に集約した。
+
+Resource は排他GPU・協調GPU・CPUの起動契約を統一する。broker、client、foreground supervisorはkernelのkqueueとシグナルガードを使用する。offline DP、rolling、測定済みbrokerは同じ measured_group_time の適格性判定を使用する。既存CLI・Rust/C APIは維持する。
+
 ## 採用しなかった案
 
 全面置換や別brokerへの移行は既存実測との比較と稼働中の運用を難しくする。別プロセス・クレートや汎用イベントバスを追加する必要もない。単一の実行状態を保ったまま境界を段階的に変更する。
 
 ## 影響
 
-IPCを介さない状態・受付の検証を追加しやすくなる。性能向上を直接意味しない。既存の比較用 direct / batch / rolling はこの変更の対象外であり、用途と実測を確認してから統合する。
+IPCを介さない状態・受付の検証を追加しやすくなる。性能向上を直接意味しない。比較用 direct / batch / rolling と通常のbrokerは起動・受付の共通部品を共有するが、foregroundの終了コード・出力・lease寿命と常駐brokerの管理契約は同一ではない。無理にIPCへ置換しない。常駐要求・工程単位のスケジューリングと、過去履歴からの完全な判定再生は別の機能契約を必要とする。
