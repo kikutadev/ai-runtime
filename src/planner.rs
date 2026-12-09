@@ -167,8 +167,8 @@ pub(crate) struct PolicyConfig {
 /// Runtime learning and persistence status is not part of policy JSON.
 #[derive(Default)]
 pub(crate) struct LearningState {
-    // Allocated only for adaptive policies; the configured profiles never change.
-    profiles: Option<BTreeMap<String, Profile>>,
+    // Only changed configured profiles and discovered profiles are owned here.
+    profiles: BTreeMap<String, Profile>,
     recovery: BTreeMap<String, Recovery>,
     pub(crate) automatic: BTreeMap<String, AutoEvidence>,
     checkpoint: Option<Checkpoint>,
@@ -185,13 +185,9 @@ pub struct Policy {
 
 impl From<PolicyConfig> for Policy {
     fn from(config: PolicyConfig) -> Self {
-        let profiles = config.adaptive_memory.then(|| config.profiles.clone());
         Self {
             config,
-            learning: LearningState {
-                profiles,
-                ..Default::default()
-            },
+            learning: LearningState::default(),
         }
     }
 }
@@ -200,20 +196,30 @@ impl From<PolicyConfig> for Policy {
 #[derive(Clone, Copy)]
 pub(crate) struct AdmissionPolicy<'a> {
     pub settings: &'a PolicyConfig,
-    pub profiles: &'a BTreeMap<String, Profile>,
+    overrides: &'a BTreeMap<String, Profile>,
 }
 
 impl Policy {
-    pub(crate) fn profiles(&self) -> &BTreeMap<String, Profile> {
+    pub(crate) fn profile(&self, class: &str) -> Option<&Profile> {
         self.learning
             .profiles
-            .as_ref()
-            .unwrap_or(&self.config.profiles)
+            .get(class)
+            .or_else(|| self.config.profiles.get(class))
+    }
+
+    // Materialize a borrowed view only for an explicit policy query.
+    pub(crate) fn profiles(&self) -> BTreeMap<&str, &Profile> {
+        self.config
+            .profiles
+            .iter()
+            .chain(self.learning.profiles.iter())
+            .map(|(name, profile)| (name.as_str(), profile))
+            .collect()
     }
     pub(crate) fn admission_policy(&self) -> AdmissionPolicy<'_> {
         AdmissionPolicy {
             settings: &self.config,
-            profiles: self.profiles(),
+            overrides: &self.learning.profiles,
         }
     }
     pub fn load(path: &Path) -> io::Result<Self> {
@@ -289,11 +295,28 @@ impl Policy {
     }
 }
 
+impl LearningState {
+    fn profile_mut(&mut self, config: &PolicyConfig, class: &str) -> Option<&mut Profile> {
+        if !config.adaptive_memory {
+            return None;
+        }
+        if !self.profiles.contains_key(class) {
+            self.profiles
+                .insert(class.to_owned(), config.profiles.get(class)?.clone());
+        }
+        self.profiles.get_mut(class)
+    }
+}
 impl AdmissionPolicy<'_> {
+    pub(crate) fn profile(&self, class: &str) -> Option<&Profile> {
+        self.overrides
+            .get(class)
+            .or_else(|| self.settings.profiles.get(class))
+    }
     pub fn queue_estimate_ms(&self, class: Option<&str>) -> f64 {
         if self.settings.queue_order == QueueOrder::Shortest {
             class
-                .and_then(|c| self.profiles.get(c))
+                .and_then(|c| self.profile(c))
                 .map_or(f64::INFINITY, |p| p.solo_ms)
         } else {
             f64::INFINITY
@@ -301,7 +324,7 @@ impl AdmissionPolicy<'_> {
     }
     /// Discount a fresh observed footprint, capped by the job reservation.
     pub fn allocation_credit_mib(&self, class: &str, observed_mib: u64) -> u64 {
-        self.profiles.get(class).map_or(0, |p| {
+        self.profile(class).map_or(0, |p| {
             observed_mib
                 .min(p.peak_mib)
                 .saturating_mul(u64::from(self.settings.live_reservation_credit_pct))
@@ -325,7 +348,7 @@ impl AdmissionPolicy<'_> {
         let mut total = 0u64;
         let mut candidate_peak = 0;
         for class in classes {
-            let Some(profile) = self.profiles.get(*class) else {
+            let Some(profile) = self.profile(class) else {
                 return Some("unknown_class".into());
             };
             if profile.max_cohort_jobs.is_some_and(|n| classes.len() > n) {
@@ -345,28 +368,11 @@ impl AdmissionPolicy<'_> {
                 classes.len(),
             ));
         }
-        if self.settings.admission == Admission::Measured {
-            return (!eligible_classes(self.profiles, &self.settings.groups, classes))
-                .then_some("measured_policy".into());
+        if let Some(block) = self.measured_block(classes) {
+            return Some(block);
         }
-        // Do not repeat a measured unprofitable combination merely because
-        // its memory fits. Unknown combinations remain eligible experiments.
-        let candidate = classes.last().unwrap();
-        if self.settings.groups.iter().any(|group| {
-            group.classes.iter().any(|c| c == candidate)
-                && group.classes.iter().all(|c| {
-                    group.classes.iter().filter(|x| *x == c).count()
-                        <= classes.iter().filter(|x| **x == c.as_str()).count()
-                })
-                && group.wall_ms
-                    >= 0.95
-                        * group
-                            .classes
-                            .iter()
-                            .map(|c| self.profiles[c].solo_ms)
-                            .sum::<f64>()
-        }) {
-            return Some("measured_interference".into());
+        if self.settings.admission == Admission::Measured {
+            return None;
         }
         if self.saturated_homogeneous_group(classes) {
             return Some("measured_throughput_saturation".into());
@@ -450,6 +456,43 @@ impl AdmissionPolicy<'_> {
         )
         .map(|b| b.reason)
     }
+    /// One measured-evidence pass for both policies. A group is a multiset,
+    /// not just a set; repeated instances consume distinct slots.
+    fn measured_block(&self, classes: &[&str]) -> Option<AdmissionBlock> {
+        let measured_only = self.settings.admission == Admission::Measured;
+        if classes.len() == 1 && measured_only {
+            return None;
+        }
+        let candidate = classes.last()?;
+        for g in &self.settings.groups {
+            if g.classes.len() > classes.len()
+                || (measured_only && g.classes.len() != classes.len())
+                || (!measured_only && !g.classes.iter().any(|c| c == candidate))
+                || !g.classes.iter().all(|c| {
+                    g.classes.iter().filter(|x| *x == c).count()
+                        <= classes.iter().filter(|x| **x == c.as_str()).count()
+                })
+            {
+                continue;
+            }
+            let ms = |c: &str| self.profile(c).expect("validated group profile").solo_ms;
+            let serial = if measured_only {
+                classes.iter().map(|c| ms(c)).sum::<f64>()
+            } else {
+                g.classes.iter().map(|c| ms(c)).sum::<f64>()
+            };
+            let longest = classes.iter().map(|c| ms(c)).fold(0.0_f64, f64::max);
+            if measured_only {
+                if g.wall_ms < 0.95 * serial && g.wall_ms >= 0.5 * longest {
+                    return None;
+                }
+            } else if g.wall_ms >= 0.95 * serial {
+                return Some("measured_interference".into());
+            }
+        }
+        measured_only.then_some("measured_policy".into())
+    }
+
     /// Repeated identical workloads have comparable work per job. Avoid
     /// a measured extra slot that fails to improve throughput by 5% over
     /// the best smaller measured cohort (or the solo baseline).
@@ -462,7 +505,7 @@ impl AdmissionPolicy<'_> {
         if count < 2 {
             return false;
         }
-        let Some(profile) = self.profiles.get(candidate) else {
+        let Some(profile) = self.profile(candidate) else {
             return false;
         };
         let mut best_rate = 1.0 / profile.solo_ms;
@@ -490,34 +533,71 @@ impl AdmissionPolicy<'_> {
         self.block_reason(classes, initial, current, 0).is_none()
     }
 }
-/// The caller has already checked profile existence, caps and total budget.
-fn eligible_classes(
-    profiles: &BTreeMap<String, Profile>,
-    groups: &[Group],
-    classes: &[&str],
-) -> bool {
-    if classes.len() == 1 {
-        return true;
-    }
-    let serial: f64 = classes.iter().map(|c| profiles[*c].solo_ms).sum();
-    let longest = classes
-        .iter()
-        .map(|c| profiles[*c].solo_ms)
-        .fold(0.0f64, f64::max);
-    groups.iter().any(|g| {
-        g.classes.len() == classes.len()
-            && g.wall_ms < 0.95 * serial
-            && g.wall_ms >= 0.5 * longest
-            && g.classes.iter().all(|c| {
-                g.classes.iter().filter(|x| *x == c).count()
-                    == classes.iter().filter(|x| **x == c.as_str()).count()
-            })
-    })
-}
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn configured_profiles_are_copied_only_on_adaptation() {
+        let mut p: Policy = serde_json::from_value(serde_json::json!({
+            "admission":"memory_first", "adaptive_memory":true,
+            "memory_budget_mib":1024, "profiles":{
+                "a":{"solo_ms":100,"peak_mib":128},
+                "b":{"solo_ms":100,"peak_mib":128}
+            }
+        }))
+        .unwrap();
+        assert!(p.learning.profiles.is_empty());
+        assert!(
+            p.observe_memory(Some("a"), Some(64 * 1048576), Some(true), true, None)
+                .is_none()
+        );
+        assert!(p.learning.profiles.is_empty());
+        assert!(
+            p.observe_memory(Some("a"), Some(129 * 1048576), Some(true), true, None)
+                .is_some()
+        );
+        assert_eq!(p.learning.profiles.len(), 1);
+        assert_eq!(p.config.profiles["a"].peak_mib, 128);
+        assert_eq!(p.profile("a").unwrap().peak_mib, 384);
+        assert!(std::ptr::eq(
+            p.profile("b").unwrap(),
+            &p.config.profiles["b"]
+        ));
+        assert_eq!(p.profiles().len(), 2);
+    }
+
+    #[test]
+    fn measured_multisets_distinguish_repeated_classes() {
+        let mut p: Policy = serde_json::from_value(serde_json::json!({
+            "memory_budget_mib":1024,"max_gpu_jobs":3,
+            "profiles":{"a":{"solo_ms":100,"peak_mib":100},"b":{"solo_ms":100,"peak_mib":100}},
+            "groups":[{"classes":["b","a","a"],"wall_ms":150}]
+        }))
+        .unwrap();
+        for classes in [["a", "a", "b"], ["b", "a", "a"], ["a", "b", "a"]] {
+            assert!(p.admission_policy().allows(&classes, None, None));
+        }
+        assert!(!p.admission_policy().allows(&["b", "b", "a"], None, None));
+        p.config.admission = Admission::MemoryFirst;
+        p.config.groups[0].wall_ms = 300.0;
+        let memory = Some(MemoryHeadroom {
+            free_mib: 4096,
+            cache_proxy_mib: 0,
+            swap_bytes: 0,
+            swapouts: 0,
+        });
+        assert_eq!(
+            p.admission_policy()
+                .block_reason(&["a", "a", "b"], memory, memory, 0),
+            Some("measured_interference")
+        );
+        assert!(
+            p.admission_policy()
+                .allows(&["b", "b", "a"], memory, memory)
+        );
+    }
+
     #[test]
     fn memory_first_admission_checks_budget_and_live_headroom() {
         let mut p: Policy = serde_json::from_str(

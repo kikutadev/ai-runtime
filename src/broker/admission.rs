@@ -135,7 +135,7 @@ fn backfill_candidate<'a>(
         if j.state != State::Running || j.backfilled {
             return result;
         }
-        let Some(profile) = j.class.and_then(|c| policy.profiles.get(c)) else {
+        let Some(profile) = j.class.and_then(|c| policy.profile(c)) else {
             return result;
         };
         let Some(started) = j.started else {
@@ -162,7 +162,7 @@ fn backfill_candidate<'a>(
         let Some(class) = j.class else {
             continue;
         };
-        let Some(p) = policy.profiles.get(class) else {
+        let Some(p) = policy.profile(class) else {
             continue;
         };
         let warm_cost = p.solo_ms * 1.5 + 250.0;
@@ -175,12 +175,7 @@ fn backfill_candidate<'a>(
         {
             continue;
         }
-        let mut classes = observation.classes.to_vec();
-        classes.push(class);
-        if policy
-            .admission_block(&classes, observation.memory)
-            .is_some()
-        {
+        if candidate_block(policy, observation, Some(class)).is_some() {
             continue;
         }
         let mut cost = warm_cost;
@@ -310,6 +305,26 @@ struct ParallelDecision {
     backfill: BackfillSearch,
 }
 
+// The maximum policy cohort is eight. Both head and backfill go through
+// the same bounded candidate construction without heap allocation.
+fn candidate_block(
+    policy: &AdmissionPolicy<'_>,
+    observation: &ParallelObservation<'_>,
+    class: Option<&str>,
+) -> Option<AdmissionBlock> {
+    let Some(class) = class else {
+        return Some("unknown_class".into());
+    };
+    let n = observation.classes.len();
+    if n >= 8 {
+        return Some("slot_limit".into());
+    }
+    let mut classes = [""; 8];
+    classes[..n].copy_from_slice(observation.classes);
+    classes[n] = class;
+    policy.admission_block(&classes[..=n], observation.memory)
+}
+
 /// Read-only decision over the same reservation observation. Cache access is
 /// injected and remains lazy: only a viable warm-only backfill needs a probe.
 fn evaluate_parallel<'a>(
@@ -319,16 +334,7 @@ fn evaluate_parallel<'a>(
     observation: &ParallelObservation<'_>,
     probe_cache: impl FnMut(&[std::path::PathBuf]) -> crate::cache::CacheProbe,
 ) -> ParallelDecision {
-    let memory = observation.memory;
-    let mut classes = observation.classes.to_vec();
-    let block = if let Some(class) = head.class {
-        classes.push(class);
-        let block = policy.admission_block(&classes, memory);
-        classes.pop();
-        block
-    } else {
-        Some("unknown_class".into())
-    };
+    let block = candidate_block(policy, observation, head.class);
     let backfill = if let Some(ref block) = block {
         backfill_candidate(jobs, head, policy, observation, block.reason, probe_cache)
     } else {

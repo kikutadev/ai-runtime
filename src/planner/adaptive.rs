@@ -275,7 +275,7 @@ impl Policy {
                             .bands
                             .iter()
                             .any(|(b, v)| *b > 19 || !v.valid(p.config.max_gpu_jobs))
-                        || p.profiles().contains_key(&key)
+                        || p.profile(&key).is_some()
                     {
                         return Err(invalid("invalid automatic checkpoint"));
                     }
@@ -299,11 +299,7 @@ impl Policy {
                         {
                             return Err(invalid("invalid automatic profile"));
                         }
-                        p.learning
-                            .profiles
-                            .as_mut()
-                            .unwrap()
-                            .insert(key.clone(), profile);
+                        p.learning.profiles.insert(key.clone(), profile);
                         if let Some(r) = auto.recovery {
                             if r.target > 2
                                 || r.target == 0
@@ -323,10 +319,7 @@ impl Policy {
                 for (name, learned) in saved.learned {
                     let profile = p
                         .learning
-                        .profiles
-                        .as_mut()
-                        .unwrap()
-                        .get_mut(&name)
+                        .profile_mut(&p.config, &name)
                         .ok_or_else(|| invalid("unknown checkpoint class"))?;
                     let cap = profile
                         .max_cohort_jobs
@@ -369,7 +362,7 @@ impl Policy {
         };
         let result = (|| {
             let mut learned = BTreeMap::new();
-            for (name, p) in self.profiles() {
+            for (name, p) in &self.learning.profiles {
                 if self.learning.automatic.contains_key(name) {
                     continue;
                 }
@@ -413,7 +406,7 @@ impl Policy {
                             key.clone(),
                             AutomaticCheckpoint {
                                 evidence: e,
-                                profile: self.profiles().get(key),
+                                profile: self.profile(key),
                                 recovery: self.learning.recovery.get(key),
                             },
                         )
@@ -435,7 +428,7 @@ impl Policy {
     }
 
     fn measured_recovery_target(&self, class: &str) -> usize {
-        let Some(p) = self.profiles().get(class) else {
+        let Some(p) = self.profile(class) else {
             return 1;
         };
         let cap = p
@@ -473,7 +466,7 @@ impl Policy {
         if self.learning.drain_after_risk || self.learning.checkpoint_error {
             return None;
         }
-        let p = self.profiles().get(class)?;
+        let p = self.profile(class)?;
         if p.max_cohort_jobs != Some(n) {
             return None;
         }
@@ -516,11 +509,7 @@ impl Policy {
         let count = r.clean_cohorts;
         let target = r.target;
         if cap > n {
-            self.learning
-                .profiles
-                .as_mut()?
-                .get_mut(class)?
-                .max_cohort_jobs = Some(cap);
+            self.learning.profiles.get_mut(class)?.max_cohort_jobs = Some(cap);
             r.clean_cohorts = 0;
             if cap == target {
                 self.learning.recovery.remove(class);
@@ -552,7 +541,7 @@ impl Policy {
     ) -> Option<MemoryAdaptation> {
         let class = class?;
         let e = self.learning.automatic.get_mut(class)?;
-        let p = self.learning.profiles.as_mut()?.get_mut(class)?;
+        let p = self.learning.profiles.get_mut(class)?;
         let recovery = self.learning.recovery.get_mut(class);
         let unfunded = recovery.as_ref().is_some_and(|r| r.unfunded);
         let Some(peak) = peak
@@ -617,7 +606,7 @@ impl Policy {
         if !self.config.adaptive_memory {
             return None;
         }
-        let profile = class.and_then(|c| self.profiles().get(c));
+        let profile = class.and_then(|c| self.profile(c));
         let before_peak = profile.as_ref().map(|p| p.peak_mib);
         let before_cap = profile.as_ref().map(|p| {
             p.max_cohort_jobs
@@ -640,7 +629,13 @@ impl Policy {
             e.bands.clear();
             e.clear_pending();
         }
-        let profile = class.and_then(|c| self.learning.profiles.as_mut()?.get_mut(c));
+        // Do not materialize an override on a normal completion.
+        if let Some(c) =
+            class.filter(|c| overrun || risk || self.learning.recovery.contains_key(*c))
+        {
+            self.learning.profile_mut(&self.config, c);
+        }
+        let profile = class.and_then(|c| self.learning.profiles.get_mut(c));
         let mut event = MemoryAdaptation {
             reason: if overrun {
                 "reservation_exceeded"

@@ -185,7 +185,7 @@ impl Runtime {
                 } else if class.as_ref().is_some_and(|c| {
                     resource != Resource::Gpu
                         || policy.is_none_or(|p| {
-                            !p.profiles().contains_key(c) || p.learning.automatic.contains_key(c)
+                            p.profile(c).is_none() || p.learning.automatic.contains_key(c)
                         })
                 }) {
                     error("unknown GPU class or missing policy")
@@ -203,7 +203,7 @@ impl Runtime {
                                 .as_ref()
                                 .filter(|label| {
                                     policy.is_some_and(|p| {
-                                        p.profiles().contains_key(*label)
+                                        p.profile(label).is_some()
                                             && !p.learning.automatic.contains_key(*label)
                                     })
                                 })
@@ -461,10 +461,10 @@ impl Runtime {
                         job.evidence.live_reservation_credit_mib = allocated_credit;
                         job.evidence.class = job.class.as_ref().filter(|c| valid_label(c)).cloned();
                         job.evidence.declared_peak_mib = policy
-                            .and_then(|p| p.profiles().get(job.evidence.class.as_deref()?))
+                            .and_then(|p| p.profile(job.evidence.class.as_deref()?))
                             .map(|profile| profile.peak_mib);
                         job.evidence.cache_at_start = policy
-                            .and_then(|p| p.profiles().get(job.evidence.class.as_deref()?))
+                            .and_then(|p| p.profile(job.evidence.class.as_deref()?))
                             .filter(|p| !p.cache_files.is_empty())
                             .map(|p| crate::cache::probe(&p.cache_files));
                     }

@@ -149,7 +149,7 @@ pub(crate) fn workload_key(
 
 impl Policy {
     pub(crate) fn learned_class(&self, key: &str) -> Option<String> {
-        (self.learning.automatic.contains_key(key) && self.profiles().contains_key(key))
+        (self.learning.automatic.contains_key(key) && self.profile(key).is_some())
             .then(|| key.to_owned())
     }
     pub(crate) fn discover(
@@ -161,7 +161,7 @@ impl Policy {
         duration: Option<u64>,
         context: Option<u8>,
     ) -> Option<&'static str> {
-        if !self.config.adaptive_memory || self.profiles().contains_key(key) {
+        if !self.config.adaptive_memory || self.profile(key).is_some() {
             return None;
         }
         if !clean || peak.is_none_or(|v| v == 0) || duration.is_none_or(|v| v == 0) {
@@ -194,7 +194,7 @@ impl Policy {
             return Some("observing");
         }
 
-        self.learning.profiles.as_mut()?.insert(
+        self.learning.profiles.insert(
             key.into(),
             Profile {
                 solo_ms: e.solo_ms as f64,
@@ -225,7 +225,7 @@ impl Policy {
             || self.learning.checkpoint_error
             || self.learning.recovery.contains_key(key)
             || n == 0
-            || n > self.profiles().get(key)?.max_cohort_jobs?
+            || n > self.profile(key)?.max_cohort_jobs?
         {
             return None;
         }
@@ -262,7 +262,7 @@ impl Policy {
         {
             return None;
         }
-        let p = self.learning.profiles.as_mut()?.get_mut(key)?;
+        let p = self.learning.profiles.get_mut(key)?;
         let e = self.learning.automatic.get_mut(key)?;
         let cap = p.max_cohort_jobs?;
         let context = context?;

@@ -231,7 +231,7 @@ impl Job {
             && self
                 .class
                 .as_ref()
-                .and_then(|c| policy.profiles().get(c))
+                .and_then(|c| policy.profile(c))
                 .zip(self.recorder.as_ref())
                 .is_some_and(|(profile, recorder)| {
                     recorder.exceeds_reservation(

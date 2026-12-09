@@ -223,6 +223,298 @@ struct Summary {
     admission_shortfalls: BTreeMap<String, ShortfallSummary>,
     successful_by_peak_gpu_children_ms: BTreeMap<usize, Vec<u64>>,
 }
+impl Summary {
+    fn observe_checkpoint(&mut self, saved: Option<bool>, write_us: Option<u64>) {
+        if let Some(saved) = saved {
+            self.adaptive_checkpoint_writes += 1;
+            self.adaptive_checkpoint_failures += u64::from(!saved);
+        }
+        self.adaptive_checkpoint_max_write_us = self.adaptive_checkpoint_max_write_us.max(write_us);
+    }
+    fn observe_broker(&mut self, r: &Record) {
+        let Some(e) = &r.broker_evidence else {
+            return;
+        };
+        if matches!(r.state.as_str(), "queued" | "running") {
+            return;
+        }
+
+        self.broker_evidence_runs += 1;
+        if let Some(basis) = &e.reservation_observation_basis {
+            *self
+                .reservation_observation_bases
+                .entry(basis.clone())
+                .or_default() += 1;
+        }
+        if let Some(report) = &e.engine_allocation {
+            self.engine_allocation_peaks
+                .push(report.peak_allocated_bytes);
+            if r.state == "succeeded"
+                && let Some(w) = &report.work
+                && w.valid()
+            {
+                self.engine_work_runs += 1;
+                self.engine_completed_requests = self
+                    .engine_completed_requests
+                    .saturating_add(w.completed_requests);
+                self.engine_input_tokens = self.engine_input_tokens.saturating_add(w.input_tokens);
+                self.engine_work_run_ms = self
+                    .engine_work_run_ms
+                    .saturating_add(r.run_ms.unwrap_or(0));
+            }
+            if let Some(t) = &report.command_timing {
+                let us = |ms: f64| (ms * 1000.0).round() as u64;
+                self.engine_command_counts.push(t.completed);
+                self.engine_encode_us.push(us(t.encode_ms));
+                self.engine_commit_us.push(us(t.commit_ms));
+                self.engine_host_wait_us.push(us(t.host_wait_ms));
+                if t.missing_gpu_times == 0 {
+                    self.engine_gpu_us.push(us(t.gpu_ms));
+                    self.engine_max_gpu_us.push(us(t.max_gpu_ms));
+                }
+            }
+        }
+        if let Some(bytes) = e.solo_host_gpu_growth_bytes {
+            self.solo_gpu_growth.push(bytes);
+        }
+        if let Some(event) = &e.automatic_scale {
+            *self
+                .automatic_scale_events
+                .entry(event.reason.clone())
+                .or_default() += 1;
+            self.observe_checkpoint(event.checkpoint_saved, event.checkpoint_write_us);
+        }
+        if let Some(event) = &e.automatic_learning {
+            *self
+                .automatic_learning_events
+                .entry(event.clone())
+                .or_default() += 1;
+        }
+        for (key, us) in &e.unknown_blocker_us {
+            let total = self.unknown_blocker_us.entry(key.clone()).or_default();
+            *total = total.saturating_add(*us);
+        }
+        if let Some(a) = &e.cohort_adaptation {
+            if let Some(reason) = &a.rejection_reason {
+                *self
+                    .cohort_adaptation_rejections
+                    .entry(reason.clone())
+                    .or_default() += 1;
+            }
+            *self
+                .cohort_adaptation_events
+                .entry(a.reason.clone())
+                .or_default() += 1;
+            self.observe_checkpoint(a.checkpoint_saved, a.checkpoint_write_us);
+        }
+        if let Some(a) = &e.memory_adaptation {
+            self.observe_checkpoint(a.checkpoint_saved, a.checkpoint_write_us);
+
+            *self
+                .memory_adaptation_events
+                .entry(a.reason.clone())
+                .or_default() += 1;
+        }
+        self.backfill_cache_vetoed_runs += u64::from(e.backfill_cache_vetoed);
+        if let Some(backfill) = &e.backfilled {
+            self.backfilled_runs += 1;
+            self.backfill_over_estimate_runs +=
+                u64::from(r.run_ms.is_some_and(|ms| ms > backfill.estimated_cost_ms));
+        }
+        if e.bypassed_by_jobs > 0 {
+            self.bypassed_runs += 1;
+            self.bypassed_by_jobs = self.bypassed_by_jobs.saturating_add(e.bypassed_by_jobs);
+        }
+        if let Some(credit) = e.live_reservation_credit_mib {
+            self.live_reservation_credit_runs += 1;
+            self.max_live_reservation_credit_mib =
+                self.max_live_reservation_credit_mib.max(Some(credit));
+        }
+        if let Some((class, mib)) = e.class.as_ref().zip(e.declared_peak_mib) {
+            self.reservations
+                .entry((class.clone(), mib))
+                .or_default()
+                .add(r.state == "succeeded", r.tree_footprint.as_ref(), mib);
+        }
+        for (reason, gap) in &e.admission_shortfalls {
+            let deficit = gap.deficit_mib();
+            let entry =
+                self.admission_shortfalls
+                    .entry(reason.clone())
+                    .or_insert(ShortfallSummary {
+                        jobs: 0,
+                        max_deficit_mib: deficit,
+                        worst: *gap,
+                    });
+            entry.jobs += 1;
+            if deficit > entry.max_deficit_mib {
+                entry.max_deficit_mib = deficit;
+                entry.worst = *gap;
+            }
+        }
+        for (reason, us) in &e.queue_reason_us {
+            let total = self
+                .broker_queue_reason_us
+                .entry(reason.clone())
+                .or_default();
+            *total = total.saturating_add(*us);
+        }
+        if r.state == "succeeded"
+            && let Some((n, ms)) = e.peak_gpu_children.zip(r.run_ms)
+        {
+            self.successful_by_peak_gpu_children_ms
+                .entry(n)
+                .or_default()
+                .push(ms);
+        }
+    }
+    fn observe(&mut self, r: &Record, kind: Option<&str>) {
+        self.observe_broker(r);
+        match r.state.as_str() {
+            "queued" | "running" => {
+                self.unfinished += 1;
+                match kind {
+                    Some("active") => self.active += 1,
+                    Some("orphaned") => self.orphaned += 1,
+                    _ => self.unknown_unfinished += 1,
+                }
+                return;
+            }
+            "busy" => {
+                self.busy += 1;
+                if let Some(q) = r.queue_ms {
+                    self.busy_queue_ms.push(q);
+                }
+                return;
+            }
+            "succeeded" => {
+                self.succeeded += 1;
+                if let Some(p) = r
+                    .broker_evidence
+                    .as_ref()
+                    .and_then(|e| e.cache_at_start.as_ref())
+                {
+                    self.cache.add(p, r.run_ms);
+                }
+                if let Some(t) = &r.tree_footprint {
+                    self.tree_observed_runs += 1;
+                    self.work.add(t, r.run_ms);
+                    self.tree_samples += t.samples;
+                    self.tree_incomplete_samples += t.incomplete_samples;
+                    self.tree_max_processes = self.tree_max_processes.max(t.max_processes);
+                    self.tree_total_sample_us =
+                        self.tree_total_sample_us.saturating_add(t.total_sample_us);
+                    self.tree_max_sample_us = self.tree_max_sample_us.max(t.max_sample_us);
+                    if let Some(v) = t.peak_sampled_sum_bytes {
+                        self.tree_peak_sums.push(v);
+                    }
+                    if let Some(v) = t.largest_observed_lifetime_peak_bytes {
+                        self.tree_largest_peaks.push(v);
+                    }
+                }
+                if let Some(peak) = r.observed_child_peak_footprint_bytes {
+                    self.successful_observed_child_peak_footprint_bytes
+                        .push(peak);
+                    self.successful_child_footprint_samples += r.child_footprint_samples;
+                }
+                if let Some(rss) = r.child_peak_rss_bytes {
+                    self.successful_peak_rss_bytes.push(rss);
+                }
+                if let Some(free) = r.at_start.as_ref().and_then(|a| a.memory_free_bytes) {
+                    self.successful_start_free_bytes.push(free);
+                }
+                if let Some(a) = &r.during_run {
+                    if let Some(free) = a.min_free_memory_bytes {
+                        self.successful_free_observed_runs += 1;
+                        self.successful_min_free_bytes =
+                            Some(self.successful_min_free_bytes.map_or(free, |m| m.min(free)));
+                    }
+                    if let Some(p) = a.max_pressure_raw {
+                        self.successful_pressure_samples += 1;
+                        if p > 1 {
+                            self.successful_pressure_events += 1;
+                        }
+                    }
+                    if let Some((first, max)) = a.first_swapout_pages.zip(a.max_swapout_pages) {
+                        self.successful_swapout_observed_runs += 1;
+                        self.successful_max_swapout_growth_pages = self
+                            .successful_max_swapout_growth_pages
+                            .max(Some(max.saturating_sub(first)));
+                    }
+                    if let Some((first, max)) = a.first_swap_bytes.zip(a.max_swap_bytes) {
+                        self.successful_swap_samples += 1;
+                        self.successful_max_swap_growth_bytes = self
+                            .successful_max_swap_growth_bytes
+                            .max(Some(max.saturating_sub(first)));
+                    }
+                }
+                if let Some((q, t)) = r.queue_ms.zip(r.run_ms) {
+                    self.successful_total_ms.push(q.saturating_add(t));
+                }
+                if let Some(t) = r.run_ms {
+                    self.successful_run_ms.push(t);
+                    let start_gpu = r
+                        .at_start
+                        .as_ref()
+                        .and_then(|a| a.gpu_busy_pct)
+                        .filter(|&v| v <= 100);
+                    if let Some(v) = start_gpu {
+                        self.successful_start_gpu_samples += 1;
+                        self.successful_start_gpu_sum += v;
+                    }
+                    let band = match start_gpu {
+                        Some(0..=20) => 0,
+                        Some(80..=100) => 2,
+                        Some(_) => 1,
+                        None => 3,
+                    };
+                    self.successful_by_start_gpu_ms[band].push(t);
+                }
+            }
+            "cancelled" => {
+                self.cancelled += 1;
+                if let Some(q) = r.queue_ms {
+                    self.cancelled_queue_ms.push(q);
+                }
+            }
+            _ => self.failed += 1,
+        }
+        self.completed += 1;
+        if let Some(q) = r.queue_ms {
+            self.queue_ms.push(q);
+            self.total_queue_ms = self.total_queue_ms.saturating_add(q);
+        }
+        if let Some(t) = r.run_ms {
+            self.run_ms.push(t);
+            self.total_run_ms = self.total_run_ms.saturating_add(t);
+        }
+        self.max_child_peak_rss_bytes = self.max_child_peak_rss_bytes.max(r.child_peak_rss_bytes);
+        if let Some(a) = &r.during_run {
+            self.max_system_gpu_allocated_bytes = self
+                .max_system_gpu_allocated_bytes
+                .max(a.max_gpu_allocated_bytes);
+            self.max_system_gpu_tiler_busy_pct = self
+                .max_system_gpu_tiler_busy_pct
+                .max(a.max_gpu_tiler_busy_pct);
+            self.max_system_gpu_renderer_busy_pct = self
+                .max_system_gpu_renderer_busy_pct
+                .max(a.max_gpu_renderer_busy_pct);
+            self.max_system_pressure_raw = self.max_system_pressure_raw.max(a.max_pressure_raw);
+            if a.max_pressure_raw.is_some_and(|v| v > 1) {
+                self.pressure_events += 1;
+            }
+            self.max_swap_growth_bytes = self.max_swap_growth_bytes.max(
+                a.first_swap_bytes
+                    .zip(a.max_swap_bytes)
+                    .map(|(first, max)| max.saturating_sub(first)),
+            );
+            self.gpu_samples = self.gpu_samples.saturating_add(a.gpu_samples);
+            self.gpu_sum = self.gpu_sum.saturating_add(a.gpu_busy_sum);
+            self.cpu_samples = self.cpu_samples.saturating_add(a.cpu_samples);
+            self.cpu_sum += a.cpu_busy_sum_pct;
+        }
+    }
+}
 fn quantiles(v: &mut [u64]) -> (Option<u64>, Option<u64>) {
     let median = crate::statistics::median(v);
     (median, median.map(|_| v[(v.len() * 95).div_ceil(100) - 1]))
@@ -262,7 +554,7 @@ pub fn report(root: &Path, since_hours: Option<u64>) -> io::Result<()> {
             }
             crate::storage::read_json(file, crate::storage::HISTORY_JSON_LIMIT)
         })();
-        let Ok(r) = parsed else {
+        let Ok(mut r) = parsed else {
             unreadable += 1;
             continue;
         };
@@ -283,302 +575,78 @@ pub fn report(root: &Path, since_hours: Option<u64>) -> io::Result<()> {
         };
         let s = groups
             .entry((
-                r.label,
-                r.resource,
-                r.source,
-                r.runtime_version,
-                r.runtime_revision,
+                std::mem::take(&mut r.label),
+                std::mem::take(&mut r.resource),
+                std::mem::take(&mut r.source),
+                std::mem::take(&mut r.runtime_version),
+                std::mem::take(&mut r.runtime_revision),
             ))
             .or_default();
-        if !matches!(r.state.as_str(), "queued" | "running")
-            && let Some(e) = &r.broker_evidence
-        {
-            s.broker_evidence_runs += 1;
-            if let Some(basis) = &e.reservation_observation_basis {
-                *s.reservation_observation_bases
-                    .entry(basis.clone())
-                    .or_default() += 1;
-            }
-            if let Some(report) = &e.engine_allocation {
-                s.engine_allocation_peaks.push(report.peak_allocated_bytes);
-                if r.state == "succeeded"
-                    && let Some(w) = &report.work
-                    && w.valid()
-                {
-                    s.engine_work_runs += 1;
-                    s.engine_completed_requests = s
-                        .engine_completed_requests
-                        .saturating_add(w.completed_requests);
-                    s.engine_input_tokens = s.engine_input_tokens.saturating_add(w.input_tokens);
-                    s.engine_work_run_ms =
-                        s.engine_work_run_ms.saturating_add(r.run_ms.unwrap_or(0));
-                }
-                if let Some(t) = &report.command_timing {
-                    let us = |ms: f64| (ms * 1000.0).round() as u64;
-                    s.engine_command_counts.push(t.completed);
-                    s.engine_encode_us.push(us(t.encode_ms));
-                    s.engine_commit_us.push(us(t.commit_ms));
-                    s.engine_host_wait_us.push(us(t.host_wait_ms));
-                    if t.missing_gpu_times == 0 {
-                        s.engine_gpu_us.push(us(t.gpu_ms));
-                        s.engine_max_gpu_us.push(us(t.max_gpu_ms));
-                    }
-                }
-            }
-            if let Some(bytes) = e.solo_host_gpu_growth_bytes {
-                s.solo_gpu_growth.push(bytes);
-            }
-            if let Some(event) = &e.automatic_scale {
-                *s.automatic_scale_events
-                    .entry(event.reason.clone())
-                    .or_default() += 1;
-                if let Some(saved) = event.checkpoint_saved {
-                    s.adaptive_checkpoint_writes += 1;
-                    s.adaptive_checkpoint_failures += u64::from(!saved);
-                }
-                s.adaptive_checkpoint_max_write_us = s
-                    .adaptive_checkpoint_max_write_us
-                    .max(event.checkpoint_write_us);
-            }
-            if let Some(event) = &e.automatic_learning {
-                *s.automatic_learning_events
-                    .entry(event.clone())
-                    .or_default() += 1;
-            }
-            for (key, us) in &e.unknown_blocker_us {
-                let total = s.unknown_blocker_us.entry(key.clone()).or_default();
-                *total = total.saturating_add(*us);
-            }
-            if let Some(a) = &e.cohort_adaptation {
-                if let Some(reason) = &a.rejection_reason {
-                    *s.cohort_adaptation_rejections
-                        .entry(reason.clone())
-                        .or_default() += 1;
-                }
-                *s.cohort_adaptation_events
-                    .entry(a.reason.clone())
-                    .or_default() += 1;
-                if let Some(saved) = a.checkpoint_saved {
-                    s.adaptive_checkpoint_writes += 1;
-                    s.adaptive_checkpoint_failures += u64::from(!saved);
-                }
-                s.adaptive_checkpoint_max_write_us = s
-                    .adaptive_checkpoint_max_write_us
-                    .max(a.checkpoint_write_us);
-            }
-            if let Some(a) = &e.memory_adaptation {
-                if let Some(saved) = a.checkpoint_saved {
-                    s.adaptive_checkpoint_writes += 1;
-                    s.adaptive_checkpoint_failures += u64::from(!saved);
-                }
-                s.adaptive_checkpoint_max_write_us = s
-                    .adaptive_checkpoint_max_write_us
-                    .max(a.checkpoint_write_us);
-
-                *s.memory_adaptation_events
-                    .entry(a.reason.clone())
-                    .or_default() += 1;
-            }
-            s.backfill_cache_vetoed_runs += u64::from(e.backfill_cache_vetoed);
-            if let Some(backfill) = &e.backfilled {
-                s.backfilled_runs += 1;
-                s.backfill_over_estimate_runs +=
-                    u64::from(r.run_ms.is_some_and(|ms| ms > backfill.estimated_cost_ms));
-            }
-            if e.bypassed_by_jobs > 0 {
-                s.bypassed_runs += 1;
-                s.bypassed_by_jobs = s.bypassed_by_jobs.saturating_add(e.bypassed_by_jobs);
-            }
-            if let Some(credit) = e.live_reservation_credit_mib {
-                s.live_reservation_credit_runs += 1;
-                s.max_live_reservation_credit_mib =
-                    s.max_live_reservation_credit_mib.max(Some(credit));
-            }
-            if let Some((class, mib)) = e.class.as_ref().zip(e.declared_peak_mib) {
-                s.reservations.entry((class.clone(), mib)).or_default().add(
-                    r.state == "succeeded",
-                    r.tree_footprint.as_ref(),
-                    mib,
-                );
-            }
-            for (reason, gap) in &e.admission_shortfalls {
-                let deficit = gap.deficit_mib();
-                let entry =
-                    s.admission_shortfalls
-                        .entry(reason.clone())
-                        .or_insert(ShortfallSummary {
-                            jobs: 0,
-                            max_deficit_mib: deficit,
-                            worst: *gap,
-                        });
-                entry.jobs += 1;
-                if deficit > entry.max_deficit_mib {
-                    entry.max_deficit_mib = deficit;
-                    entry.worst = *gap;
-                }
-            }
-            for (reason, us) in &e.queue_reason_us {
-                let total = s.broker_queue_reason_us.entry(reason.clone()).or_default();
-                *total = total.saturating_add(*us);
-            }
-            if r.state == "succeeded"
-                && let Some((n, ms)) = e.peak_gpu_children.zip(r.run_ms)
-            {
-                s.successful_by_peak_gpu_children_ms
-                    .entry(n)
-                    .or_default()
-                    .push(ms);
-            }
-        }
-        match r.state.as_str() {
-            "queued" | "running" => {
-                s.unfinished += 1;
-                match kind {
-                    Some("active") => s.active += 1,
-                    Some("orphaned") => s.orphaned += 1,
-                    _ => s.unknown_unfinished += 1,
-                }
-                continue;
-            }
-            "busy" => {
-                s.busy += 1;
-                if let Some(q) = r.queue_ms {
-                    s.busy_queue_ms.push(q);
-                }
-                continue;
-            }
-            "succeeded" => {
-                s.succeeded += 1;
-                if let Some(p) = r
-                    .broker_evidence
-                    .as_ref()
-                    .and_then(|e| e.cache_at_start.as_ref())
-                {
-                    s.cache.add(p, r.run_ms);
-                }
-                if let Some(t) = &r.tree_footprint {
-                    s.tree_observed_runs += 1;
-                    s.work.add(t, r.run_ms);
-                    s.tree_samples += t.samples;
-                    s.tree_incomplete_samples += t.incomplete_samples;
-                    s.tree_max_processes = s.tree_max_processes.max(t.max_processes);
-                    s.tree_total_sample_us =
-                        s.tree_total_sample_us.saturating_add(t.total_sample_us);
-                    s.tree_max_sample_us = s.tree_max_sample_us.max(t.max_sample_us);
-                    if let Some(v) = t.peak_sampled_sum_bytes {
-                        s.tree_peak_sums.push(v);
-                    }
-                    if let Some(v) = t.largest_observed_lifetime_peak_bytes {
-                        s.tree_largest_peaks.push(v);
-                    }
-                }
-                if let Some(peak) = r.observed_child_peak_footprint_bytes {
-                    s.successful_observed_child_peak_footprint_bytes.push(peak);
-                    s.successful_child_footprint_samples += r.child_footprint_samples;
-                }
-                if let Some(rss) = r.child_peak_rss_bytes {
-                    s.successful_peak_rss_bytes.push(rss);
-                }
-                if let Some(free) = r.at_start.as_ref().and_then(|a| a.memory_free_bytes) {
-                    s.successful_start_free_bytes.push(free);
-                }
-                if let Some(a) = &r.during_run {
-                    if let Some(free) = a.min_free_memory_bytes {
-                        s.successful_free_observed_runs += 1;
-                        s.successful_min_free_bytes =
-                            Some(s.successful_min_free_bytes.map_or(free, |m| m.min(free)));
-                    }
-                    if let Some(p) = a.max_pressure_raw {
-                        s.successful_pressure_samples += 1;
-                        if p > 1 {
-                            s.successful_pressure_events += 1;
-                        }
-                    }
-                    if let Some((first, max)) = a.first_swapout_pages.zip(a.max_swapout_pages) {
-                        s.successful_swapout_observed_runs += 1;
-                        s.successful_max_swapout_growth_pages = s
-                            .successful_max_swapout_growth_pages
-                            .max(Some(max.saturating_sub(first)));
-                    }
-                    if let Some((first, max)) = a.first_swap_bytes.zip(a.max_swap_bytes) {
-                        s.successful_swap_samples += 1;
-                        s.successful_max_swap_growth_bytes = s
-                            .successful_max_swap_growth_bytes
-                            .max(Some(max.saturating_sub(first)));
-                    }
-                }
-                if let Some((q, t)) = r.queue_ms.zip(r.run_ms) {
-                    s.successful_total_ms.push(q.saturating_add(t));
-                }
-                if let Some(t) = r.run_ms {
-                    s.successful_run_ms.push(t);
-                    let start_gpu = r
-                        .at_start
-                        .as_ref()
-                        .and_then(|a| a.gpu_busy_pct)
-                        .filter(|&v| v <= 100);
-                    if let Some(v) = start_gpu {
-                        s.successful_start_gpu_samples += 1;
-                        s.successful_start_gpu_sum += v;
-                    }
-                    let band = match start_gpu {
-                        Some(0..=20) => 0,
-                        Some(80..=100) => 2,
-                        Some(_) => 1,
-                        None => 3,
-                    };
-                    s.successful_by_start_gpu_ms[band].push(t);
-                }
-            }
-            "cancelled" => {
-                s.cancelled += 1;
-                if let Some(q) = r.queue_ms {
-                    s.cancelled_queue_ms.push(q);
-                }
-            }
-            _ => s.failed += 1,
-        }
-        s.completed += 1;
-        if let Some(q) = r.queue_ms {
-            s.queue_ms.push(q);
-            s.total_queue_ms = s.total_queue_ms.saturating_add(q);
-        }
-        if let Some(t) = r.run_ms {
-            s.run_ms.push(t);
-            s.total_run_ms = s.total_run_ms.saturating_add(t);
-        }
-        s.max_child_peak_rss_bytes = s.max_child_peak_rss_bytes.max(r.child_peak_rss_bytes);
-        if let Some(a) = r.during_run {
-            s.max_system_gpu_allocated_bytes = s
-                .max_system_gpu_allocated_bytes
-                .max(a.max_gpu_allocated_bytes);
-            s.max_system_gpu_tiler_busy_pct = s
-                .max_system_gpu_tiler_busy_pct
-                .max(a.max_gpu_tiler_busy_pct);
-            s.max_system_gpu_renderer_busy_pct = s
-                .max_system_gpu_renderer_busy_pct
-                .max(a.max_gpu_renderer_busy_pct);
-            s.max_system_pressure_raw = s.max_system_pressure_raw.max(a.max_pressure_raw);
-            if a.max_pressure_raw.is_some_and(|v| v > 1) {
-                s.pressure_events += 1;
-            }
-            s.max_swap_growth_bytes = s.max_swap_growth_bytes.max(
-                a.first_swap_bytes
-                    .zip(a.max_swap_bytes)
-                    .map(|(first, max)| max.saturating_sub(first)),
-            );
-            s.gpu_samples = s.gpu_samples.saturating_add(a.gpu_samples);
-            s.gpu_sum = s.gpu_sum.saturating_add(a.gpu_busy_sum);
-            s.cpu_samples = s.cpu_samples.saturating_add(a.cpu_samples);
-            s.cpu_sum += a.cpu_busy_sum_pct;
-        }
+        s.observe(&r, kind);
     }
-    let rows: Vec<_> = groups.into_iter().map(|((label, resource, source, runtime_version, runtime_revision), mut s)| {
+    let mut queue_reasons = BTreeMap::<String, u64>::new();
+    let mut unknown_blockers = BTreeMap::<String, u64>::new();
+    let mut observed = 0u64;
+    let mut total_queue = 0u64;
+    let mut pressure_runs = 0u64;
+    let mut risk_groups = Vec::new();
+    let mut reservation_exceeded_groups = Vec::new();
+    let mut top_wait_groups = Vec::new();
+    let mut rows = Vec::with_capacity(groups.len());
+    for ((label, resource, source, runtime_version, runtime_revision), mut s) in groups {
+        observed += s.broker_evidence_runs;
+        total_queue = total_queue.saturating_add(s.total_queue_ms);
+        pressure_runs += s.successful_pressure_events;
+        for (key, us) in &s.unknown_blocker_us {
+            let total = unknown_blockers.entry(key.clone()).or_default();
+            *total = total.saturating_add(*us);
+        }
+        for (reason, us) in &s.broker_queue_reason_us {
+            let total = queue_reasons.entry(reason.clone()).or_default();
+            *total = total.saturating_add(*us);
+        }
+        for ((class, mib), evidence) in &s.reservations {
+            if evidence.successful_exceeded_runs > 0 || evidence.unsuccessful_exceeded_runs > 0 {
+                reservation_exceeded_groups.push(serde_json::json!({
+                    "label": label, "runtime_revision": runtime_revision,
+                    "reservation": {"class":class,"declared_peak_mib":mib,"evidence":evidence}
+                }));
+            }
+        }
+        if s.successful_pressure_events > 0
+            || s.successful_max_swap_growth_bytes.unwrap_or(0) > 0
+            || s.successful_max_swapout_growth_pages.unwrap_or(0) > 0
+        {
+            risk_groups.push(serde_json::json!({
+                "label":label,"source":source,"runtime_revision":runtime_revision,
+                "successful_pressure_events":s.successful_pressure_events,
+                "successful_max_swap_growth_bytes":s.successful_max_swap_growth_bytes,
+                "successful_max_swapout_growth_pages":s.successful_max_swapout_growth_pages
+            }));
+        }
+        if s.total_queue_ms > 0 {
+            // Stable order for ties; keep only five actual candidates.
+            let i = top_wait_groups.partition_point(|(ms, _)| *ms >= s.total_queue_ms);
+            if i < 5 {
+                top_wait_groups.insert(
+                    i,
+                    (
+                        s.total_queue_ms,
+                        serde_json::json!({
+                            "label":label,"source":source,"runtime_revision":runtime_revision,
+                            "total_queue_ms":s.total_queue_ms,"completed":s.completed
+                        }),
+                    ),
+                );
+                top_wait_groups.truncate(5);
+            }
+        }
         let (median_queue, p95_queue) = quantiles(&mut s.queue_ms);
         let (median_run, p95_run) = quantiles(&mut s.run_ms);
         let (successful_median, successful_p95) = quantiles(&mut s.successful_run_ms);
         let (rss_median, rss_p95) = quantiles(&mut s.successful_peak_rss_bytes);
-        let (footprint_median, footprint_p95) = quantiles(&mut s.successful_observed_child_peak_footprint_bytes);
+        let (footprint_median, footprint_p95) =
+            quantiles(&mut s.successful_observed_child_peak_footprint_bytes);
         let (free_median, _) = quantiles(&mut s.successful_start_free_bytes);
         let mut row = serde_json::json!({
             "label": label, "resource": resource, "source": source, "runtime_version": runtime_version, "runtime_revision": runtime_revision,
@@ -702,79 +770,9 @@ pub fn report(root: &Path, since_hours: Option<u64>) -> io::Result<()> {
         if let (Some(row), serde_json::Value::Object(evidence)) = (row.as_object_mut(), evidence) {
             row.extend(evidence);
         }
-        row
-    }).collect();
-    let mut queue_reasons = BTreeMap::<String, u64>::new();
-    let mut unknown_blockers = BTreeMap::<String, u64>::new();
-    let mut observed = 0u64;
-    let mut total_queue = 0u64;
-    let mut pressure_runs = 0u64;
-    let mut risk_groups = Vec::new();
-    let mut reservation_exceeded_groups = Vec::new();
-    for row in &rows {
-        if let Some(blockers) = row["broker_evidence"]["unknown_blocker_us"].as_object() {
-            for (key, us) in blockers {
-                let total = unknown_blockers.entry(key.clone()).or_default();
-                *total = total.saturating_add(us.as_u64().unwrap_or(0));
-            }
-        }
-        observed += row["broker_evidence"]["observed_runs"]
-            .as_u64()
-            .unwrap_or(0);
-        total_queue = total_queue.saturating_add(row["total_queue_ms"].as_u64().unwrap_or(0));
-        pressure_runs += row["successful_pressure_events"].as_u64().unwrap_or(0);
-        if let Some(reasons) = row["broker_evidence"]["queue_reason_us"].as_object() {
-            for (reason, us) in reasons {
-                let total = queue_reasons.entry(reason.clone()).or_default();
-                *total = total.saturating_add(us.as_u64().unwrap_or(0));
-            }
-        }
-        if let Some(reservations) = row["broker_evidence"]["reservations"].as_array() {
-            for reservation in reservations {
-                let evidence = &reservation["evidence"];
-                if evidence["successful_exceeded_runs"].as_u64().unwrap_or(0) > 0
-                    || evidence["unsuccessful_exceeded_runs"].as_u64().unwrap_or(0) > 0
-                {
-                    reservation_exceeded_groups.push(serde_json::json!({
-                        "label": row["label"], "runtime_revision": row["runtime_revision"],
-                        "reservation": reservation
-                    }));
-                }
-            }
-        }
-        if row["successful_pressure_events"].as_u64().unwrap_or(0) > 0
-            || row["successful_max_swap_growth_bytes"]
-                .as_u64()
-                .unwrap_or(0)
-                > 0
-            || row["successful_max_swapout_growth_pages"]
-                .as_u64()
-                .unwrap_or(0)
-                > 0
-        {
-            risk_groups.push(serde_json::json!({
-                "label":row["label"],"source":row["source"],"runtime_revision":row["runtime_revision"],
-                "successful_pressure_events":row["successful_pressure_events"],
-                "successful_max_swap_growth_bytes":row["successful_max_swap_growth_bytes"],
-                "successful_max_swapout_growth_pages":row["successful_max_swapout_growth_pages"]
-            }));
-        }
+        rows.push(row);
     }
-    let mut wait_groups: Vec<_> = rows
-        .iter()
-        .filter(|r| r["total_queue_ms"].as_u64().unwrap_or(0) > 0)
-        .collect();
-    wait_groups.sort_by_key(|r| std::cmp::Reverse(r["total_queue_ms"].as_u64().unwrap_or(0)));
-    let top_wait_groups: Vec<_> = wait_groups
-        .into_iter()
-        .take(5)
-        .map(|r| {
-            serde_json::json!({
-                "label":r["label"],"source":r["source"],"runtime_revision":r["runtime_revision"],
-                "total_queue_ms":r["total_queue_ms"],"completed":r["completed"]
-            })
-        })
-        .collect();
+    let top_wait_groups: Vec<_> = top_wait_groups.into_iter().map(|(_, row)| row).collect();
     let attributed = unknown_blockers
         .values()
         .fold(0u64, |a, b| a.saturating_add(*b));
@@ -792,11 +790,27 @@ pub fn report(root: &Path, since_hours: Option<u64>) -> io::Result<()> {
         "profile_calibration": calibration.summarize(),
         "interference": interference.summarize()
     });
-    println!(
-        "{}",
-        serde_json::to_string_pretty(
-            &serde_json::json!({"groups":rows,"unreadable_records":unreadable,"since_hours":since_hours,"insights":insights})
-        )?
-    );
+    #[derive(Serialize)]
+    struct Report {
+        groups: Vec<serde_json::Value>,
+        unreadable_records: u64,
+        since_hours: Option<u64>,
+        insights: serde_json::Value,
+    }
+    // The rows already own their JSON. Do not clone them into another Value
+    // or allocate the entire pretty-printed report as a single string.
+    use std::io::Write;
+    let mut out = io::BufWriter::new(io::stdout().lock());
+    serde_json::to_writer_pretty(
+        &mut out,
+        &Report {
+            groups: rows,
+            unreadable_records: unreadable,
+            since_hours,
+            insights,
+        },
+    )?;
+    writeln!(out)?;
+    out.flush()?;
     Ok(())
 }
