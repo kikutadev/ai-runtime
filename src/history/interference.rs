@@ -1,9 +1,9 @@
 //! Reconstruct isolated cohorts from existing broker records.
 //! Wall clocks are checked against the per-job monotonic duration; these
 //! measurements are observational, not a causal interference estimate.
-use super::{Record, calibration::clean_memory, valid_label};
+use super::{Record, calibration::clean_memory, read_band, valid_label};
 mod context;
-use context::{ContextEvidence, ContextKey, ContextReport, contextual_reports, read_band};
+use context::{ContextEvidence, ContextKey, ContextReport, contextual_reports};
 use serde::Serialize;
 use std::collections::BTreeMap;
 

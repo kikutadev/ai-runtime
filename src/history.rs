@@ -299,6 +299,29 @@ impl TreeEvidence {
             .max(self.largest_observed_lifetime_peak_bytes)
     }
 }
+fn read_band(r: &Record) -> u8 {
+    let Some(t) = r.tree_footprint.as_ref() else {
+        return 3;
+    };
+    let Some(w) = t.sampled_work else {
+        return 3;
+    };
+    if t.incomplete_samples != 0
+        || t.work_samples < 3
+        || !t
+            .last_work_sample_run_ms
+            .zip(r.run_ms)
+            .is_some_and(|(last, run)| last <= run && run - last <= 250)
+    {
+        return 3;
+    }
+    match w.disk_read_bytes {
+        0 => 0,
+        1..=67_108_863 => 1,
+        _ => 2,
+    }
+}
+
 fn exceeds_reservation(peak_bytes: u64, declared_mib: u64) -> bool {
     peak_bytes > declared_mib.saturating_mul(1024 * 1024)
 }
@@ -759,6 +782,7 @@ impl Recorder {
             let complete = state == "succeeded"
                 && tree.is_some_and(|t| t.samples >= 3 && t.incomplete_samples == 0);
             let clean_solo = complete && evidence.peak_gpu_children == Some(1);
+            let io_band = read_band(&self.record);
             // Host allocation growth is meaningful as a conservative
             // floor only when this was the sole broker GPU job.
             let solo_gpu_growth = (evidence.peak_gpu_children == Some(1))
@@ -800,7 +824,10 @@ impl Recorder {
                         clean_solo && clean == Some(true),
                         measured,
                         self.record.run_ms,
-                        self.record.at_start.as_ref().and_then(|s| s.gpu_busy_pct),
+                        crate::planner::scale_context(
+                            self.record.at_start.as_ref().and_then(|s| s.gpu_busy_pct),
+                            io_band,
+                        ),
                     )
                     .map(str::to_owned);
             }
@@ -823,6 +850,18 @@ impl Recorder {
                 clean_solo,
                 evidence.declared_peak_mib,
             );
+            let shrink = policy.requalify_attributed_reservation(
+                evidence.class.as_deref(),
+                (clean_solo
+                    && clean == Some(true)
+                    && basis == "engine_and_tree"
+                    && evidence.memory_adaptation.is_none())
+                .then_some(measured)
+                .flatten(),
+            );
+            if evidence.memory_adaptation.is_none() {
+                evidence.memory_adaptation = shrink;
+            }
             let qualified = complete
                 && clean == Some(true)
                 && adaptive_peak
@@ -835,8 +874,13 @@ impl Recorder {
             ) && let Some(key) = evidence.class.as_deref()
                 && policy.automatic.contains_key(key)
             {
-                evidence.automatic_scale =
-                    policy.observe_auto_service(key, n, wall, qualified, gpu_pct);
+                evidence.automatic_scale = policy.observe_auto_service(
+                    key,
+                    n,
+                    wall,
+                    qualified,
+                    crate::planner::scale_context(gpu_pct, io_band),
+                );
             }
             evidence.cohort_adaptation = cohort.finish(
                 policy,

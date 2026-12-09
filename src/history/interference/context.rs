@@ -1,5 +1,5 @@
 //! Bounded, context-specific candidate performance references.
-use super::{Record, SoloKey, band_name, median_optional};
+use super::{SoloKey, band_name, median_optional};
 use serde::Serialize;
 use std::collections::BTreeMap;
 
@@ -39,29 +39,6 @@ pub(super) struct ContextReport {
     observed_jobs_per_second: Option<f64>,
     throughput_ratio_vs_best_smaller: Option<f64>,
     best_smaller_concurrency: Option<usize>,
-}
-
-pub(super) fn read_band(r: &Record) -> u8 {
-    let Some(t) = r.tree_footprint.as_ref() else {
-        return 3;
-    };
-    let Some(w) = t.sampled_work else {
-        return 3;
-    };
-    if t.incomplete_samples != 0
-        || t.work_samples < 3
-        || !t
-            .last_work_sample_run_ms
-            .zip(r.run_ms)
-            .is_some_and(|(last, run)| last <= run && run - last <= 250)
-    {
-        return 3;
-    }
-    match w.disk_read_bytes {
-        0 => 0,
-        1..=67_108_863 => 1,
-        _ => 2,
-    }
 }
 
 pub(super) fn contextual_reports(

@@ -257,9 +257,9 @@ impl Policy {
                     return Err(invalid("too many automatic profiles"));
                 }
                 for (key, mut auto) in saved.automatic {
-                    if auto.evidence.rate_model == 0 {
+                    if auto.evidence.rate_model < 2 {
                         auto.evidence.bands.clear();
-                        auto.evidence.rate_model = 1;
+                        auto.evidence.rate_model = 2;
                     }
                     if !key.starts_with("auto-")
                         || !crate::history::valid_label(&key)
@@ -267,12 +267,12 @@ impl Policy {
                         || !(1..=2).contains(&auto.evidence.clean_solos)
                         || auto.evidence.peak_bytes == 0
                         || auto.evidence.solo_ms == 0
-                        || auto.evidence.rate_model != 1
+                        || auto.evidence.rate_model != 2
                         || auto
                             .evidence
                             .bands
                             .iter()
-                            .any(|(b, v)| *b > 4 || !v.valid(p.max_gpu_jobs))
+                            .any(|(b, v)| *b > 19 || !v.valid(p.max_gpu_jobs))
                         || p.profiles.contains_key(&key)
                     {
                         return Err(invalid("invalid automatic checkpoint"));
@@ -523,6 +523,65 @@ impl Policy {
         })
     }
 
+    /// Requalify only after three complete, attributed solo observations.
+    /// No live GPU peer is affected and the initial 2x margin is retained.
+    pub(crate) fn requalify_attributed_reservation(
+        &mut self,
+        class: Option<&str>,
+        peak: Option<u64>,
+    ) -> Option<MemoryAdaptation> {
+        let class = class?;
+        let e = self.automatic.get_mut(class)?;
+        let p = self.profiles.get_mut(class)?;
+        let recovery = self.recovery.get_mut(class);
+        let unfunded = recovery.as_ref().is_some_and(|r| r.unfunded);
+        let Some(peak) = peak
+            .filter(|b| *b > 0 && trial_reservation_mib(*b) <= self.memory_budget_mib)
+            .filter(|_| {
+                !self.drain_after_risk && !self.checkpoint_error && (recovery.is_none() || unfunded)
+            })
+        else {
+            e.requalification_peaks.clear();
+            return None;
+        };
+        let cap = p.max_cohort_jobs.unwrap_or(1);
+        if !unfunded && trial_reservation_mib(peak) >= p.peak_mib {
+            e.requalification_peaks.clear();
+            return None;
+        }
+        e.requalification_peaks.push(peak);
+        if e.requalification_peaks.len() < 3 {
+            return None;
+        }
+        let peak = e.requalification_peaks.drain(..).max()?;
+        let previous = p.peak_mib;
+        let target = trial_reservation_mib(peak);
+        if unfunded {
+            let r = recovery?;
+            r.unfunded = false;
+            r.clean_solos = 0;
+        }
+        p.peak_mib = target;
+        Some(MemoryAdaptation {
+            reason: if unfunded {
+                "attributed_requalification"
+            } else {
+                "attributed_reservation_reduced"
+            }
+            .into(),
+            observed_peak_bytes: Some(peak),
+            clean_memory: Some(true),
+            peak_mib_before: Some(previous),
+            peak_mib_after: Some(target),
+            cohort_limit_before: Some(cap),
+            cohort_limit_after: Some(cap),
+            clean_solos: 3,
+            reservation_unfunded: false,
+            checkpoint_saved: None,
+            checkpoint_write_us: None,
+        })
+    }
+
     /// Completion-driven feedback. Host-wide pressure is a conservative
     /// signal, not proof this class caused it. No new sampler or history scan.
     pub(crate) fn observe_memory(
@@ -745,6 +804,65 @@ mod tests {
             c.service(first, Some(3), done + std::time::Duration::from_secs(1))
                 .is_none()
         );
+    }
+
+    #[test]
+    fn attributed_requalification_requires_three_clean_solos() {
+        let mut p:Policy=serde_json::from_value(serde_json::json!({"admission":"memory_first","adaptive_memory":true,"max_gpu_jobs":4,"memory_budget_mib":2048})).unwrap();
+        for _ in 0..2 {
+            p.discover(
+                "auto-a",
+                "a",
+                true,
+                Some(512 * 1048576),
+                Some(1000),
+                Some(0),
+            );
+        }
+        for _ in 0..2 {
+            assert!(
+                p.requalify_attributed_reservation(Some("auto-a"), Some(200 * 1048576))
+                    .is_none()
+            );
+        }
+        assert!(
+            p.requalify_attributed_reservation(Some("auto-a"), None)
+                .is_none()
+        );
+        assert_eq!(p.profiles["auto-a"].peak_mib, 1024);
+        for b in [200, 220] {
+            assert!(
+                p.requalify_attributed_reservation(Some("auto-a"), Some(b * 1048576))
+                    .is_none()
+            );
+        }
+        let event = p
+            .requalify_attributed_reservation(Some("auto-a"), Some(210 * 1048576))
+            .unwrap();
+        assert_eq!(event.reason, "attributed_reservation_reduced");
+        assert_eq!(p.profiles["auto-a"].peak_mib, 512);
+        assert_eq!(p.profiles["auto-a"].max_cohort_jobs, Some(2));
+        p.observe_memory(
+            Some("auto-a"),
+            Some(2048 * 1048576),
+            Some(false),
+            false,
+            Some(512),
+        );
+        p.drain_after_risk = false;
+        assert!(p.recovery["auto-a"].unfunded);
+        for _ in 0..2 {
+            assert!(
+                p.requalify_attributed_reservation(Some("auto-a"), Some(220 * 1048576))
+                    .is_none()
+            );
+        }
+        let event = p
+            .requalify_attributed_reservation(Some("auto-a"), Some(220 * 1048576))
+            .unwrap();
+        assert_eq!(event.reason, "attributed_requalification");
+        assert!(!p.recovery["auto-a"].unfunded);
+        assert_eq!(p.profiles["auto-a"].max_cohort_jobs, Some(1));
     }
 
     #[test]
