@@ -306,43 +306,20 @@ impl Policy {
         if classes.is_empty() || classes.len() > self.max_gpu_jobs {
             return Some("slot_limit".into());
         }
-        // An automatic homogeneous limit is not a measured limit for
-        // every other workload. Keep explicit/recovery caps group-wide.
-        // Mixed trials may use at most the largest explored automatic cap,
-        // not the sum of independently learned caps.
-        let auto_group_cap = classes
-            .iter()
-            .filter_map(|c| {
-                self.automatic.get(*c)?;
-                self.profiles.get(*c)?.max_cohort_jobs
-            })
-            .max();
         let mut total = 0u64;
         let mut candidate_peak = 0;
         for class in classes {
             let Some(profile) = self.profiles.get(*class) else {
                 return Some("unknown_class".into());
             };
-            if let Some(n) = profile.max_cohort_jobs {
-                if !self.automatic.contains_key(*class)
-                    || self.recovery.contains_key(*class)
-                    || n == 1
-                {
-                    if classes.len() > n {
-                        return Some("profile_cohort_limit".into());
-                    }
-                } else if classes.iter().filter(|c| *c == class).count() > n {
-                    return Some("automatic_class_limit".into());
-                }
+            if profile.max_cohort_jobs.is_some_and(|n| classes.len() > n) {
+                return Some("profile_cohort_limit".into());
             }
             candidate_peak = profile.peak_mib;
             let Some(next) = total.checked_add(candidate_peak) else {
                 return Some("memory_budget".into());
             };
             total = next;
-        }
-        if auto_group_cap.is_some_and(|n| classes.len() > n) {
-            return Some("automatic_mixed_limit".into());
         }
         // Only running jobs may release a reservation; candidate remains full.
         if released_mib > total.saturating_sub(candidate_peak)
@@ -1011,57 +988,6 @@ mod tests {
             Some("measured_throughput_saturation")
         );
     }
-    #[test]
-    fn automatic_homogeneous_caps_do_not_block_bounded_mixed_trials() {
-        let mut p: Policy = serde_json::from_value(serde_json::json!({
-            "admission":"memory_first","adaptive_memory":true,"max_gpu_jobs":6,
-            "memory_budget_mib":1024,"reserve_free_mib":0,
-            "profiles":{"explicit":{"solo_ms":1000,"peak_mib":128,"max_cohort_jobs":2}}
-        }))
-        .unwrap();
-        for class in ["auto-a", "auto-b"] {
-            for _ in 0..2 {
-                p.discover(class, class, true, Some(32 * 1048576), Some(1000), Some(0));
-            }
-        }
-        for _ in 0..3 {
-            p.observe_auto_cohort("auto-a", 2, 1100, true, Some(0));
-        }
-        assert_eq!(p.profiles["auto-a"].max_cohort_jobs, Some(3));
-        let m = Some(MemoryHeadroom {
-            free_mib: 4096,
-            cache_proxy_mib: 0,
-            swap_bytes: 0,
-            swapouts: 0,
-        });
-        let block = |p: &Policy, c: &[&str]| p.block_reason(c, m, m, 0);
-        assert_eq!(block(&p, &["auto-a", "auto-a", "auto-b"]), None);
-        assert_eq!(block(&p, &["auto-b", "auto-b", "auto-a"]), None);
-        assert_eq!(
-            block(&p, &["auto-b", "auto-b", "auto-b", "auto-a"]),
-            Some("automatic_class_limit")
-        );
-        assert_eq!(
-            block(&p, &["auto-a", "auto-a", "auto-b", "auto-b"]),
-            Some("automatic_mixed_limit")
-        );
-        assert_eq!(
-            block(&p, &["auto-a", "auto-b", "explicit"]),
-            Some("profile_cohort_limit")
-        );
-        p.memory_budget_mib = 256;
-        assert_eq!(
-            block(&p, &["auto-a", "auto-a", "auto-b"]),
-            Some("memory_budget")
-        );
-        p.memory_budget_mib = 1024;
-        p.observe_memory(Some("auto-b"), Some(32 * 1048576), Some(false), false, None);
-        assert_eq!(
-            block(&p, &["auto-a", "auto-b"]),
-            Some("profile_cohort_limit")
-        );
-    }
-
     #[test]
     fn exact_matching_beats_greedy() {
         let p = fixture().schedule().unwrap();
