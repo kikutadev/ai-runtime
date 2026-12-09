@@ -16,7 +16,7 @@
 
 - OSのadvisory lockでGPU実行権を共有します。モデル変換は不要です。
 - 待機時間、実行時間、終了状態、ピークRSS、GPU/CPU負荷、メモリ圧力、スワップ増加量を記録します。
-- 統一されたbrokerは優先度、待ち行列、キャンセル、実測プロファイルによる並列化に対応します。GPUジョブは標準で1並列です。
+- 統一されたbrokerは優先度、待ち行列、キャンセル、実測からの自動学習による並列化に対応します。モデルごとの手動登録は不要です。
 - Rust/C APIを組み込むと、MetalのGPU処理が完了するごとに実行権を解放し、別のエンジンのCPU処理を重ねられます。
 
 ## インストール
@@ -31,11 +31,14 @@ cargo install --path . --locked
 
 ## 使い方
 
-別のターミナルでbrokerを起動し、既存コマンドを `ai-runtime run` 経由で実行します。
+Mac全体の予算を設定し、既存コマンドを `ai-runtime run` 経由で実行します。32GiB Macの設定例です。
 
 ```sh
-ai-runtime serve
+printf '%s\n' '{"admission":"memory_first","adaptive_memory":true,"memory_budget_mib":6912,"max_gpu_jobs":6,"cache_credit_pct":25}' > policy.json
+ai-runtime serve --policy policy.json
 ```
+
+policyを指定せずに起動する場合はGPU直列モードです。
 
 ```sh
 ai-runtime run --record image-job -- ./generate.sh
@@ -43,7 +46,7 @@ ai-runtime run --record llm-job -- llama-cli -m model.gguf \
   -p "Explain unified memory." -n 64 -ngl 99 --single-turn
 ```
 
-全ジョブを同一キューで管理します。登録済みラベルはメモリ予算を自動選択し、未登録ラベルは単独実行します。非対話CLIの引数・環境・作業ディレクトリ・実行中の出力・終了状態を維持します。推論エンジンとモデルは別途用意してください。
+全ジョブを同一キューで管理します。適応メモリを有効にすると、未知の構成は単独実行で観測し、連続2回の正常観測から予約を学習して2並列の試行対象に自動移行します。総予算と現在のメモリ余力も確認します。ラベルはモデル・設定を識別し、実行ファイル等のメタデータで版を区別します。学習状況は `ai-runtime policy` で確認できます。非対話CLIの引数・環境・作業ディレクトリ・実行中の出力・終了状態を維持します。推論エンジンとモデルは別途用意してください。
 
 ```sh
 ai-runtime status

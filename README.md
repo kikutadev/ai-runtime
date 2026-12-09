@@ -16,7 +16,7 @@ Coordinate image generation, video generation and local LLMs on the same Mac. Ke
 
 - **GPU lease:** OS-level advisory lock shared across existing CLIs. No model conversion required.
 - **Performance records:** Queue time, run time, exit status, peak RSS, GPU/CPU load, memory pressure and swap growth.
-- **Unified broker:** Priority queues, cancellation and measured-profile-based admission. GPU jobs run serially by default.
+- **Unified broker:** Priority queues, cancellation and automatic workload learning with adaptive admission. No per-model registration is needed.
 - **Metal stage coordination:** An opt-in Rust/C API releases the GPU between completed command buffers so CPU work can overlap.
 
 ## Install
@@ -31,11 +31,14 @@ cargo install --path . --locked
 
 ## Usage
 
-Start the broker in a separate terminal (optionally with `--policy profile.json`).
+Start the broker with a machine-wide budget, not a model registry. For example, on a 32 GiB Mac:
 
 ```sh
-ai-runtime serve
+printf '%s\n' '{"admission":"memory_first","adaptive_memory":true,"memory_budget_mib":6912,"max_gpu_jobs":6,"cache_credit_pct":25}' > policy.json
+ai-runtime serve --policy policy.json
 ```
+
+Use `ai-runtime serve` without a policy for serial GPU execution.
 
 ```sh
 ai-runtime run --record image-job -- ./generate.sh
@@ -43,7 +46,7 @@ ai-runtime run --record llm-job -- llama-cli -m model.gguf \
   -p "Explain unified memory." -n 64 -ngl 99 --single-turn
 ```
 
-All jobs enter the same queue. Registered workload labels automatically select their memory profile; unknown labels run alone. Noninteractive commands preserve arguments, environment, working directory, live stdout/stderr and exit status. Install the corresponding engines and models separately.
+All jobs enter the same queue. With adaptive memory enabled, previously unseen workloads start alone and learn their reservation from two consecutive qualified runs. Subsequent jobs automatically become eligible for a two-way parallel trial, subject to the global budget and live memory checks. No manual profiles are required. Labels identify model/settings; executable and direct file metadata distinguish observed revisions. `ai-runtime policy` shows the learned reservations. Noninteractive commands preserve arguments, environment, working directory, live stdout/stderr and exit status. Install the corresponding engines and models separately.
 
 ```sh
 ai-runtime status

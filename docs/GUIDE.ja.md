@@ -136,7 +136,7 @@ target/release/ai-runtime submit --class example -- /usr/bin/true
 }
 ```
 
-`serve --policy profile.json` を起動し、`ai-runtime run --record example -- ENGINE ...` で利用します。登録済みラベルはクラスを自動選択し、未登録ラベルは同じキューで単独実行します。呼び出し元の環境・作業ディレクトリを維持し、実行中のログと終了コードを返します。対話 stdin が必要な場合のみ明示的に `direct` を使います。
+`serve --policy profile.json` を起動し、`ai-runtime run --record example -- ENGINE ...` で利用します。adaptive_memoryを有効にすると未知の構成も正常な単独観測から自動学習し、並列試行へ移行します。呼び出し元の環境・作業ディレクトリを維持し、実行中のログと終了コードを返します。対話 stdin が必要な場合のみ明示的に `direct` を使います。
 
 実エンジンで並列性を検証する例（P-Image-OSS Metal の低レイヤー condition CLI を利用、短い固定プロンプトに限った検証）です。エンジンとモデルのパス、実測したクラス別ピークは各環境で指定してください。別の端末から同じ broker に以下の2件を投入し、完了後の出力ファイルをハッシュで比較します。
 
@@ -303,7 +303,7 @@ wrapper を含む実行では successful_tree_footprint の peak_sampled_sum_byt
 
 待機側だけでなく実行側の検証対象を選ぶには、`ai-runtime history` の `insights.foreground_queue_overlap` を参照します。`top_foreground_runs` は記録上単一の foreground 実行と重なった待機時間が長い構成です。複数重複・非重複・欠測も確認し、実行順序の比較や工程単位の並列化を試す候補を選びます。待機時間の削減見込みや実際の GPU カーネル競合を直接示す値ではありません。
 
-未登録の実行構成を並列受付に追加する際は、`ai-runtime history` の `insights.profile_calibration` を参照します。同一ラベル・実装版・設定を固定し、単独反復の成功とメモリ観測を蓄積します。`trial_profile` が null の場合は件数・失敗・圧力・欠測の内訳を確認します。候補が出た場合も policy の総予算・混合実行・出力品質を確認してから試験投入します。tree_only_trial_peak_mib と host_gpu_growth_trial_floor_mib を比較し、後者が大きい場合は外部GPU負荷を含む割当増分の意味を確認します。ホストGPU割当増分の観測がない旧記録は、増分0とはみなしません。
+未知構成の並列化には手動profile追加は不要です。memory_first + adaptive_memory=trueで、同じ非機密ラベル・実行識別子の正常な単独観測2回を蓄積すると、自動profileを生成します。`ai-runtime policy` のautomaticとprofiles、`ai-runtime history` のautomatic_learning_eventsを確認してください。旧来のinsights.profile_calibrationは参考用のオフライン分析です。実行識別子のない過去の履歴は自動移行しません。
 
 ### 実運用brokerの直列・並列反復比較
 
@@ -360,7 +360,7 @@ ai-runtime run --record qwen25-05b-q4km-128-metal -- \
 
 CPU限定の診断にはrunの--resource cpuとスクリプトの--cpuを両方指定します。固定入力・seed・greedy、warmupなしで生成し、completion.txtとcompletion.txt.metrics.jsonを作ります。後者はprompt/decodeの実測時間と回数、プロセス起動から最初の可視出力までの時間を含みます。最初の可視出力はpipe上の観測であり厳密なtoken callbackのTTFTではありません。brokerの待機時間も別に扱います。
 
-engine.pyのmanifestでは、LLMジョブのargvに上記スクリプトと--output {output}、suffixに.txt、numeric_metrics_suffixに.metrics.jsonを指定します。画像ジョブと同じmanifestに入れ、--modes broker_serial broker_parallel --repeats 3で比較します。数値sidecarは成果物ハッシュから除外し、中央値と観測数をモード別に集計します。live brokerで実並列になるには実測で校正済みの登録クラスが必要です。未登録クラスを使った比較は実並列数を確認してください。サブプロセスを持つラッパーはtime -lの親プロセスの値だけで予約を決めず、historyのツリー観測値を使用してください。
+engine.pyのmanifestでは、LLMジョブのargvに上記スクリプトと--output {output}、suffixに.txt、numeric_metrics_suffixに.metrics.jsonを指定します。画像ジョブと同じmanifestに入れ、--modes broker_serial broker_parallel --repeats 3で比較します。数値sidecarは成果物ハッシュから除外し、中央値と観測数をモード別に集計します。live brokerでは自動学習済みまたは明示profileがあれば並列試行の対象になります。実並列数を確認してください。サブプロセスを持つラッパーはtime -lの親プロセスの値だけで予約を決めず、historyのツリー観測値を使用してください。
 
 GPU使用率が高い場合は `ai-runtime status` と `ai-runtime metrics --samples 12 --interval-ms 250` を比較してください。brokerにGPUジョブがなくても高い場合は外部負荷があり得ます。gpu_last_submission_process/PIDは直近送信元のヒントです。個別GPU時間の詳細計測には権限のある環境でpowermetricsの--samplers tasks --show-process-gpuやMetal System Traceを使用します。プロセス名だけで停止を判断しないでください。
 

@@ -721,8 +721,8 @@ fn serve(dir: &Path, policy_path: Option<&Path>) -> io::Result<()> {
                         if jobs.len() >= MAX_JOBS {
                             error("queue full")
                         } else {
-                            // Exact label match only; unknown configurations remain
-                            // unclassified in the same queue and execute alone.
+                            // Explicit policy profiles override automatic learning.
+                            // Unobserved configurations start with solo observation.
                             let class = class.or_else(|| {
                                 if resource != Resource::Gpu {
                                     return None;
@@ -730,7 +730,10 @@ fn serve(dir: &Path, policy_path: Option<&Path>) -> io::Result<()> {
                                 record
                                     .as_ref()
                                     .filter(|label| {
-                                        policy.is_some_and(|p| p.profiles.contains_key(*label))
+                                        policy.is_some_and(|p| {
+                                            p.profiles.contains_key(*label)
+                                                && !p.automatic.contains_key(*label)
+                                        })
                                     })
                                     .cloned()
                             });
@@ -1190,6 +1193,19 @@ fn serve(dir: &Path, policy_path: Option<&Path>) -> io::Result<()> {
                     }
                     let job = jobs.get_mut(&id).unwrap();
                     if resource == Resource::Gpu {
+                        // Reidentify an unclassified job at launch, not just submit:
+                        // its executable may have changed while waiting.
+                        if job.class.is_none()
+                            && job.label != "unclassified"
+                            && policy.is_some_and(|p| p.adaptive_memory)
+                        {
+                            job.evidence.automatic_key = crate::planner::workload_key(
+                                &job.label,
+                                &job.argv,
+                                &job.cwd,
+                                job.environment.as_ref(),
+                            );
+                        }
                         job.evidence.policy_generation = policy.map(|_| policy_generation);
                         job.evidence.live_reservation_credit_mib = allocated_credit;
                         job.evidence.class = job.class.as_ref().filter(|c| valid_label(c)).cloned();
