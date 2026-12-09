@@ -4,7 +4,7 @@ use super::*;
 pub(super) struct Runtime {
     // Field order matters: drop/reap children before releasing their GPU lease.
     jobs: BTreeMap<u64, Job>,
-    completed: BTreeMap<u64, Job>,
+    completed: BTreeMap<u64, JobRow>,
     lease: Option<GpuLease>,
     active_policy: Option<Policy>,
     policy_generation: u64,
@@ -42,18 +42,19 @@ impl Runtime {
         let ids: Vec<_> = self
             .jobs
             .values()
-            .filter(|j| j.state.terminal())
-            .map(|j| j.id)
+            .filter(|j| j.row.state.terminal())
+            .map(|j| j.row.id)
             .collect();
         for id in ids {
-            self.completed.insert(id, self.jobs.remove(&id).unwrap());
+            self.completed
+                .insert(id, self.jobs.remove(&id).unwrap().into_completed());
         }
     }
     pub(super) fn has_children(&self) -> bool {
         self.jobs.values().any(|j| j.child.is_some())
     }
     pub(super) fn has_cancellations(&self) -> bool {
-        self.jobs.values().any(|j| j.state == State::Cancelling)
+        self.jobs.values().any(|j| j.row.state == State::Cancelling)
     }
     pub(super) fn stop(&mut self) {
         self.stopping = true;
@@ -88,7 +89,7 @@ impl Runtime {
                 *last_host_sample = Some(Instant::now());
                 if jobs
                     .values()
-                    .any(|j| j.resource == Resource::Gpu && j.child.is_some())
+                    .any(|j| j.row.resource == Resource::Gpu && j.child.is_some())
                 {
                     host_risk.observe(snapshot, *memory_at_group_start);
                 }
@@ -112,7 +113,7 @@ impl Runtime {
                 host_risk,
                 *memory_at_group_start,
             )?;
-            if job.state == State::Cancelling
+            if job.row.state == State::Cancelling
                 && job
                     .cancel_at
                     .is_some_and(|t| t.elapsed() >= Duration::from_secs(2))
@@ -123,7 +124,7 @@ impl Runtime {
         }
         if !jobs
             .values()
-            .any(|j| j.resource == Resource::Gpu && j.child.is_some())
+            .any(|j| j.row.resource == Resource::Gpu && j.child.is_some())
         {
             *lease = None;
             *recovery_cohort = RecoveryCohort::default();
@@ -246,33 +247,35 @@ impl Runtime {
                             };
                         let submitted = Instant::now();
                         let job = Job {
-                            id,
+                            row: JobRow {
+                                id,
+                                resource,
+                                priority,
+                                class,
+                                label,
+                                state: State::Queued,
+                                origin: *origin,
+                                submitted,
+                                started: None,
+                                ended: None,
+                                exit_code: None,
+                                signal: None,
+                                message: None,
+                                log_dir: session.join(id.to_string()),
+                                evidence: BrokerEvidence {
+                                    automatic_key,
+                                    ..Default::default()
+                                },
+                                waiting: Some(("scheduling", submitted)),
+                            },
                             argv,
                             cwd,
                             environment,
-                            resource,
-                            priority,
-                            class,
-                            label,
-                            state: State::Queued,
-                            origin: *origin,
-                            submitted,
-                            started: None,
-                            ended: None,
-                            exit_code: None,
-                            signal: None,
-                            message: None,
-                            log_dir: session.join(id.to_string()),
                             child: None,
                             waiters: Vec::new(),
                             cancel_at: None,
                             recorder: Some(recorder),
                             peak_rss: None,
-                            evidence: BrokerEvidence {
-                                automatic_key,
-                                ..Default::default()
-                            },
-                            waiting: Some(("scheduling", submitted)),
                             unknown_blocker: None,
                         };
                         let view = job.view();
@@ -285,12 +288,17 @@ impl Runtime {
                 }
             }
             Request::Jobs => {
-                let mut rows: Vec<_> = jobs.values().chain(completed.values()).collect();
+                let mut rows: Vec<_> = jobs
+                    .values()
+                    .map(|j| &j.row)
+                    .chain(completed.values())
+                    .collect();
                 rows.sort_unstable_by_key(|j| j.id);
-                ok(Value::Array(rows.into_iter().map(Job::view).collect()))
+                ok(Value::Array(rows.into_iter().map(JobRow::view).collect()))
             }
             Request::Job { id } => jobs
                 .get(&id)
+                .map(|j| &j.row)
                 .or_else(|| completed.get(&id))
                 .map(|j| ok(j.view()))
                 .unwrap_or_else(|| error("unknown job")),
@@ -317,8 +325,8 @@ impl Runtime {
                 Some(j) => {
                     j.cancel();
                     let result = ok(j.view());
-                    if j.state.terminal() {
-                        completed.insert(id, jobs.remove(&id).unwrap());
+                    if j.row.state.terminal() {
+                        completed.insert(id, jobs.remove(&id).unwrap().into_completed());
                     }
                     result
                 }
@@ -397,9 +405,9 @@ impl Runtime {
         } = self;
         let policy = active_policy.as_ref();
         // A completion can promote jobs that were already queued.
-        for j in jobs.values_mut().filter(|j| j.state == State::Queued) {
-            if let Some(key) = j.evidence.automatic_key.as_deref() {
-                j.class = policy.and_then(|p| p.learned_class(key));
+        for j in jobs.values_mut().filter(|j| j.row.state == State::Queued) {
+            if let Some(key) = j.row.evidence.automatic_key.as_deref() {
+                j.row.class = policy.and_then(|p| p.learned_class(key));
             }
         }
         let mut blocked = false;
@@ -415,9 +423,9 @@ impl Runtime {
                     .filter(|j| {
                         j.child.is_some()
                             && if resource == Resource::Gpu {
-                                j.resource == Resource::Gpu
+                                j.row.resource == Resource::Gpu
                             } else {
-                                j.resource != Resource::Gpu
+                                j.row.resource != Resource::Gpu
                             }
                     })
                     .count();
@@ -457,16 +465,17 @@ impl Runtime {
                     }
                     let job = jobs.get_mut(&id).unwrap();
                     if resource == Resource::Gpu {
-                        job.evidence.policy_generation = policy.map(|_| *policy_generation);
-                        job.evidence.live_reservation_credit_mib = allocated_credit;
-                        job.evidence.class = job.class.as_ref().filter(|c| valid_label(c)).cloned();
-                        job.evidence.declared_peak_mib = policy
-                            .and_then(|p| p.profile(job.evidence.class.as_deref()?))
+                        job.row.evidence.policy_generation = policy.map(|_| *policy_generation);
+                        job.row.evidence.live_reservation_credit_mib = allocated_credit;
+                        job.row.evidence.class =
+                            job.row.class.as_ref().filter(|c| valid_label(c)).cloned();
+                        job.row.evidence.declared_peak_mib = policy
+                            .and_then(|p| p.profile(job.row.evidence.class.as_deref()?))
                             .map(|profile| profile.peak_mib);
-                        job.evidence.cache_at_start = policy
-                            .and_then(|p| p.profile(job.evidence.class.as_deref()?))
+                        job.row.evidence.cache_at_start = policy
+                            .and_then(|p| p.profile(job.row.evidence.class.as_deref()?))
                             .filter(|p| !p.cache_files.is_empty())
-                            .map(|p| crate::cache::probe(&p.cache_files));
+                            .map(|p| crate::cache::probe(p.cache_files));
                     }
                     if let Err(e) = launch(job, fd, running + 1, host_sampler, lease.as_ref()) {
                         if let Some(child) = job.child.take() {
@@ -489,20 +498,25 @@ impl Runtime {
                         if resource == Resource::Gpu {
                             if policy.is_some_and(|p| p.config.adaptive_memory) {
                                 recovery_cohort.start(
-                                    job.recorder.as_ref().and(job.class.as_deref()),
-                                    job.started.unwrap_or_else(Instant::now),
+                                    job.recorder.as_ref().and(job.row.class.as_deref()),
+                                    job.row.started.unwrap_or_else(Instant::now),
                                 );
                                 recovery_cohort.set_initial_gpu(
                                     job.recorder.as_ref().and_then(Recorder::start_gpu_pct),
                                 );
-                                job.evidence.occupancy_stamp = recovery_cohort.stamp();
+                                job.row.evidence.occupancy_stamp = recovery_cohort.stamp();
                             }
                             for active in jobs
                                 .values_mut()
-                                .filter(|j| j.resource == Resource::Gpu && j.child.is_some())
+                                .filter(|j| j.row.resource == Resource::Gpu && j.child.is_some())
                             {
-                                active.evidence.peak_gpu_children = Some(
-                                    active.evidence.peak_gpu_children.unwrap_or(0).max(running),
+                                active.row.evidence.peak_gpu_children = Some(
+                                    active
+                                        .row
+                                        .evidence
+                                        .peak_gpu_children
+                                        .unwrap_or(0)
+                                        .max(running),
                                 );
                             }
                         }
@@ -513,7 +527,7 @@ impl Runtime {
         }
         if !jobs
             .values()
-            .any(|j| j.resource == Resource::Gpu && j.child.is_some())
+            .any(|j| j.row.resource == Resource::Gpu && j.child.is_some())
         {
             *lease = None;
         }

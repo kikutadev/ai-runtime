@@ -592,7 +592,12 @@ pub fn report(root: &Path, since_hours: Option<u64>) -> io::Result<()> {
     let mut risk_groups = Vec::new();
     let mut reservation_exceeded_groups = Vec::new();
     let mut top_wait_groups = Vec::new();
-    let mut rows = Vec::with_capacity(groups.len());
+    // A group is serialized and dropped before constructing the next one.
+    // Keep only the small cross-group insight accumulators in memory.
+    use std::io::Write;
+    let mut out = io::BufWriter::new(io::stdout().lock());
+    write!(out, "{{\"groups\":[")?;
+    let mut first = true;
     for ((label, resource, source, runtime_version, runtime_revision), mut s) in groups {
         observed += s.broker_evidence_runs;
         total_queue = total_queue.saturating_add(s.total_queue_ms);
@@ -770,7 +775,11 @@ pub fn report(root: &Path, since_hours: Option<u64>) -> io::Result<()> {
         if let (Some(row), serde_json::Value::Object(evidence)) = (row.as_object_mut(), evidence) {
             row.extend(evidence);
         }
-        rows.push(row);
+        if !first {
+            out.write_all(b",")?;
+        }
+        first = false;
+        serde_json::to_writer(&mut out, &row)?;
     }
     let top_wait_groups: Vec<_> = top_wait_groups.into_iter().map(|(_, row)| row).collect();
     let attributed = unknown_blockers
@@ -790,27 +799,14 @@ pub fn report(root: &Path, since_hours: Option<u64>) -> io::Result<()> {
         "profile_calibration": calibration.summarize(),
         "interference": interference.summarize()
     });
-    #[derive(Serialize)]
-    struct Report {
-        groups: Vec<serde_json::Value>,
-        unreadable_records: u64,
-        since_hours: Option<u64>,
-        insights: serde_json::Value,
-    }
-    // The rows already own their JSON. Do not clone them into another Value
-    // or allocate the entire pretty-printed report as a single string.
-    use std::io::Write;
-    let mut out = io::BufWriter::new(io::stdout().lock());
-    serde_json::to_writer_pretty(
-        &mut out,
-        &Report {
-            groups: rows,
-            unreadable_records: unreadable,
-            since_hours,
-            insights,
-        },
+    write!(
+        out,
+        "],\"unreadable_records\":{unreadable},\"since_hours\":"
     )?;
-    writeln!(out)?;
+    serde_json::to_writer(&mut out, &since_hours)?;
+    out.write_all(b",\"insights\":")?;
+    serde_json::to_writer(&mut out, &insights)?;
+    out.write_all(b"}\n")?;
     out.flush()?;
     Ok(())
 }

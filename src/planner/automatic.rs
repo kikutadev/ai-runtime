@@ -1,5 +1,5 @@
 //! Discover workload profiles from real completions, not operator registration.
-use super::{Policy, Profile, trial_reservation_mib};
+use super::{Policy, ProfileState, trial_reservation_mib};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
@@ -196,12 +196,10 @@ impl Policy {
 
         self.learning.profiles.insert(
             key.into(),
-            Profile {
-                solo_ms: e.solo_ms as f64,
+            ProfileState {
+                solo_ms: Some(e.solo_ms as f64),
                 peak_mib: reservation,
                 max_cohort_jobs: Some(2.min(self.config.max_gpu_jobs)),
-                cache_files: vec![],
-                cache_timing: None,
             },
         );
         Some("parallel_trial_ready")

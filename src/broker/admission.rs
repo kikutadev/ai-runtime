@@ -32,15 +32,15 @@ struct SchedulingJob<'a> {
 impl<'a> From<&'a Job> for SchedulingJob<'a> {
     fn from(job: &'a Job) -> Self {
         Self {
-            id: job.id,
-            resource: job.resource,
-            state: job.state,
-            priority: job.priority,
-            class: job.class.as_deref(),
-            submitted: job.submitted,
-            started: job.started,
-            bypassed_by_jobs: job.evidence.bypassed_by_jobs,
-            backfilled: job.evidence.backfilled.is_some(),
+            id: job.row.id,
+            resource: job.row.resource,
+            state: job.row.state,
+            priority: job.row.priority,
+            class: job.row.class.as_deref(),
+            submitted: job.row.submitted,
+            started: job.row.started,
+            bypassed_by_jobs: job.row.evidence.bypassed_by_jobs,
+            backfilled: job.row.evidence.backfilled.is_some(),
         }
     }
 }
@@ -189,7 +189,7 @@ fn backfill_candidate<'a>(
             } else {
                 let probe = probes
                     .entry(class)
-                    .or_insert_with(|| probe_cache(&p.cache_files));
+                    .or_insert_with(|| probe_cache(p.cache_files));
                 if !probe
                     .resident_pct()
                     .is_some_and(|pct| pct >= t.warm_min_pct)
@@ -235,29 +235,29 @@ pub(super) fn mark_waiting(
     let now = Instant::now();
     let blocker = if reason == "unknown_class" {
         Some(
-            if let Some(active) = jobs
-                .values()
-                .find(|j| j.resource == Resource::Gpu && j.child.is_some() && j.class.is_none())
-            {
-                format!("running:{}", active.label)
+            if let Some(active) = jobs.values().find(|j| {
+                j.row.resource == Resource::Gpu && j.child.is_some() && j.row.class.is_none()
+            }) {
+                format!("running:{}", active.row.label)
             } else {
-                format!("queued:{}", jobs[&head].label)
+                format!("queued:{}", jobs[&head].row.label)
             },
         )
     } else {
         None
     };
     for job in jobs.values_mut().filter(|j| {
-        j.state == State::Queued && (j.resource == Resource::Gpu) == (resource == Resource::Gpu)
+        j.row.state == State::Queued
+            && (j.row.resource == Resource::Gpu) == (resource == Resource::Gpu)
     }) {
         job.wait_for(
-            if shared || job.id == head {
+            if shared || job.row.id == head {
                 reason
             } else {
                 "behind_head"
             },
             now,
-            if shared || job.id == head {
+            if shared || job.row.id == head {
                 blocker.as_deref()
             } else {
                 None
@@ -281,7 +281,7 @@ fn observe_reservations(
     for job in active {
         if policy.settings.live_reservation_credit_pct > 0 {
             let credit = policy.allocation_credit_mib(
-                job.class.as_deref().unwrap_or(""),
+                job.row.class.as_deref().unwrap_or(""),
                 job.recorder
                     .as_ref()
                     .map_or(0, Recorder::fresh_footprint_mib),
@@ -449,10 +449,10 @@ pub(super) fn select_next(
         }
         let active: Vec<_> = jobs
             .values()
-            .filter(|j| j.resource == Resource::Gpu && j.child.is_some())
+            .filter(|j| j.row.resource == Resource::Gpu && j.child.is_some())
             .collect();
         let running_classes: Option<Vec<&str>> =
-            active.iter().map(|j| j.class.as_deref()).collect();
+            active.iter().map(|j| j.row.class.as_deref()).collect();
         let mut backfill = BackfillSearch::default();
         let reason = match (running_classes, policy) {
             (Some(classes), Some(p)) => {
@@ -497,6 +497,7 @@ pub(super) fn select_next(
                 let slot = jobs
                     .get_mut(&id)
                     .unwrap()
+                    .row
                     .evidence
                     .admission_shortfalls
                     .entry(block.reason.into())
@@ -509,6 +510,7 @@ pub(super) fn select_next(
             for vetoed in backfill.cache_vetoes {
                 jobs.get_mut(&vetoed)
                     .unwrap()
+                    .row
                     .evidence
                     .backfill_cache_vetoed = true;
             }
@@ -518,8 +520,8 @@ pub(super) fn select_next(
                     return Selection::Retry;
                 }
 
-                jobs.get_mut(&id).unwrap().evidence.bypassed_by_jobs += 1;
-                jobs.get_mut(&next).unwrap().evidence.backfilled = Some(evidence);
+                jobs.get_mut(&id).unwrap().row.evidence.bypassed_by_jobs += 1;
+                jobs.get_mut(&next).unwrap().row.evidence.backfilled = Some(evidence);
                 id = next;
             } else {
                 return Selection::Blocked;

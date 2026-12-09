@@ -177,11 +177,9 @@ impl State {
         matches!(self, Self::Succeeded | Self::Failed | Self::Cancelled)
     }
 }
-struct Job {
+// Queryable state survives completion; execution-only fields do not.
+struct JobRow {
     id: u64,
-    argv: Vec<String>,
-    cwd: PathBuf,
-    environment: Option<BTreeMap<String, String>>,
     resource: Resource,
     priority: u8,
     class: Option<String>,
@@ -195,84 +193,22 @@ struct Job {
     signal: Option<i32>,
     message: Option<String>,
     log_dir: PathBuf,
+    evidence: BrokerEvidence,
+    waiting: Option<(&'static str, Instant)>,
+}
+struct Job {
+    row: JobRow,
+    argv: Vec<String>,
+    cwd: PathBuf,
+    environment: Option<BTreeMap<String, String>>,
     child: Option<Child>,
     waiters: Vec<Reply>,
     cancel_at: Option<Instant>,
     recorder: Option<Recorder>,
     peak_rss: Option<u64>,
-    evidence: BrokerEvidence,
-    waiting: Option<(&'static str, Instant)>,
     unknown_blocker: Option<String>,
 }
-impl Job {
-    fn refresh_identity(&mut self, policy: Option<&Policy>) -> bool {
-        if self.evidence.automatic_key.is_none() && self.class.is_some() {
-            return false;
-        }
-        if self.label == "unclassified" || !policy.is_some_and(|p| p.config.adaptive_memory) {
-            return false;
-        }
-        let key = crate::planner::workload_key(
-            &self.label,
-            &self.argv,
-            &self.cwd,
-            self.environment.as_ref(),
-        );
-        let class = key.as_deref().and_then(|k| policy?.learned_class(k));
-        let changed = self.class != class;
-        self.class = class;
-        self.evidence.automatic_key = key;
-        changed
-    }
-
-    fn reservation_exceeded(&self, policy: &Policy) -> bool {
-        self.resource == Resource::Gpu
-            && self.child.is_some()
-            && self
-                .class
-                .as_ref()
-                .and_then(|c| policy.profile(c))
-                .zip(self.recorder.as_ref())
-                .is_some_and(|(profile, recorder)| {
-                    recorder.exceeds_reservation(
-                        self.evidence
-                            .declared_peak_mib
-                            .unwrap_or(profile.peak_mib)
-                            .min(profile.peak_mib),
-                    )
-                })
-    }
-    fn close_wait(&mut self, now: Instant) {
-        if let Some((reason, since)) = self.waiting.take() {
-            let us = now.duration_since(since).as_micros().min(u64::MAX as u128) as u64;
-            let value = self
-                .evidence
-                .queue_reason_us
-                .entry(reason.into())
-                .or_default();
-            *value = value.saturating_add(us);
-            if let Some(blocker) = self.unknown_blocker.take() {
-                let map = &mut self.evidence.unknown_blocker_us;
-                let key = if map.len() < 32 || map.contains_key(&blocker) {
-                    blocker
-                } else {
-                    "other:".into()
-                };
-                let value = map.entry(key).or_default();
-                *value = value.saturating_add(us);
-            }
-        }
-    }
-    fn wait_for(&mut self, reason: &'static str, now: Instant, blocker: Option<&str>) {
-        if self.waiting.is_some_and(|(old, _)| old == reason)
-            && self.unknown_blocker.as_deref() == blocker
-        {
-            return;
-        }
-        self.close_wait(now);
-        self.waiting = Some((reason, now));
-        self.unknown_blocker = blocker.map(str::to_owned);
-    }
+impl JobRow {
     fn view(&self) -> Value {
         let now = Instant::now();
         json!({"id":self.id,"resource":self.resource,"priority":self.priority,"class":self.class,"label":self.label,"state":self.state,
@@ -286,6 +222,94 @@ impl Job {
             "exit_code":self.exit_code,"signal":self.signal,"error":self.message,
             "stdout":self.log_dir.join("stdout.log"),"stderr":self.log_dir.join("stderr.log")})
     }
+}
+impl Job {
+    fn refresh_identity(&mut self, policy: Option<&Policy>) -> bool {
+        if self.row.evidence.automatic_key.is_none() && self.row.class.is_some() {
+            return false;
+        }
+        if self.row.label == "unclassified" || !policy.is_some_and(|p| p.config.adaptive_memory) {
+            return false;
+        }
+        let key = crate::planner::workload_key(
+            &self.row.label,
+            &self.argv,
+            &self.cwd,
+            self.environment.as_ref(),
+        );
+        let class = key.as_deref().and_then(|k| policy?.learned_class(k));
+        let changed = self.row.class != class;
+        self.row.class = class;
+        self.row.evidence.automatic_key = key;
+        changed
+    }
+
+    fn reservation_exceeded(&self, policy: &Policy) -> bool {
+        self.row.resource == Resource::Gpu
+            && self.child.is_some()
+            && self
+                .row
+                .class
+                .as_ref()
+                .and_then(|c| policy.profile(c))
+                .zip(self.recorder.as_ref())
+                .is_some_and(|(profile, recorder)| {
+                    recorder.exceeds_reservation(
+                        self.row
+                            .evidence
+                            .declared_peak_mib
+                            .unwrap_or(profile.peak_mib)
+                            .min(profile.peak_mib),
+                    )
+                })
+    }
+    fn close_wait(&mut self, now: Instant) {
+        if let Some((reason, since)) = self.row.waiting.take() {
+            let us = now.duration_since(since).as_micros().min(u64::MAX as u128) as u64;
+            let value = self
+                .row
+                .evidence
+                .queue_reason_us
+                .entry(reason.into())
+                .or_default();
+            *value = value.saturating_add(us);
+            if let Some(blocker) = self.unknown_blocker.take() {
+                let map = &mut self.row.evidence.unknown_blocker_us;
+                let key = if map.len() < 32 || map.contains_key(&blocker) {
+                    blocker
+                } else {
+                    "other:".into()
+                };
+                let value = map.entry(key).or_default();
+                *value = value.saturating_add(us);
+            }
+        }
+    }
+    fn wait_for(&mut self, reason: &'static str, now: Instant, blocker: Option<&str>) {
+        if self.row.waiting.is_some_and(|(old, _)| old == reason)
+            && self.unknown_blocker.as_deref() == blocker
+        {
+            return;
+        }
+        self.close_wait(now);
+        self.row.waiting = Some((reason, now));
+        self.unknown_blocker = blocker.map(str::to_owned);
+    }
+    fn view(&self) -> Value {
+        self.row.view()
+    }
+    fn into_completed(mut self) -> JobRow {
+        debug_assert!(self.row.state.terminal() && self.child.is_none() && self.recorder.is_none());
+        // Job has a Drop guard for unreaped children; move only owned row fields.
+        JobRow {
+            class: self.row.class.take(),
+            label: std::mem::take(&mut self.row.label),
+            message: self.row.message.take(),
+            log_dir: std::mem::take(&mut self.row.log_dir),
+            evidence: std::mem::take(&mut self.row.evidence),
+            ..self.row
+        }
+    }
     fn finish(
         &mut self,
         state: State,
@@ -295,11 +319,11 @@ impl Job {
         adaptation: Option<(&mut Policy, &mut RecoveryCohort)>,
     ) {
         self.close_wait(Instant::now());
-        self.state = state;
-        self.exit_code = Some(code);
-        self.signal = signal;
-        self.message = message;
-        self.ended = Some(Instant::now());
+        self.row.state = state;
+        self.row.exit_code = Some(code);
+        self.row.signal = signal;
+        self.row.message = message;
+        self.row.ended = Some(Instant::now());
         if let Some(mut recorder) = self.recorder.take() {
             let state = match state {
                 State::Succeeded => "succeeded",
@@ -308,17 +332,17 @@ impl Job {
             };
             recorder.finalize_broker(state, Some(code.into()), signal, self.peak_rss);
             if let Some((policy, cohort)) = adaptation
-                && let Some(observation) = recorder.completion_observation(&self.evidence)
+                && let Some(observation) = recorder.completion_observation(&self.row.evidence)
                 && policy.observe_completion(
                     cohort,
                     observation,
-                    &mut self.evidence,
+                    &mut self.row.evidence,
                     Instant::now(),
                 )
             {
-                policy.checkpoint_completion(&mut self.evidence);
+                policy.checkpoint_completion(&mut self.row.evidence);
             }
-            if let Err(e) = recorder.persist_broker(&self.evidence) {
+            if let Err(e) = recorder.persist_broker(&self.row.evidence) {
                 eprintln!("ai-runtime: could not finalize broker record: {e}");
             }
         }
@@ -348,29 +372,31 @@ impl Job {
             }
             let Some((status, peak_rss)) = crate::kernel::reap_group(
                 self.child.as_ref().unwrap(),
-                self.state == State::Cancelling,
+                self.row.state == State::Cancelling,
             )?
             else {
                 return Ok(());
             };
             let snapshot = sampler.sample();
-            if self.resource == Resource::Gpu {
+            if self.row.resource == Resource::Gpu {
                 host_risk.observe(snapshot, initial);
             }
             if let Some(recorder) = &mut self.recorder {
                 recorder.observe_host(snapshot);
             }
             self.peak_rss = peak_rss;
-            if self.resource == Resource::Gpu && status.success() && self.state != State::Cancelling
+            if self.row.resource == Resource::Gpu
+                && status.success()
+                && self.row.state != State::Cancelling
             {
-                let path = self.log_dir.join("metal-allocation.json");
+                let path = self.row.log_dir.join("metal-allocation.json");
                 match crate::history::EngineAllocation::read(&path, child_id) {
                     Ok(report) => {
-                        self.evidence.engine_allocation = Some(report);
-                        self.evidence.engine_report_status = Some("accepted".into());
+                        self.row.evidence.engine_allocation = Some(report);
+                        self.row.evidence.engine_report_status = Some("accepted".into());
                     }
                     Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-                    Err(_) => self.evidence.engine_report_status = Some("invalid".into()),
+                    Err(_) => self.row.evidence.engine_report_status = Some("invalid".into()),
                 }
             }
 
@@ -378,7 +404,7 @@ impl Job {
             let signal = status.signal();
             let code = status.code().unwrap_or(128 + signal.unwrap_or(0)) as u8;
             self.finish(
-                if self.state == State::Cancelling {
+                if self.row.state == State::Cancelling {
                     State::Cancelled
                 } else if status.success() {
                     State::Succeeded
@@ -394,16 +420,16 @@ impl Job {
         Ok(())
     }
     fn cancel(&mut self) {
-        if self.state == State::Queued {
+        if self.row.state == State::Queued {
             self.finish(State::Cancelled, 130, None, None, None);
         }
-        if self.state == State::Running {
+        if self.row.state == State::Running {
             if let Some(child) = &self.child {
                 // The direct child is unreaped, so this process group cannot
                 // have been reassigned to a different job.
                 crate::kernel::signal_group(child, libc::SIGTERM);
             }
-            self.state = State::Cancelling;
+            self.row.state = State::Cancelling;
             self.cancel_at = Some(Instant::now());
         }
     }
@@ -431,9 +457,9 @@ fn launch(
     lease: Option<&GpuLease>,
 ) -> io::Result<()> {
     job.close_wait(Instant::now());
-    fs::DirBuilder::new().mode(0o700).create(&job.log_dir)?;
-    let out = open_log(&job.log_dir.join("stdout.log"))?;
-    let err = open_log(&job.log_dir.join("stderr.log"))?;
+    fs::DirBuilder::new().mode(0o700).create(&job.row.log_dir)?;
+    let out = open_log(&job.row.log_dir.join("stdout.log"))?;
+    let err = open_log(&job.row.log_dir.join("stderr.log"))?;
     // Launch inputs are needed only while queued. Transfer ownership once,
     // rather than retaining a second copy throughout inference.
     let mut argv = std::mem::take(&mut job.argv).into_iter();
@@ -444,15 +470,15 @@ fn launch(
     }
     command.env_remove("AI_RUNTIME_GPU_LEASE_HELD");
     command.env_remove("AI_RUNTIME_COOPERATIVE");
-    job.resource.configure(&mut command);
-    if job.resource == Resource::Gpu {
+    job.row.resource.configure(&mut command);
+    if job.row.resource == Resource::Gpu {
         command.env(
             "AI_RUNTIME_METAL_REPORT",
-            job.log_dir.join("metal-allocation.json"),
+            job.row.log_dir.join("metal-allocation.json"),
         );
     }
     if let Some(recorder) = &mut job.recorder {
-        recorder.set_broker_evidence(job.evidence.clone());
+        recorder.set_broker_evidence(job.row.evidence.clone());
         if let Err(e) = recorder.start_broker(sampler.sample()) {
             eprintln!("ai-runtime: could not start broker record: {e}");
         }
@@ -462,7 +488,7 @@ fn launch(
         .stdout(out)
         .stderr(err)
         .process_group(0);
-    let child = if job.resource == Resource::Gpu {
+    let child = if job.row.resource == Resource::Gpu {
         lease
             .ok_or_else(|| io::Error::other("GPU launch without lease"))?
             .spawn_inheriting(command)?
@@ -474,18 +500,18 @@ fn launch(
         recorder.observe_child(pid);
     }
     job.child = Some(child);
-    job.started = Some(Instant::now());
-    job.state = State::Running;
-    if job.resource == Resource::Gpu {
-        job.evidence.gpu_children_at_start = Some(gpu_children);
-        job.evidence.peak_gpu_children = Some(gpu_children);
+    job.row.started = Some(Instant::now());
+    job.row.state = State::Running;
+    if job.row.resource == Resource::Gpu {
+        job.row.evidence.gpu_children_at_start = Some(gpu_children);
+        job.row.evidence.peak_gpu_children = Some(gpu_children);
     }
     if let Err(e) = register(fd, event(pid as usize, libc::EVFILT_PROC, libc::NOTE_EXIT)) {
         // The periodic watchdog reaps through the same completion-feedback
         // path, including a child exiting during NOTE_EXIT registration.
         eprintln!(
             "ai-runtime: process notification unavailable for job {}: {e}",
-            job.id
+            job.row.id
         );
     }
     Ok(())

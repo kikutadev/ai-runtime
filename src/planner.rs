@@ -29,6 +29,22 @@ pub struct Profile {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cache_timing: Option<CacheTiming>,
 }
+// Mutable fields only. A discovered profile also needs its own solo baseline.
+struct ProfileState {
+    solo_ms: Option<f64>,
+    peak_mib: u64,
+    max_cohort_jobs: Option<usize>,
+}
+#[derive(Serialize)]
+pub(crate) struct ProfileView<'a> {
+    pub solo_ms: f64,
+    pub peak_mib: u64,
+    pub max_cohort_jobs: Option<usize>,
+    #[serde(skip_serializing_if = "<[std::path::PathBuf]>::is_empty")]
+    pub cache_files: &'a [std::path::PathBuf],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cache_timing: Option<&'a CacheTiming>,
+}
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct CacheTiming {
@@ -168,7 +184,7 @@ pub(crate) struct PolicyConfig {
 #[derive(Default)]
 pub(crate) struct LearningState {
     // Only changed configured profiles and discovered profiles are owned here.
-    profiles: BTreeMap<String, Profile>,
+    profiles: BTreeMap<String, ProfileState>,
     recovery: BTreeMap<String, Recovery>,
     pub(crate) automatic: BTreeMap<String, AutoEvidence>,
     checkpoint: Option<Checkpoint>,
@@ -196,24 +212,20 @@ impl From<PolicyConfig> for Policy {
 #[derive(Clone, Copy)]
 pub(crate) struct AdmissionPolicy<'a> {
     pub settings: &'a PolicyConfig,
-    overrides: &'a BTreeMap<String, Profile>,
+    overrides: &'a BTreeMap<String, ProfileState>,
 }
 
 impl Policy {
-    pub(crate) fn profile(&self, class: &str) -> Option<&Profile> {
-        self.learning
-            .profiles
-            .get(class)
-            .or_else(|| self.config.profiles.get(class))
+    pub(crate) fn profile(&self, class: &str) -> Option<ProfileView<'_>> {
+        self.admission_policy().profile(class)
     }
-
-    // Materialize a borrowed view only for an explicit policy query.
-    pub(crate) fn profiles(&self) -> BTreeMap<&str, &Profile> {
+    // Only the explicit policy query materializes the merged view.
+    pub(crate) fn profiles(&self) -> BTreeMap<&str, ProfileView<'_>> {
         self.config
             .profiles
-            .iter()
-            .chain(self.learning.profiles.iter())
-            .map(|(name, profile)| (name.as_str(), profile))
+            .keys()
+            .chain(self.learning.profiles.keys())
+            .filter_map(|name| self.profile(name).map(|profile| (name.as_str(), profile)))
             .collect()
     }
     pub(crate) fn admission_policy(&self) -> AdmissionPolicy<'_> {
@@ -296,22 +308,44 @@ impl Policy {
 }
 
 impl LearningState {
-    fn profile_mut(&mut self, config: &PolicyConfig, class: &str) -> Option<&mut Profile> {
+    fn profile_mut(&mut self, config: &PolicyConfig, class: &str) -> Option<&mut ProfileState> {
         if !config.adaptive_memory {
             return None;
         }
         if !self.profiles.contains_key(class) {
-            self.profiles
-                .insert(class.to_owned(), config.profiles.get(class)?.clone());
+            let base = config.profiles.get(class)?;
+            self.profiles.insert(
+                class.to_owned(),
+                ProfileState {
+                    solo_ms: None,
+                    peak_mib: base.peak_mib,
+                    max_cohort_jobs: base.max_cohort_jobs,
+                },
+            );
         }
         self.profiles.get_mut(class)
     }
 }
-impl AdmissionPolicy<'_> {
-    pub(crate) fn profile(&self, class: &str) -> Option<&Profile> {
-        self.overrides
-            .get(class)
-            .or_else(|| self.settings.profiles.get(class))
+impl<'a> AdmissionPolicy<'a> {
+    pub(crate) fn profile(&self, class: &str) -> Option<ProfileView<'a>> {
+        let state = self.overrides.get(class);
+        if let Some(base) = self.settings.profiles.get(class) {
+            return Some(ProfileView {
+                solo_ms: base.solo_ms,
+                peak_mib: state.map_or(base.peak_mib, |s| s.peak_mib),
+                max_cohort_jobs: state.map_or(base.max_cohort_jobs, |s| s.max_cohort_jobs),
+                cache_files: &base.cache_files,
+                cache_timing: base.cache_timing.as_ref(),
+            });
+        }
+        let s = state?;
+        Some(ProfileView {
+            solo_ms: s.solo_ms?,
+            peak_mib: s.peak_mib,
+            max_cohort_jobs: s.max_cohort_jobs,
+            cache_files: &[],
+            cache_timing: None,
+        })
     }
     pub fn queue_estimate_ms(&self, class: Option<&str>) -> f64 {
         if self.settings.queue_order == QueueOrder::Shortest {
@@ -560,10 +594,8 @@ mod tests {
         assert_eq!(p.learning.profiles.len(), 1);
         assert_eq!(p.config.profiles["a"].peak_mib, 128);
         assert_eq!(p.profile("a").unwrap().peak_mib, 384);
-        assert!(std::ptr::eq(
-            p.profile("b").unwrap(),
-            &p.config.profiles["b"]
-        ));
+        assert!(p.learning.profiles["a"].solo_ms.is_none());
+        assert!(!p.learning.profiles.contains_key("b"));
         assert_eq!(p.profiles().len(), 2);
     }
 

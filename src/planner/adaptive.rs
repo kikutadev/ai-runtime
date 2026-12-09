@@ -299,7 +299,14 @@ impl Policy {
                         {
                             return Err(invalid("invalid automatic profile"));
                         }
-                        p.learning.profiles.insert(key.clone(), profile);
+                        p.learning.profiles.insert(
+                            key.clone(),
+                            super::ProfileState {
+                                solo_ms: Some(profile.solo_ms),
+                                peak_mib: profile.peak_mib,
+                                max_cohort_jobs: profile.max_cohort_jobs,
+                            },
+                        );
                         if let Some(r) = auto.recovery {
                             if r.target > 2
                                 || r.target == 0
