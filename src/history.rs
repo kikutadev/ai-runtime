@@ -111,6 +111,8 @@ impl Aggregate {
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub(crate) struct BrokerEvidence {
     pub queue_reason_us: std::collections::BTreeMap<String, u64>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub unknown_blocker_us: std::collections::BTreeMap<String, u64>,
     pub gpu_children_at_start: Option<usize>,
     pub peak_gpu_children: Option<usize>,
     #[serde(default)]
@@ -520,6 +522,9 @@ impl Recorder {
             .as_ref()
             .and_then(TreeEvidence::observed_peak_bytes)
             .is_some_and(|peak| exceeds_reservation(peak, declared_mib))
+    }
+    pub(crate) fn label(&self) -> &str {
+        &self.record.label
     }
     pub(crate) fn set_broker_evidence(&mut self, evidence: BrokerEvidence) {
         self.record.broker_evidence = Some(evidence);

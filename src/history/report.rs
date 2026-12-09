@@ -215,6 +215,7 @@ struct Summary {
     max_live_reservation_credit_mib: Option<u64>,
     reservations: BTreeMap<(String, u64), ReservationEvidence>,
     broker_queue_reason_us: BTreeMap<String, u64>,
+    unknown_blocker_us: BTreeMap<String, u64>,
     admission_shortfalls: BTreeMap<String, ShortfallSummary>,
     successful_by_peak_gpu_children_ms: BTreeMap<usize, Vec<u64>>,
 }
@@ -290,6 +291,10 @@ pub fn report(root: &Path, since_hours: Option<u64>) -> io::Result<()> {
             && let Some(e) = &r.broker_evidence
         {
             s.broker_evidence_runs += 1;
+            for (key, us) in &e.unknown_blocker_us {
+                let total = s.unknown_blocker_us.entry(key.clone()).or_default();
+                *total = total.saturating_add(*us);
+            }
             if let Some(a) = &e.cohort_adaptation {
                 if let Some(reason) = &a.rejection_reason {
                     *s.cohort_adaptation_rejections
@@ -626,6 +631,7 @@ pub fn report(root: &Path, since_hours: Option<u64>) -> io::Result<()> {
                 "class": class, "declared_peak_mib": mib, "evidence": evidence
             })).collect::<Vec<_>>(),
             "queue_reason_us": s.broker_queue_reason_us,
+            "unknown_blocker_us":s.unknown_blocker_us,
             "admission_shortfalls": s.admission_shortfalls,
             "successful_run_by_peak_gpu_children": s.successful_by_peak_gpu_children_ms.iter_mut().map(|(n,ms)| (n.to_string(), distribution(ms))).collect::<BTreeMap<_,_>>(),
         });
@@ -654,12 +660,19 @@ pub fn report(root: &Path, since_hours: Option<u64>) -> io::Result<()> {
         row
     }).collect();
     let mut queue_reasons = BTreeMap::<String, u64>::new();
+    let mut unknown_blockers = BTreeMap::<String, u64>::new();
     let mut observed = 0u64;
     let mut total_queue = 0u64;
     let mut pressure_runs = 0u64;
     let mut risk_groups = Vec::new();
     let mut reservation_exceeded_groups = Vec::new();
     for row in &rows {
+        if let Some(blockers) = row["broker_evidence"]["unknown_blocker_us"].as_object() {
+            for (key, us) in blockers {
+                let total = unknown_blockers.entry(key.clone()).or_default();
+                *total = total.saturating_add(us.as_u64().unwrap_or(0));
+            }
+        }
         observed += row["broker_evidence"]["observed_runs"]
             .as_u64()
             .unwrap_or(0);
@@ -717,9 +730,14 @@ pub fn report(root: &Path, since_hours: Option<u64>) -> io::Result<()> {
             })
         })
         .collect();
+    let attributed = unknown_blockers
+        .values()
+        .fold(0u64, |a, b| a.saturating_add(*b));
     let insights = serde_json::json!({
         "completed_queue_ms":total_queue,
         "broker_evidence_runs":observed,
+        "unknown_blocker_us":unknown_blockers,
+        "unknown_class_unattributed_us":queue_reasons.get("unknown_class").copied().unwrap_or(0).saturating_sub(attributed),
         "broker_queue_reason_us":queue_reasons,
         "top_wait_groups":top_wait_groups,
         "successful_pressure_events":pressure_runs,

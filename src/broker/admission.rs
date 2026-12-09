@@ -185,7 +185,12 @@ pub(super) fn backfill_candidate(
         };
         let warm_cost = p.solo_ms * 1.5 + 250.0;
         let fits = |cost: f64| cost <= window && cost <= 5000.0;
-        if !fits(warm_cost) {
+        if !fits(warm_cost)
+            || result
+                .selected
+                .as_ref()
+                .is_some_and(|(_, best)| best.estimated_cost_ms <= warm_cost.ceil() as u64)
+        {
             continue;
         }
         let mut classes = running_classes.to_vec();
@@ -219,6 +224,13 @@ pub(super) fn backfill_candidate(
                 observed = Some(probe.clone());
             }
         }
+        if result
+            .selected
+            .as_ref()
+            .is_some_and(|(_, best)| best.estimated_cost_ms <= cost.ceil() as u64)
+        {
+            continue;
+        }
         result.selected = Some((
             j.id,
             BackfillEvidence {
@@ -229,7 +241,9 @@ pub(super) fn backfill_candidate(
                 cache_at_selection: observed,
             },
         ));
-        break;
+        if policy.queue_order == crate::planner::QueueOrder::Fifo {
+            break;
+        }
     }
     result
 }
@@ -242,6 +256,28 @@ pub(super) fn mark_waiting(
     shared: bool,
 ) {
     let now = Instant::now();
+    let blocker = if reason == "unknown_class" {
+        let label = |j: &Job| {
+            j.recorder
+                .as_ref()
+                .map(|r| r.label())
+                .filter(|s| crate::history::valid_label(s))
+                .unwrap_or("unclassified")
+                .to_owned()
+        };
+        Some(
+            if let Some(active) = jobs
+                .values()
+                .find(|j| j.resource == Resource::Gpu && j.child.is_some() && j.class.is_none())
+            {
+                format!("running:{}", label(active))
+            } else {
+                format!("queued:{}", label(&jobs[&head]))
+            },
+        )
+    } else {
+        None
+    };
     for job in jobs.values_mut().filter(|j| {
         j.state == State::Queued && (j.resource == Resource::Gpu) == (resource == Resource::Gpu)
     }) {
@@ -252,6 +288,11 @@ pub(super) fn mark_waiting(
                 "behind_head"
             },
             now,
+            if shared || job.id == head {
+                blocker.as_deref()
+            } else {
+                None
+            },
         );
     }
 }

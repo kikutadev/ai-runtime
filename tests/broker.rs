@@ -1440,3 +1440,89 @@ fn tail_release_allows_budget_limited_overlap_and_latches_regrowth() {
     );
     b.shutdown();
 }
+
+#[test]
+fn shortest_backfill_chooses_lower_effective_cost_without_bypassing_head_twice() {
+    let mut b = Broker::new(Some(
+        json!({"admission":"memory_first","queue_order":"shortest",
+        "max_gpu_jobs":2,"memory_budget_mib":512,"reserve_free_mib":0,"cache_credit_pct":25,
+        "backfill_max_jobs":1,"profiles":{
+        "leader":{"solo_ms":4000,"peak_mib":512,"tail_peak_mib":64},
+        "head":{"solo_ms":20,"peak_mib":512},
+        "medium":{"solo_ms":700,"peak_mib":128},
+        "short":{"solo_ms":100,"peak_mib":128}},"groups":[]}),
+    ));
+    if b.get(&["metrics"])["memory_pressure_raw"] != 1 {
+        b.shutdown();
+        return;
+    }
+    let release = b.dir.join("release");
+    let finish = b.dir.join("finish");
+    let leader=b.submit(&["--record","leader","--","/usr/bin/python3","-c",
+        "import os,sys,time,pathlib; p=[pathlib.Path(x) for x in sys.argv[1:]]; exec('while not p[0].exists(): time.sleep(.02)'); pathlib.Path(os.environ['AI_RUNTIME_MEMORY_TAIL_SIGNAL']).touch(mode=0o600,exist_ok=False); exec('while not p[1].exists(): time.sleep(.02)')",
+        release.to_str().unwrap(),finish.to_str().unwrap()]);
+    b.until(&leader, "running");
+    let head = b.submit(&["--record", "head", "--", "/bin/sleep", ".1"]);
+    let medium = b.submit(&["--record", "medium", "--", "/bin/sleep", ".7"]);
+    let short = b.submit(&["--record", "short", "--", "/bin/sleep", ".1"]);
+    for id in [&head, &medium, &short] {
+        assert_eq!(b.get(&["job", id])["state"], "queued");
+    }
+    fs::write(&release, b"").unwrap();
+    let done = b.get(&["wait", &short]);
+    assert_eq!(done["state"], "succeeded");
+    assert_eq!(
+        done["broker_evidence"]["backfilled"]["estimated_cost_ms"],
+        400
+    );
+    assert_eq!(
+        b.get(&["job", &head])["broker_evidence"]["bypassed_by_jobs"],
+        1
+    );
+    assert_eq!(b.get(&["job", &medium])["state"], "queued");
+    fs::write(&finish, b"").unwrap();
+    for id in [&leader, &head, &medium] {
+        assert_eq!(b.get(&["wait", id])["state"], "succeeded");
+    }
+    b.shutdown();
+}
+
+#[test]
+fn unknown_wait_attribution_distinguishes_running_and_queued_labels() {
+    let mut b = Broker::new(Some(json!({"admission":"memory_first","max_gpu_jobs":2,
+        "memory_budget_mib":256,"reserve_free_mib":0,"cache_credit_pct":25,
+        "profiles":{"known":{"solo_ms":1000,"peak_mib":64}},"groups":[]})));
+    if b.get(&["metrics"])["memory_pressure_raw"] != 1 {
+        b.shutdown();
+        return;
+    }
+    let first = b.submit(&["--record", "unknown-running", "--", "/bin/sleep", ".5"]);
+    b.until(&first, "running");
+    let second = b.submit(&["--record", "known", "--", "/bin/sleep", ".5"]);
+    let second_done = b.get(&["wait", &second]);
+    assert!(
+        second_done["broker_evidence"]["unknown_blocker_us"]["running:unknown-running"]
+            .as_u64()
+            .unwrap()
+            > 0
+    );
+    let known = b.submit(&["--record", "known", "--", "/bin/sleep", ".5"]);
+    b.until(&known, "running");
+    let unknown = b.submit(&["--record", "unknown-queued", "--", "/bin/sleep", ".1"]);
+    let done = b.get(&["wait", &unknown]);
+    assert!(
+        done["broker_evidence"]["unknown_blocker_us"]["queued:unknown-queued"]
+            .as_u64()
+            .unwrap()
+            > 0
+    );
+    let report = b.get(&["history"]);
+    assert!(
+        report["insights"]["unknown_blocker_us"]["running:unknown-running"]
+            .as_u64()
+            .unwrap()
+            > 0
+    );
+    assert_eq!(report["insights"]["unknown_class_unattributed_us"], 0);
+    b.shutdown();
+}

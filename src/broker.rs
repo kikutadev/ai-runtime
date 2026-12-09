@@ -201,6 +201,7 @@ struct Job {
     peak_rss: Option<u64>,
     evidence: BrokerEvidence,
     waiting: Option<(&'static str, Instant)>,
+    unknown_blocker: Option<String>,
     tail_seen: Option<Instant>,
 }
 impl Job {
@@ -259,21 +260,34 @@ impl Job {
     }
     fn close_wait(&mut self, now: Instant) {
         if let Some((reason, since)) = self.waiting.take() {
+            let us = now.duration_since(since).as_micros().min(u64::MAX as u128) as u64;
             let value = self
                 .evidence
                 .queue_reason_us
                 .entry(reason.into())
                 .or_default();
-            *value = value
-                .saturating_add(now.duration_since(since).as_micros().min(u64::MAX as u128) as u64);
+            *value = value.saturating_add(us);
+            if let Some(blocker) = self.unknown_blocker.take() {
+                let map = &mut self.evidence.unknown_blocker_us;
+                let key = if map.len() < 32 || map.contains_key(&blocker) {
+                    blocker
+                } else {
+                    "other:".into()
+                };
+                let value = map.entry(key).or_default();
+                *value = value.saturating_add(us);
+            }
         }
     }
-    fn wait_for(&mut self, reason: &'static str, now: Instant) {
-        if self.waiting.is_some_and(|(old, _)| old == reason) {
+    fn wait_for(&mut self, reason: &'static str, now: Instant, blocker: Option<&str>) {
+        if self.waiting.is_some_and(|(old, _)| old == reason)
+            && self.unknown_blocker.as_deref() == blocker
+        {
             return;
         }
         self.close_wait(now);
         self.waiting = Some((reason, now));
+        self.unknown_blocker = blocker.map(str::to_owned);
     }
     fn view(&self) -> Value {
         let now = Instant::now();
@@ -758,6 +772,7 @@ fn serve(dir: &Path, policy_path: Option<&Path>) -> io::Result<()> {
                                 evidence: BrokerEvidence::default(),
                                 waiting: Some(("scheduling", submitted)),
                                 tail_seen: None,
+                                unknown_blocker: None,
                             };
                             let view = job.view();
                             jobs.insert(id, job);
