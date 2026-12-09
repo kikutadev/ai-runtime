@@ -873,7 +873,7 @@ mod tests {
             p.discover(
                 "auto-a",
                 "a",
-                true,
+                crate::planner::automatic::DiscoveryQuality::Host,
                 Some(512 * 1048576),
                 Some(1000),
                 Some(0),

@@ -1637,29 +1637,18 @@ fn automatic_learning_without_profiles_survives_restart_and_engine_change() {
     let r = b.get(&["wait", &first]);
     assert_eq!(r["state"], "succeeded");
     assert_eq!(
-        r["broker_evidence"]["automatic_learning"], "observing",
+        r["broker_evidence"]["automatic_learning"], "attributed_trial_ready",
         "{r}"
     );
     let key = r["broker_evidence"]["automatic_key"]
         .as_str()
         .unwrap()
         .to_owned();
-    assert!(
-        b.get(&["policy"])["profiles"]
-            .as_object()
-            .unwrap()
-            .is_empty()
-    );
+    assert_eq!(b.get(&["policy"])["profiles"][&key]["max_cohort_jobs"], 2);
     b.restart();
     assert_eq!(b.get(&["policy"])["automatic"][&key]["clean_solos"], 1);
-    let second = b.submit(&args);
     let a = b.submit(&args);
     let c = b.submit(&args);
-    let r = b.get(&["wait", &second]);
-    assert_eq!(
-        r["broker_evidence"]["automatic_learning"], "parallel_trial_ready",
-        "{r}"
-    );
     let a = b.get(&["wait", &a]);
     let c = b.get(&["wait", &c]);
     assert_eq!(a["class"], key);
@@ -1685,7 +1674,10 @@ fn automatic_learning_without_profiles_survives_restart_and_engine_change() {
     let r = b.get(&["wait", &next]);
     assert!(r["class"].is_null());
     assert_ne!(r["broker_evidence"]["automatic_key"], key);
-    assert_eq!(r["broker_evidence"]["automatic_learning"], "observing");
+    assert_eq!(
+        r["broker_evidence"]["automatic_learning"],
+        "attributed_trial_ready"
+    );
     b.shutdown();
 }
 
@@ -1713,7 +1705,7 @@ fn automatic_learning_measures_rolling_queue_without_barriers() {
     let id = b.submit(&args);
     let r = b.get(&["wait", &id]);
     assert_eq!(
-        r["broker_evidence"]["automatic_learning"], "observing",
+        r["broker_evidence"]["automatic_learning"], "attributed_trial_ready",
         "{r}"
     );
     let key = r["broker_evidence"]["automatic_key"]
@@ -1722,10 +1714,7 @@ fn automatic_learning_measures_rolling_queue_without_barriers() {
         .to_owned();
     let id = b.submit(&args);
     let r = b.get(&["wait", &id]);
-    assert_eq!(
-        r["broker_evidence"]["automatic_learning"], "parallel_trial_ready",
-        "{r}"
-    );
+    assert_eq!(r["class"], key);
     let ids = (0..10)
         .map(|i| {
             b.submit(&[

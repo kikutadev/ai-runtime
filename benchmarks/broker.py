@@ -112,11 +112,12 @@ def direct(commands, parallel):
     return elapsed_ms(start), outputs
 
 
-def broker_batch(path, commands, classes=None):
+def broker_batch(path, commands, classes=None, *, record=None, environment=None):
     start = time.perf_counter()
     ids = [rpc(path, {"op": "submit", "argv": cmd, "cwd": os.getcwd(),
                       "resource": "gpu", "priority": 0,
-                      "class": classes[i] if classes else None})["id"]
+                      "class": classes[i] if classes else None,
+                      "record": record, "environment": environment})["id"]
            for i, cmd in enumerate(commands)]
     done = [rpc(path, {"op": "wait", "id": id_}) for id_ in ids]
     wall = elapsed_ms(start)

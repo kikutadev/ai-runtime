@@ -130,7 +130,39 @@ pub(crate) fn workload_key(
         )
             .hash(h);
     }
-    metadata(&std::fs::metadata(&exe).ok()?, &mut h);
+    let exe_metadata = std::fs::metadata(&exe).ok()?;
+    if !exe_metadata.is_file() {
+        return None;
+    }
+    metadata(&exe_metadata, &mut h);
+    // An engine launcher can declare the complete set of versioned input
+    // files, including scripts/weights hidden behind positional arguments.
+    // This is a separate identity namespace. Missing/invalid inputs cannot
+    // fall back to the heuristic or accidentally reuse another profile.
+    if let Some(inputs) = env.and_then(|vars| vars.get("AI_RUNTIME_IDENTITY_FILES")) {
+        if inputs.len() > 32768 {
+            return None;
+        }
+        let mut files: Vec<String> = serde_json::from_str(inputs).ok()?;
+        if files.is_empty() || files.len() > 128 {
+            return None;
+        }
+        files.sort_unstable();
+        files.dedup();
+        "declared-files-v1".hash(&mut h);
+        files.len().hash(&mut h);
+        for file in files {
+            if file.is_empty() || file.len() > 4096 {
+                return None;
+            }
+            let m = std::fs::metadata(resolve(Path::new(&file))).ok()?;
+            if !m.is_file() {
+                return None;
+            }
+            metadata(&m, &mut h);
+        }
+        return Some(format!("auto-{:016x}", h.finish()));
+    }
     // Explicit output destinations are not inputs, even if they already
     // exist from an earlier run. Unrecognized positional file arguments
     // remain part of the identity; never guess that an input is an output.
@@ -157,6 +189,14 @@ pub(crate) fn workload_key(
     Some(format!("auto-{:016x}", h.finish()))
 }
 
+/// Memory evidence quality; timing still needs independent repeat samples.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum DiscoveryQuality {
+    Incomplete,
+    Host,
+    Attributed,
+}
+
 impl Policy {
     pub(crate) fn is_learned(&self, key: &str) -> bool {
         self.learning.automatic.contains_key(key) && self.profile(key).is_some()
@@ -164,11 +204,11 @@ impl Policy {
     pub(crate) fn learned_class(&self, key: &str) -> Option<String> {
         self.is_learned(key).then(|| key.to_owned())
     }
-    pub(crate) fn discover(
+    pub(super) fn discover(
         &mut self,
         key: &str,
         label: &str,
-        clean: bool,
+        quality: DiscoveryQuality,
         peak: Option<u64>,
         duration: Option<u64>,
         context: Option<u8>,
@@ -176,7 +216,10 @@ impl Policy {
         if !self.config.adaptive_memory || self.profile(key).is_some() {
             return None;
         }
-        if !clean || peak.is_none_or(|v| v == 0) || duration.is_none_or(|v| v == 0) {
+        if quality == DiscoveryQuality::Incomplete
+            || peak.is_none_or(|v| v == 0)
+            || duration.is_none_or(|v| v == 0)
+        {
             return self
                 .learning
                 .automatic
@@ -202,7 +245,7 @@ impl Policy {
         }
         e.clean_solos = e.clean_solos.saturating_add(1).min(2);
         let reservation = trial_reservation_mib(e.peak_bytes);
-        if e.clean_solos < 2 {
+        if e.clean_solos < 2 && quality != DiscoveryQuality::Attributed {
             return Some("observing");
         }
 
@@ -214,7 +257,11 @@ impl Policy {
                 max_cohort_jobs: Some(2.min(self.config.max_gpu_jobs)),
             },
         );
-        Some("parallel_trial_ready")
+        Some(if e.clean_solos == 1 {
+            "attributed_trial_ready"
+        } else {
+            "parallel_trial_ready"
+        })
     }
 }
 
@@ -385,7 +432,7 @@ mod tests {
             p.discover(
                 "auto-test",
                 "test",
-                true,
+                DiscoveryQuality::Host,
                 Some(32 * 1048576),
                 Some(1000),
                 Some(0),
@@ -443,7 +490,7 @@ mod tests {
             p.discover(
                 "auto-test",
                 "test",
-                true,
+                DiscoveryQuality::Host,
                 Some(32 * 1048576),
                 Some(1000),
                 Some(0),
@@ -520,13 +567,93 @@ mod tests {
     }
 
     #[test]
+    fn declared_inputs_ignore_positional_outputs_and_fail_closed() {
+        let root = std::env::temp_dir().join(format!("air-declared-key-{}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(root.clone());
+        std::fs::write(root.join("model"), "weights").unwrap();
+        std::fs::write(root.join("script"), "engine").unwrap();
+        let mut args = vec!["/usr/bin/true".into(), "result.bin".into()];
+        let mut vars = BTreeMap::from([(
+            "AI_RUNTIME_IDENTITY_FILES".into(),
+            r#"["model","script"]"#.into(),
+        )]);
+        let key = workload_key("declared", &args, &root, Some(&vars)).unwrap();
+        std::fs::write(root.join("result.bin"), "result").unwrap();
+        args[1] = root.join("result.bin").to_string_lossy().into_owned();
+        assert_eq!(
+            workload_key("declared", &args, &root, Some(&vars)).unwrap(),
+            key
+        );
+        vars.insert(
+            "AI_RUNTIME_IDENTITY_FILES".into(),
+            r#"["script","model","model"]"#.into(),
+        );
+        assert_eq!(
+            workload_key("declared", &args, &root, Some(&vars)).unwrap(),
+            key
+        );
+        std::fs::write(root.join("script"), "new engine").unwrap();
+        assert_ne!(
+            workload_key("declared", &args, &root, Some(&vars)).unwrap(),
+            key
+        );
+        std::fs::remove_file(root.join("model")).unwrap();
+        assert!(workload_key("declared", &args, &root, Some(&vars)).is_none());
+        vars.insert("AI_RUNTIME_IDENTITY_FILES".into(), "invalid".into());
+        assert!(workload_key("declared", &args, &root, Some(&vars)).is_none());
+    }
+
+    #[test]
+    fn first_attributed_trial_keeps_memory_margin_and_repeated_timing_gate() {
+        let mut p = policy();
+        assert_eq!(
+            p.discover(
+                "auto-attributed",
+                "attributed",
+                DiscoveryQuality::Attributed,
+                Some(200 * 1048576),
+                Some(1000),
+                Some(0)
+            ),
+            Some("attributed_trial_ready")
+        );
+        assert_eq!(p.profiles()["auto-attributed"].peak_mib, 512);
+        assert_eq!(p.profiles()["auto-attributed"].max_cohort_jobs, Some(2));
+        assert_eq!(p.learning.automatic["auto-attributed"].clean_solos, 1);
+        assert!(
+            p.learning.automatic["auto-attributed"].bands[&0]
+                .rate(1)
+                .is_none()
+        );
+        assert_eq!(
+            p.discover(
+                "auto-incomplete",
+                "incomplete",
+                DiscoveryQuality::Incomplete,
+                Some(200 * 1048576),
+                Some(1000),
+                Some(0)
+            ),
+            None
+        );
+        assert!(p.profile("auto-incomplete").is_none());
+    }
+
+    #[test]
     fn unfunded_observation_does_not_poison_future_discovery() {
         let mut p = policy();
         assert_eq!(
             p.discover(
                 "auto-new",
                 "new",
-                true,
+                DiscoveryQuality::Host,
                 Some(2 * 1024 * 1048576),
                 Some(1000),
                 Some(0)
@@ -539,7 +666,7 @@ mod tests {
                 p.discover(
                     "auto-new",
                     "new",
-                    true,
+                    DiscoveryQuality::Host,
                     Some(32 * 1048576),
                     Some(1000),
                     Some(0)

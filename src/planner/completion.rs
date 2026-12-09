@@ -1,5 +1,5 @@
 //! Completion-driven control. Consumes observed facts, not history writers.
-use super::{Policy, RecoveryCohort, scale_context};
+use super::{Policy, RecoveryCohort, automatic::DiscoveryQuality, scale_context};
 use crate::history::BrokerEvidence;
 use std::time::Instant;
 
@@ -47,7 +47,18 @@ impl Policy {
                 .discover(
                     key,
                     observation.label,
-                    clean_solo && clean == Some(true),
+                    if !clean_solo || clean != Some(true) {
+                        DiscoveryQuality::Incomplete
+                    } else if basis == "engine_and_tree"
+                        && evidence
+                            .engine_allocation
+                            .as_ref()
+                            .is_some_and(|a| a.allocation_samples >= 3)
+                    {
+                        DiscoveryQuality::Attributed
+                    } else {
+                        DiscoveryQuality::Host
+                    },
                     measured,
                     observation.run_ms,
                     scale_context(observation.start_gpu_pct, io_band),

@@ -17,6 +17,8 @@ def main():
     for name in ("baseline", "candidate", "engine", "model", "output"):
         p.add_argument("--" + name, type=Path, required=True)
     p.add_argument("--repeats", type=int, choices=range(1, 9), default=3)
+    p.add_argument("--discovery", action="store_true",
+                   help="Compare three queued requests with no pre-registered profile")
     p.add_argument("--host-ceiling", action="store_true",
                    help="Compare the fixed 6912 MiB ceiling with host-derived admission")
     a = p.parse_args()
@@ -35,12 +37,20 @@ def main():
               "live_reservation_credit_pct": 25,
               "profiles": {"text": {"solo_ms": 1500, "peak_mib": 1024}}}
     policies = {mode: dict(policy) for mode in binaries}
+    if a.discovery and a.host_ceiling:
+        p.error("select one comparison")
+    if a.discovery:
+        for policy in policies.values():
+            policy.pop("profiles")
     if a.host_ceiling:
         policies["baseline"].update(memory_budget_mib=6912, live_reservation_credit_pct=0)
         policies["candidate"].pop("memory_budget_mib")
         policies["candidate"].pop("live_reservation_credit_pct")
     prompts = ("A blue ceramic cup", "A red fox in a forest")
-    data = {"workload": "P-Image text conditioning, two fixed independent prompts",
+    if a.discovery:
+        prompts += ("A green glass bottle",)
+    data = {"workload": "P-Image text conditioning, fixed independent prompts",
+            "discovery": a.discovery, "requests_per_trial": len(prompts),
             "runtime_sha256": {k: file_digest(v) for k, v in binaries.items()},
             "engine_sha256": file_digest(engine), "policies": policies,
             "external_gpu_load_controlled": False, "trials": [], "stopped_reason": None}
@@ -58,14 +68,16 @@ def main():
                 if pre["memory_pressure_raw"] != 1 or headroom < 3072:
                     raise RuntimeError("insufficient_headroom")
                 with tempfile.TemporaryDirectory(prefix="air-refactor-") as temp:
-                    outputs = [Path(temp) / f"{j}.f32" for j in range(2)]
+                    outputs = [Path(temp) / f"{j}.f32" for j in range(len(prompts))]
                     commands = [[str(engine), "condition", str(model), prompt, str(out)]
                                 for prompt, out in zip(prompts, outputs)]
                     with server(str(runtime), policies[mode]) as (sock, _, _):
-                        wall, _, jobs = broker_batch(sock, commands, ["text"] * 2)
+                        wall, _, jobs = broker_batch(
+                            sock, commands, None if a.discovery else ["text"] * len(prompts),
+                            record="text-discovery" if a.discovery else None)
                         records = [json.loads(f.read_text()) for f in
                                    (sock.parent / "history").glob("*.json")]
-                        if len(records) != 2:
+                        if len(records) != len(prompts):
                             raise RuntimeError("missing_history")
                     hashes = [file_digest(f) for f in outputs]
                 post = metrics(runtime)
@@ -76,6 +88,9 @@ def main():
                                for r in records]
                 row = {"version": mode, "repeat": i + 1, "wall_ms": wall,
                        "peak_parallel": peak_parallel(jobs), "output_sha256": hashes,
+                       "queue_ms": [j["queue_ms"] for j in jobs],
+                       "learning": [j["broker_evidence"].get("automatic_learning") for j in jobs],
+                       "job_peak_parallel": [j["broker_evidence"].get("peak_gpu_children") for j in jobs],
                        "peak_single_tree_bytes": max(peaks),
                        "peak_single_metal_bytes": max(allocations),
                        "clean": all(clean(pre, post, r) for r in records),
