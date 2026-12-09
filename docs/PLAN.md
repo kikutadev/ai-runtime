@@ -8,6 +8,9 @@
 
 **第1段階の実装・実測:** P-Image 5a4ebe2は独立画像要求1〜8件のmanifest、総1024 token、packed条件生成、共通Metal runtime・mapped checkpoint、同一denoise/VAE/出力経路を実装。単独生成はVAE前のcheckpoint解放を維持する。c4acb81は直接子の原子的な要求進捗報告を既存watchdogで読み、部分失敗・取消でも公開済み要求を区別し、履歴に応答分布を集計。Rust102件、Python16件、P-Image Rust58件（21件の実モデル等の任意テストは未実行）、Clippy、release成功。初回の旧独立2件対新共有2件は20.078→14.877秒。[初回実測](assets/request-render-ab.json)。最終版同一binaryの416×608・1step refinement×2、直列・2並列・共有各3組、全18画像・latentの対応hash一致・正常圧力・swap/swapout増分なし。[反復実測](assets/request-render-repeated.json)。wall中央値18.391/12.995/15.075秒、初回出力9.368/12.972/9.385秒、単一process最大footprint中央値1001/1265/1006MiB、processピーク合計1999/2263/1006MiB（同時ピークではない）、全ホストGPU割当観測最大の中央値3832/5142/3862MiB（外部割当を含む）。共有は直列より18%短縮、最速の2並列に対しては16%遅いが初回出力とメモリに利点。外部GPU負荷・cache非統制。共有を常に選ばない。c4acb81の本番正常shutdown・launchctl再起動・成功履歴確認、既存自動64・実効11件の引継ぎ、checkpointエラーなし。 本番の実GPUで2要求とも正常完了（14.314秒）、次の比較では第2要求の非有限latentを意図的に拒否（9.391秒）し、第1要求のPNG/latent完全一致、2件中1完了の部分結果と失敗履歴を確認。[本番受入](assets/request-render-production.json)。実用FHD全工程、denoise layer-major重み再利用、LLM常駐worker、個別取消、異種協調は未実装・未検証。
 
+
+**第2段階: bounded resident session.** 既存brokerのJobを唯一のlease/process-group所有者とし、明示session-openで最初のJSON要求と固定最大件数・idle期限を受け付ける。常駐中は未知の排他GPU構成とし、通常の自動profile学習から除外（idleを含む実行時間を推論速度に混ぜない）。session-sendは前の完了を確認してから次の一件を原子的なprivate mailboxへ渡す。完了報告は既存request_progress契約を再利用。session-close・idle期限・他GPU要求の到着は、未完了の要求を壊さず境界で終了を指示する。終了指示に応じないidle workerは既存cancel/reapで回収する。現段階は逐次会話/対話要求用、独立jobの暗黙結合や複数pending queueを増設しない。直接子workerの異常終了、個別要求完了、待ち仕事による回収、broker停止時のlease維持を試験。P-Imageの同一render経路で実workerを実装し、Qwenの既存HTTP serverとの接続は独立した評価とする。既存GPU仕事を中断しない。実機検証なしに常駐による速度優位は主張しない。
+
 ## 実行基盤の整理と公開準備
 
 通常のrun/submitは単一brokerに統合済み。旧独立batch/rolling、offline DP、dispatch別名、未実証の終盤予約減額・固定時間超過停止を削除し、設定・学習・実行・観測・永続化の所有権を分離した。完了結果の最小化、履歴の逐次JSON出力、foregroundの単一監視ループ、子へのlease継承統一も実装済み。採用理由は[ADR 0008](adr/0008-runtime-ownership.md)・[ADR 0009](adr/0009-single-broker.md)、詳細な変更と比較はGit履歴・下記実測索引を参照する。
