@@ -285,7 +285,7 @@ pub(super) fn mark_waiting(
             j.recorder
                 .as_ref()
                 .map(|r| r.label())
-                .filter(|s| crate::history::valid_label(s))
+                .filter(|s| crate::execution::valid_label(s))
                 .unwrap_or("unclassified")
                 .to_owned()
         };

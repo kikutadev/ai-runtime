@@ -1,6 +1,7 @@
 //! CLI request construction, synchronous dispatch and output streaming.
 use super::{
-    Request, Resource, SOCKET, SignalGuard, invalid, read_frame, same_user, send_frame, serve,
+    MAX_RESPONSE_FRAME, Request, Resource, SOCKET, SignalGuard, invalid, read_frame, same_user,
+    send_frame, serve,
 };
 use crate::state_dir;
 use serde_json::Value;
@@ -27,9 +28,9 @@ fn request_stream(request: &Request) -> io::Result<UnixStream> {
     Ok(stream)
 }
 fn response(stream: &UnixStream) -> io::Result<Value> {
-    let response: Value = read_frame(stream)?;
+    let mut response: Value = read_frame(stream, MAX_RESPONSE_FRAME)?;
     if response["ok"] == true {
-        Ok(response["result"].clone())
+        Ok(response["result"].take())
     } else {
         Err(io::Error::other(
             response["error"].as_str().unwrap_or("broker error"),

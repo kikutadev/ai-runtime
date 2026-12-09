@@ -104,9 +104,7 @@ impl Runtime {
                     .is_some_and(|t| t.elapsed() >= Duration::from_secs(2))
                 && let Some(child) = &job.child
             {
-                unsafe {
-                    libc::kill(-(child.id() as i32), libc::SIGKILL);
-                }
+                crate::kernel::signal_group(child, libc::SIGKILL);
             }
         }
         if !jobs
@@ -276,7 +274,7 @@ impl Runtime {
                     }
                 }
             }
-            Request::Jobs => ok(json!(jobs.values().map(Job::view).collect::<Vec<_>>())),
+            Request::Jobs => ok(Value::Array(jobs.values().map(Job::view).collect())),
             Request::Job { id } => jobs
                 .get(&id)
                 .map(|j| ok(j.view()))
@@ -454,14 +452,9 @@ impl Runtime {
                             .filter(|p| !p.cache_files.is_empty())
                             .map(|p| crate::cache::probe(&p.cache_files));
                     }
-                    if let Err(e) = launch(job, fd, running + 1, host_sampler) {
-                        if let Some(mut child) = job.child.take() {
-                            if matches!(child.try_wait(), Ok(None)) {
-                                unsafe {
-                                    libc::kill(-(child.id() as i32), libc::SIGKILL);
-                                }
-                            }
-                            let _ = child.wait();
+                    if let Err(e) = launch(job, fd, running + 1, host_sampler, lease.as_ref()) {
+                        if let Some(child) = job.child.take() {
+                            crate::kernel::kill_and_reap_group(child);
                         }
                         job.finish(
                             State::Failed,

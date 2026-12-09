@@ -3,8 +3,9 @@ use super::{Record, directory, exceeds_reservation, now_ms, unfinished_kind};
 use serde::Serialize;
 use std::{
     collections::BTreeMap,
-    fs::{self, File},
+    fs::{self, OpenOptions},
     io,
+    os::unix::fs::OpenOptionsExt,
     path::Path,
 };
 
@@ -268,11 +269,14 @@ pub fn report(root: &Path, since_hours: Option<u64>) -> io::Result<()> {
             continue;
         }
         let parsed = (|| -> io::Result<Record> {
-            let file = File::open(entry.path())?;
-            if file.metadata()?.len() > 64 * 1024 {
-                return Err(io::Error::other("record too large"));
+            let file = OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+                .open(entry.path())?;
+            if !file.metadata()?.is_file() {
+                return Err(io::Error::other("invalid history record"));
             }
-            Ok(serde_json::from_reader(file)?)
+            crate::storage::read_json(file, crate::storage::HISTORY_JSON_LIMIT)
         })();
         let Ok(r) = parsed else {
             unreadable += 1;

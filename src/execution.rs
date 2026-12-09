@@ -32,3 +32,9 @@ impl Resource {
         }
     }
 }
+pub(crate) fn valid_label(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 96
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+}

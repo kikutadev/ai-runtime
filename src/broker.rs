@@ -1,7 +1,8 @@
 //! Local, foreground broker. Kernel events drive admission and child reaping.
 use crate::{
     GpuLease,
-    history::{BrokerEvidence, Recorder, valid_label},
+    execution::valid_label,
+    history::{BrokerEvidence, Recorder},
     planner::{MemoryHeadroom, Policy, RecoveryCohort},
     telemetry::Sampler,
 };
@@ -34,7 +35,8 @@ use runtime::Runtime;
 mod client;
 pub(crate) use client::command;
 
-const MAX_FRAME: u64 = 1024 * 1024;
+const MAX_REQUEST_FRAME: u64 = 1024 * 1024;
+const MAX_RESPONSE_FRAME: u64 = 8 * 1024 * 1024;
 const MAX_JOBS: usize = 256;
 const MAX_CONNECTIONS: usize = 64;
 const SOCKET: &str = "broker.sock";
@@ -120,27 +122,43 @@ fn error(message: impl ToString) -> Value {
     json!({"ok":false,"error":message.to_string()})
 }
 fn ok(value: Value) -> Value {
-    json!({"ok":true,"result":value})
+    Value::Object(
+        [("ok".into(), Value::Bool(true)), ("result".into(), value)]
+            .into_iter()
+            .collect(),
+    )
 }
 fn invalid(s: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, s)
 }
-fn read_frame<T: serde::de::DeserializeOwned>(stream: &UnixStream) -> io::Result<T> {
+fn read_frame<T: serde::de::DeserializeOwned>(stream: &UnixStream, limit: u64) -> io::Result<T> {
     let mut bytes = Vec::new();
     BufReader::new(stream)
-        .take(MAX_FRAME + 1)
+        .take(limit + 1)
         .read_until(b'\n', &mut bytes)?;
-    if bytes.last() != Some(&b'\n') || bytes.len() as u64 > MAX_FRAME {
+    if bytes.last() != Some(&b'\n') || bytes.len() as u64 > limit {
         return Err(invalid("invalid or oversized frame"));
     }
     serde_json::from_slice(&bytes).map_err(|e| invalid(&e.to_string()))
 }
-fn send_frame(stream: &mut UnixStream, value: &impl Serialize) -> io::Result<()> {
+fn encode_frame(value: &impl Serialize, limit: u64) -> io::Result<Vec<u8>> {
     let mut data = serde_json::to_vec(value)?;
-    if data.len() as u64 >= MAX_FRAME {
+    if data.len() as u64 >= limit {
         return Err(invalid("frame too large"));
     }
     data.push(b'\n');
+    Ok(data)
+}
+fn send_frame(stream: &mut UnixStream, value: &impl Serialize) -> io::Result<()> {
+    stream.write_all(&encode_frame(value, MAX_REQUEST_FRAME)?)
+}
+fn send_response(stream: &mut UnixStream, response: &Value) -> io::Result<()> {
+    // Serialization failure is distinct from a partial socket write. Return
+    // a small error frame instead of silently disconnecting a valid request.
+    let data = match encode_frame(response, MAX_RESPONSE_FRAME) {
+        Ok(data) => data,
+        Err(_) => encode_frame(&error("response exceeds frame limit"), MAX_RESPONSE_FRAME)?,
+    };
     stream.write_all(&data)
 }
 fn same_user(stream: &UnixStream) -> bool {
@@ -357,9 +375,13 @@ impl Job {
         self.argv = Vec::new();
         self.cwd = PathBuf::new();
         self.environment = None;
-        let value = ok(self.view());
-        for waiter in std::mem::take(&mut self.waiters) {
-            let _ = waiter.send(value.clone());
+        let mut waiters = std::mem::take(&mut self.waiters);
+        if let Some(last) = waiters.pop() {
+            let value = ok(self.view());
+            for waiter in waiters {
+                let _ = waiter.send(value.clone());
+            }
+            let _ = last.send(value);
         }
     }
     fn reap(
@@ -375,21 +397,13 @@ impl Job {
                 recorder.observe_child(child_id);
             }
             self.observe_tail();
-            // Exactly one reaper owns these children. wait4 obtains per-child
-            // usage, unlike cumulative RUSAGE_CHILDREN in a long-lived broker.
-            let mut raw = 0;
-            let mut usage: libc::rusage = unsafe { std::mem::zeroed() };
-            let pid = unsafe { libc::wait4(child_id as i32, &mut raw, libc::WNOHANG, &mut usage) };
-            if pid == 0 {
+            let Some((status, peak_rss)) = crate::kernel::reap_group(
+                self.child.as_ref().unwrap(),
+                self.state == State::Cancelling,
+            )?
+            else {
                 return Ok(());
-            }
-            if pid < 0 {
-                let e = io::Error::last_os_error();
-                if e.kind() == io::ErrorKind::Interrupted {
-                    return Ok(());
-                }
-                return Err(e);
-            }
+            };
             let snapshot = sampler.sample();
             if self.resource == Resource::Gpu {
                 host_risk.observe(snapshot, initial);
@@ -397,8 +411,7 @@ impl Job {
             if let Some(recorder) = &mut self.recorder {
                 recorder.observe_host(snapshot);
             }
-            let status = std::process::ExitStatus::from_raw(raw);
-            self.peak_rss = (usage.ru_maxrss > 0).then_some(usage.ru_maxrss as u64);
+            self.peak_rss = peak_rss;
             if self.resource == Resource::Gpu && status.success() && self.state != State::Cancelling
             {
                 let path = self.log_dir.join("metal-allocation.json");
@@ -439,9 +452,7 @@ impl Job {
             if let Some(child) = &self.child {
                 // The direct child is unreaped, so this process group cannot
                 // have been reassigned to a different job.
-                unsafe {
-                    libc::kill(-(child.id() as i32), libc::SIGTERM);
-                }
+                crate::kernel::signal_group(child, libc::SIGTERM);
             }
             self.state = State::Cancelling;
             self.cancel_at = Some(Instant::now());
@@ -450,13 +461,8 @@ impl Job {
 }
 impl Drop for Job {
     fn drop(&mut self) {
-        if let Some(child) = &mut self.child {
-            if matches!(child.try_wait(), Ok(None)) {
-                unsafe {
-                    libc::kill(-(child.id() as i32), libc::SIGKILL);
-                }
-            }
-            let _ = child.wait();
+        if let Some(child) = self.child.take() {
+            crate::kernel::kill_and_reap_group(child);
         }
     }
 }
@@ -468,7 +474,13 @@ fn open_log(path: &Path) -> io::Result<File> {
         .mode(0o600)
         .open(path)
 }
-fn launch(job: &mut Job, fd: i32, gpu_children: usize, sampler: &mut Sampler) -> io::Result<()> {
+fn launch(
+    job: &mut Job,
+    fd: i32,
+    gpu_children: usize,
+    sampler: &mut Sampler,
+    lease: Option<&GpuLease>,
+) -> io::Result<()> {
     job.close_wait(Instant::now());
     fs::DirBuilder::new().mode(0o700).create(&job.log_dir)?;
     let out = open_log(&job.log_dir.join("stdout.log"))?;
@@ -500,14 +512,20 @@ fn launch(job: &mut Job, fd: i32, gpu_children: usize, sampler: &mut Sampler) ->
     {
         eprintln!("ai-runtime: could not start broker record: {e}");
     }
-    let child = command
+    command
         .args(&job.argv[1..])
         .current_dir(&job.cwd)
         .stdin(Stdio::null())
         .stdout(out)
         .stderr(err)
-        .process_group(0)
-        .spawn()?;
+        .process_group(0);
+    let child = if job.resource == Resource::Gpu {
+        lease
+            .ok_or_else(|| io::Error::other("GPU launch without lease"))?
+            .spawn_inheriting(command)?
+    } else {
+        command.spawn()?
+    };
     let pid = child.id();
     if let Some(recorder) = &mut job.recorder {
         recorder.observe_child(pid);
@@ -679,7 +697,7 @@ fn serve(dir: &Path, policy_path: Option<&Path>) -> io::Result<()> {
                         {
                             return;
                         }
-                        let response = match read_frame::<Request>(&stream) {
+                        let response = match read_frame::<Request>(&stream, MAX_REQUEST_FRAME) {
                             Ok(request) => {
                                 let (reply_tx, recv) = mpsc::channel();
                                 let disconnected = Arc::new(AtomicBool::new(false));
@@ -712,10 +730,29 @@ fn serve(dir: &Path, policy_path: Option<&Path>) -> io::Result<()> {
                             }
                             Err(e) => error(e),
                         };
-                        let _ = send_frame(&mut stream, &response);
+                        let _ = send_response(&mut stream, &response);
                     });
                 }
             }
         }
+    }
+}
+#[cfg(test)]
+mod frame_tests {
+    use super::*;
+    #[test]
+    fn encoded_frame_limit_includes_newline() {
+        assert_eq!(encode_frame(&123, 4).unwrap(), b"123\n");
+        assert!(encode_frame(&123, 3).is_err());
+    }
+
+    #[test]
+    fn oversized_response_returns_explicit_error_frame() {
+        let (mut sender, receiver) = UnixStream::pair().unwrap();
+        let response = Value::String("x".repeat(MAX_RESPONSE_FRAME as usize));
+        send_response(&mut sender, &response).unwrap();
+        let reply: Value = read_frame(&receiver, MAX_RESPONSE_FRAME).unwrap();
+        assert_eq!(reply["ok"], false);
+        assert_eq!(reply["error"], "response exceeds frame limit");
     }
 }

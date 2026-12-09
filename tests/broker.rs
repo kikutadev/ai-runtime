@@ -220,6 +220,129 @@ fn broker_signal_drains_jobs_and_releases_lease() {
 }
 
 #[test]
+fn broker_crash_preserves_gpu_lease_without_inheriting_into_cpu_jobs() {
+    let mut b = Broker::new(None);
+    let pressure = b.get(&["metrics"]);
+    if pressure["memory_pressure_raw"] != 1 {
+        b.shutdown();
+        return;
+    }
+    let gpu_ready = b.dir.join("gpu-ready");
+    let cpu_ready = b.dir.join("cpu-ready");
+    let gpu_release = b.dir.join("gpu-release");
+    let cpu_release = b.dir.join("cpu-release");
+    let source = "import pathlib,sys,time\nready,release=map(pathlib.Path,sys.argv[1:])\nready.touch()\nend=time.monotonic()+8\nwhile not release.exists() and time.monotonic()<end: time.sleep(.01)\nready.with_suffix('.done').touch()";
+    let gpu = b.submit(&[
+        "--",
+        "/usr/bin/python3",
+        "-c",
+        source,
+        gpu_ready.to_str().unwrap(),
+        gpu_release.to_str().unwrap(),
+    ]);
+    b.until(&gpu, "running");
+    let cpu = b.submit(&[
+        "--resource",
+        "cpu",
+        "--",
+        "/usr/bin/python3",
+        "-c",
+        source,
+        cpu_ready.to_str().unwrap(),
+        cpu_release.to_str().unwrap(),
+    ]);
+    b.until(&cpu, "running");
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while !gpu_ready.exists() || !cpu_ready.exists() {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    b.child.kill().unwrap();
+    b.child.wait().unwrap();
+    assert_eq!(
+        b.call(&["direct", "--try", "--", "/usr/bin/true"])
+            .status
+            .code(),
+        Some(75)
+    );
+    fs::write(&gpu_release, b"").unwrap();
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        if b.call(&["direct", "--try", "--", "/usr/bin/true"])
+            .status
+            .success()
+        {
+            break;
+        }
+        assert!(Instant::now() < deadline, "CPU child retained GPU lease");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    fs::write(&cpu_release, b"").unwrap();
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while !cpu_ready.with_extension("done").exists() {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn cancellation_kills_group_even_when_leader_exits_first() {
+    let mut b = Broker::new(None);
+    let ready = b.dir.join("descendant-ready");
+    let late = b.dir.join("descendant-survived");
+    // Descendant ignores TERM, leader uses the default disposition. Both
+    // remain in the broker-created process group.
+    let source = "import os,signal,sys,time,pathlib\nif os.fork()==0:\n signal.signal(signal.SIGTERM,signal.SIG_IGN)\n pathlib.Path(sys.argv[1]).touch()\n time.sleep(1.2)\n pathlib.Path(sys.argv[2]).touch()\n os._exit(0)\nelse: time.sleep(5)";
+    let id = b.submit(&[
+        "--",
+        "/usr/bin/python3",
+        "-c",
+        source,
+        ready.to_str().unwrap(),
+        late.to_str().unwrap(),
+    ]);
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while !ready.exists() {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    b.get(&["cancel", &id]);
+    assert_eq!(b.call(&["wait", &id]).status.code(), Some(130));
+    std::thread::sleep(Duration::from_millis(1300));
+    assert!(!late.exists(), "cancelled descendant continued to execute");
+    assert!(
+        b.call(&["direct", "--try", "--", "/usr/bin/true"])
+            .status
+            .success()
+    );
+    b.shutdown();
+}
+
+#[test]
+fn large_valid_policy_response_preserves_all_profiles() {
+    let path = format!("/fixture/{}", "x".repeat(600));
+    let profiles: serde_json::Map<String, Value> = (0..1800)
+        .map(|i| {
+            (
+                format!("class-{i:04}"),
+                json!({"solo_ms":1000, "peak_mib":128, "cache_files":[path]}),
+            )
+        })
+        .collect();
+    let mut b = Broker::new(Some(json!({"memory_budget_mib":2048, "profiles":profiles})));
+    let out = b.call(&["policy"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(out.stdout.len() > 1024 * 1024);
+    let policy: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(policy["profiles"].as_object().unwrap().len(), 1800);
+    b.shutdown();
+}
+
+#[test]
 fn external_lease_is_respected_and_cpu_bypasses() {
     let mut b = Broker::new(None);
     let mut external = Broker::command(&b.dir)

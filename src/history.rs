@@ -2,7 +2,8 @@
 //! environment, prompts, or output. Atomic replacement makes incomplete runs
 //! distinguishable from completed ones.
 use crate::{
-    storage::persist_json,
+    execution::valid_label,
+    storage::{HISTORY_JSON_LIMIT, persist_json},
     telemetry::{Sampler, Snapshot},
 };
 mod calibration;
@@ -28,12 +29,6 @@ fn now_ms() -> u64 {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis() as u64
-}
-pub fn valid_label(s: &str) -> bool {
-    !s.is_empty()
-        && s.len() <= 96
-        && s.bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
 }
 fn directory(root: &Path) -> io::Result<PathBuf> {
     let path = root.join("history");
@@ -565,7 +560,7 @@ impl Recorder {
         Ok(recorder)
     }
     fn persist(&mut self) -> io::Result<()> {
-        persist_json(&self.path, &self.record)
+        persist_json(&self.path, &self.record, HISTORY_JSON_LIMIT)
     }
     pub(crate) fn observe_child(&mut self, pid: u32) {
         let now = Instant::now();
@@ -700,7 +695,8 @@ impl Recorder {
                             if last_checkpoint.elapsed() >= Duration::from_secs(10) {
                                 checkpoint.last_checkpoint_unix_ms = Some(now_ms());
                                 checkpoint.during_run = Some(agg.clone());
-                                if let Err(e) = persist_json(&path, &checkpoint) {
+                                if let Err(e) = persist_json(&path, &checkpoint, HISTORY_JSON_LIMIT)
+                                {
                                     eprintln!(
                                         "ai-runtime: could not checkpoint execution record: {e}"
                                     );

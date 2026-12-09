@@ -91,6 +91,28 @@ impl GpuLease {
         }
     }
 
+    /// Spawn with this lease inherited by this child only. Keep the parent FD
+    /// CLOEXEC so unrelated children cannot accidentally prolong the lease.
+    pub fn spawn_inheriting(
+        &self,
+        mut command: std::process::Command,
+    ) -> io::Result<std::process::Child> {
+        use std::os::unix::process::CommandExt;
+        let fd = self.0.as_raw_fd();
+        // The lease remains borrowed until spawn returns. Only async-signal-safe
+        // fcntl calls execute in the forked child before exec.
+        unsafe {
+            command.pre_exec(move || {
+                let flags = libc::fcntl(fd, libc::F_GETFD);
+                if flags < 0 || libc::fcntl(fd, libc::F_SETFD, flags & !libc::FD_CLOEXEC) < 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        command.spawn()
+    }
+
     pub fn inherit_on_exec(&self) -> io::Result<()> {
         let fd = self.0.as_raw_fd();
         let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };

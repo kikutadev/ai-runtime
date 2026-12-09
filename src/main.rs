@@ -8,7 +8,6 @@ mod history;
 #[cfg(target_os = "macos")]
 mod kernel;
 mod planner;
-#[cfg(target_os = "macos")]
 mod storage;
 mod supervisor;
 use execution::Resource;
@@ -146,12 +145,7 @@ fn parse(args: Vec<OsString>) -> Result<Action, String> {
                             .next()
                             .and_then(|s| s.into_string().ok())
                             .ok_or("missing record label")?;
-                        if label.is_empty()
-                            || label.len() > 96
-                            || !label
-                                .bytes()
-                                .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
-                        {
+                        if !execution::valid_label(&label) {
                             return Err(
                                 "record label must be 1..96 ASCII letters, digits, . _ -".into()
                             );

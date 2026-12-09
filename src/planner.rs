@@ -82,15 +82,7 @@ fn key(classes: impl Iterator<Item = String>) -> Vec<String> {
     key
 }
 fn load_json<T: serde::de::DeserializeOwned>(path: &Path) -> io::Result<T> {
-    use std::io::Read;
-    let mut bytes = Vec::new();
-    std::fs::File::open(path)?
-        .take(4 * 1024 * 1024 + 1)
-        .read_to_end(&mut bytes)?;
-    if bytes.len() > 4 * 1024 * 1024 {
-        return Err(invalid("profile file too large"));
-    }
-    serde_json::from_slice(&bytes).map_err(|e| invalid(&e.to_string()))
+    crate::storage::read_json(std::fs::File::open(path)?, crate::storage::STATE_JSON_LIMIT)
 }
 
 #[derive(Clone, Copy, Default, Deserialize, Serialize, PartialEq, Eq)]

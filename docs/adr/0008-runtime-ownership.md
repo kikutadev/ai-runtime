@@ -23,6 +23,12 @@ Recorder は観測・完了記録を担当し、CompletionObservation を作成�
 
 Resource は排他GPU・協調GPU・CPUの起動契約を統一する。broker、client、foreground supervisorはkernelのkqueueとシグナルガードを使用する。offline DP、rolling、測定済みbrokerは同じ measured_group_time の適格性判定を使用する。既存CLI・Rust/C APIは維持する。
 
+## 子プロセスの寿命と容量境界
+
+brokerのleaseは親だけでなくGPU子にも継承する。fork後の子でのみFD_CLOEXECを解除し、親のFD属性は変更しない。CPU/cooperative子を起動してもleaseを引き延ばさない。取消・異常回収ではwaitid(WNOWAIT)によりリーダーPIDを保持したままプロセスグループへSIGKILLを送り、wait4による直接子の状態とRSSを回収する。子孫の終了待ちや分離したグループの追跡は行わない。FDを閉じるエンジンのbroker強制終了を完全に保護するには別の監督機構が必要になるため、現時点で追加しない。
+
+policyとjobsの応答は複数の有効な観測を集約するため、1MiBの要求上限とは別に8MiBの応答上限を使用し、上限超過は明示的なエラーとする。既存JSON構造・接続上限は維持する。個別履歴は既存読取上限64KiBを保存にも適用し、実際に読み取るバイト数も制限する。checkpointとpolicyは4MiB。待機者がいない完了時の応答生成やJSON値の不要な複製を避ける。
+
 ## 採用しなかった案
 
 全面置換や別brokerへの移行は既存実測との比較と稼働中の運用を難しくする。別プロセス・クレートや汎用イベントバスを追加する必要もない。単一の実行状態を保ったまま境界を段階的に変更する。

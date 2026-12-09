@@ -261,8 +261,8 @@ impl Policy {
                         auto.evidence.rate_model = 2;
                     }
                     if !key.starts_with("auto-")
-                        || !crate::history::valid_label(&key)
-                        || !crate::history::valid_label(&auto.evidence.label)
+                        || !crate::execution::valid_label(&key)
+                        || !crate::execution::valid_label(&auto.evidence.label)
                         || !(1..=2).contains(&auto.evidence.clean_solos)
                         || auto.evidence.peak_bytes == 0
                         || auto.evidence.solo_ms == 0
@@ -419,7 +419,7 @@ impl Policy {
                     })
                     .collect(),
             };
-            crate::storage::persist_json(&c.path, &snapshot)
+            crate::storage::persist_json(&c.path, &snapshot, crate::storage::STATE_JSON_LIMIT)
         })();
         self.learning.checkpoint_error = result.is_err();
         result
