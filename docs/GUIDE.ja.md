@@ -383,3 +383,14 @@ python3 benchmarks/text_pipeline.py --engine "$ENGINE" --model "$MODEL_ROOT" --o
 ```
 
 GPUのない制御テストと実GPU速度比較を区別してください。
+
+### 重み共有packed batch
+
+P-Imageの明示バッチCLIは独立した最大8プロンプト（合計1024トークン以内）を1回の推論で処理します。出力は入力順の連結f32（5120要素/token）、stdout JSONのtoken_lengthsで分割します。ai-runtimeには1ジョブとして通常受付され、個々のCLIを自動結合するわけではありません。
+
+```sh
+ai-run p-image-condition-packed4 -- "$ENGINE" condition-batch "$MODEL_ROOT" output.f32 "A blue ceramic cup" "A red fox in a forest" "Moonlight over water" "A blue ceramic cup"
+python3 benchmarks/text_batch.py --engine "$ENGINE" --model "$MODEL_ROOT" --output text-batch.json --repeats 3
+```
+
+直列・broker並列・packed batchの同一仕事量を比較し、各出力のバイト一致、メモリ圧力・swap、実並列度、command buffer数とGPU実行区間和を記録します。他ジョブ混入を除外し、同じエンジン・変更されていないモデルでのみ中断後の --resume を使います。単一プロセスのピークは複数プロセス同時の合計ピークではありません。
