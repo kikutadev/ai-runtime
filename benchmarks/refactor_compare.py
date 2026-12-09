@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Compare two broker binaries under the same outer ai-run GPU lease."""
 import argparse
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -9,12 +8,8 @@ import statistics
 import subprocess
 import tempfile
 
-from broker import broker_batch, peak_parallel, server
-from text_pipeline import clean
-
-
-def digest(path):
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+from broker import broker_batch, peak_parallel, server, metrics, clean
+from engine import file_digest
 
 
 def main():
@@ -39,15 +34,11 @@ def main():
               "profiles": {"text": {"solo_ms": 1500, "peak_mib": 1024}}}
     prompts = ("A blue ceramic cup", "A red fox in a forest")
     data = {"workload": "P-Image text conditioning, two fixed independent prompts",
-            "runtime_sha256": {k: digest(v) for k, v in binaries.items()},
-            "engine_sha256": digest(engine), "policy": policy,
+            "runtime_sha256": {k: file_digest(v) for k, v in binaries.items()},
+            "engine_sha256": file_digest(engine), "policy": policy,
             "external_gpu_load_controlled": False, "trials": [], "stopped_reason": None}
     def save():
         a.output.write_text(json.dumps(data, indent=2) + "\n")
-    def metrics(runtime):
-        return {k: v for k, v in json.loads(subprocess.check_output(
-            [str(runtime), "metrics", "--samples", "1"], timeout=10)).items()
-                if not k.startswith("gpu_last_submission")}
     reference = None
     for i in range(a.repeats):
         for mode in (("baseline", "candidate") if i % 2 == 0 else ("candidate", "baseline")):
@@ -69,7 +60,7 @@ def main():
                                    (sock.parent / "history").glob("*.json")]
                         if len(records) != 2:
                             raise RuntimeError("missing_history")
-                    hashes = [digest(f) for f in outputs]
+                    hashes = [file_digest(f) for f in outputs]
                 post = metrics(runtime)
                 peaks = [max(r["tree_footprint"].get("peak_sampled_sum_bytes") or 0,
                              r["tree_footprint"].get("largest_observed_lifetime_peak_bytes") or 0)

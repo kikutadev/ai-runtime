@@ -5,7 +5,6 @@ Real P-Image text conditioning, exact output identity, no model copies.
 Uses ai-run for all GPU jobs. Stops on other broker submissions or memory risk.
 """
 import argparse
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -13,29 +12,8 @@ import statistics
 import subprocess
 import tempfile
 
-from engine import timed
-
-
-def cli(*args):
-    return json.loads(subprocess.check_output(["ai-runtime", *args], timeout=10))
-
-
-def metrics():
-    return {k: v for k, v in cli("metrics", "--samples", "1").items()
-            if not k.startswith("gpu_last_submission")}
-
-
-def idle():
-    return subprocess.check_output(["ai-runtime", "status"], text=True).strip() == "idle"
-
-
-def clean(before, after, record):
-    during = record["during_run"]
-    return (before["memory_pressure_raw"] == after["memory_pressure_raw"] == 1
-            and before["swapout_pages"] == after["swapout_pages"]
-            and after["swap_used_bytes"] <= before["swap_used_bytes"]
-            and during["max_pressure_raw"] == 1
-            and during["first_swapout_pages"] == during["max_swapout_pages"])
+from broker import cli, metrics, idle, clean
+from engine import timed, file_digest
 
 
 def main():
@@ -52,7 +30,7 @@ def main():
     state = Path(os.environ.get("AI_RUNTIME_STATE_DIR", Path.home() / ".ai-runtime"))
     hist = state / "history"
     data = {"workload": "P-Image Qwen3-VL text condition, fixed prompt",
-            "engine_sha256": hashlib.sha256(engine.read_bytes()).hexdigest(),
+            "engine_sha256": file_digest(engine),
             "external_gpu_load_controlled": False, "trials": [],
             "stopped_reason": None}
     def save():
@@ -83,7 +61,7 @@ def main():
             elapsed = timed(["ai-run", label, "--", str(engine), "condition",
                              str(model), "A blue ceramic cup", str(artifact)],
                             env, 120, broker=True)
-            digest = hashlib.sha256(artifact.read_bytes()).hexdigest()
+            digest = file_digest(artifact)
         after = metrics()
         new = [j for j in cli("jobs") if j["id"] not in old]
         rs = [json.loads(f.read_text()) for f in hist.glob("*.json") if f.name not in files]

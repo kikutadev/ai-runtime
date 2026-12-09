@@ -15,6 +15,33 @@ import tempfile
 import time
 
 
+def cli(*args, runtime="ai-runtime"):
+    return json.loads(subprocess.check_output([str(runtime), *args], timeout=10))
+
+
+def metrics(runtime="ai-runtime"):
+    return {k: v for k, v in cli("metrics", "--samples", "1", runtime=runtime).items()
+            if not k.startswith("gpu_last_submission")}
+
+
+def idle(runtime="ai-runtime"):
+    return subprocess.check_output([str(runtime), "status"], text=True, timeout=10).strip() == "idle"
+
+
+def clean(before, after, record):
+    """Missing memory observations are not evidence of a clean trial."""
+    during = record.get("during_run") or {}
+    counters = (before.get("swapout_pages"), after.get("swapout_pages"),
+                before.get("swap_used_bytes"), after.get("swap_used_bytes"),
+                during.get("first_swapout_pages"), during.get("max_swapout_pages"))
+    return (all(type(v) is int and v >= 0 for v in counters)
+            and before.get("memory_pressure_raw") == after.get("memory_pressure_raw") == 1
+            and counters[0] == counters[1]
+            and counters[3] <= counters[2]
+            and during.get("max_pressure_raw") == 1
+            and counters[4] == counters[5])
+
+
 def rpc(path, request):
     with socket.socket(socket.AF_UNIX) as sock:
         sock.settimeout(30)

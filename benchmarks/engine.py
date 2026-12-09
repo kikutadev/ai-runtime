@@ -35,6 +35,31 @@ MODES = ("serial", "parallel", "whole_lease", "cooperative")
 BROKER_MODES = ("broker_serial", "broker_parallel")
 
 
+def partition_hashes(path, sizes):
+    """Hash exact consecutive byte ranges using at most one MiB of scratch."""
+    with path.open("rb") as stream:
+        hashes = []
+        for size in sizes:
+            if type(size) is not int or size < 0:
+                raise ValueError("invalid artifact size")
+            digest = hashlib.sha256()
+            remaining = size
+            while remaining:
+                chunk = stream.read(min(remaining, 1024 * 1024))
+                if not chunk:
+                    raise ValueError("truncated artifact")
+                digest.update(chunk)
+                remaining -= len(chunk)
+            hashes.append(digest.hexdigest())
+        if stream.read(1):
+            raise ValueError("unexpected trailing artifact bytes")
+        return hashes
+
+
+def file_digest(path):
+    return partition_hashes(path, [path.stat().st_size])[0]
+
+
 def timed(argv, env, timeout, broker=False):
     start = time.perf_counter()
     with subprocess.Popen(argv, env=env, stdout=subprocess.DEVNULL,
@@ -108,11 +133,7 @@ def run_case(runtime, jobs, root, mode, timeout):
             size = path.stat().st_size
             if size == 0:
                 raise RuntimeError("empty artifact")
-            digest = hashlib.sha256()
-            with path.open("rb") as stream:
-                for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-                    digest.update(chunk)
-            files.append({"suffix": suffix, "bytes": size, "sha256": digest.hexdigest()})
+            files.append({"suffix": suffix, "bytes": size, "sha256": partition_hashes(path, [size])[0]})
         if "numeric_metrics_suffix" in job:
             metrics_path = Path(str(artifact) + job["numeric_metrics_suffix"])
             if metrics_path.stat().st_size > 16 * 1024:

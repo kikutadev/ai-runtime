@@ -6,16 +6,14 @@ Per-prompt output bytes must match the serial reference exactly.
 """
 import argparse
 from concurrent.futures import ThreadPoolExecutor
-import hashlib
 import json
 import os
 from pathlib import Path
 import statistics
 import tempfile
 
-from broker import peak_parallel
-from engine import timed
-from text_pipeline import cli, metrics, idle, clean
+from broker import peak_parallel, cli, metrics, idle, clean
+from engine import timed, file_digest, partition_hashes
 
 PROMPTS = ("A blue ceramic cup", "A red fox in a forest",
            "Moonlight over water", "A blue ceramic cup")
@@ -37,7 +35,7 @@ def main():
     env = dict(os.environ, P_IMAGE_TEXT_PREFETCH="1", P_IMAGE_TEXT_PIPELINE="0",
                P_IMAGE_COMMAND_TIMING="1")
     data = {"workload": "Four independent P-Image text conditioning requests; mixed lengths and one duplicate",
-            "prompt_count": len(PROMPTS), "engine_sha256": hashlib.sha256(engine.read_bytes()).hexdigest(),
+            "prompt_count": len(PROMPTS), "engine_sha256": file_digest(engine),
             "external_gpu_load_controlled": False, "trials": [], "stopped_reason": None}
     reference = None
     if a.resume:
@@ -78,39 +76,34 @@ def main():
                 path = root / f"{i}.f32"
                 timed(["ai-run", label, "--", str(engine), "condition", str(model),
                        PROMPTS[i], str(path)], env, 120, broker=True)
-                return path.read_bytes()
+                return path.stat().st_size, file_digest(path)
             if mode == "batch":
                 out = root / "batch.f32"
                 timed(["ai-run", label, "--", str(engine), "condition-batch", str(model),
                        str(out), *PROMPTS], env, 120, broker=True)
-                packed = out.read_bytes()
+                packed_bytes = out.stat().st_size
             elif mode == "parallel":
                 with ThreadPoolExecutor(max_workers=len(PROMPTS)) as pool:
                     parts = list(pool.map(one, range(len(PROMPTS))))
             else:
                 parts = [one(i) for i in range(len(PROMPTS))]
-        post = metrics()
-        new = [j for j in cli("jobs") if j["id"] not in old]
-        rs = [json.loads(f.read_text()) for f in hist.glob("*.json") if f.name not in files]
-        n = 1 if mode == "batch" else len(PROMPTS)
-        if len(new) != n or len(rs) != n or any(j["label"] != label or j["state"] != "succeeded" for j in new):
-            return "unexpected_broker_jobs"
-        if mode == "batch":
-            report = json.loads(Path(new[0]["stdout"]).read_text())
-            lengths = report["token_lengths"]
-            if len(lengths) != len(PROMPTS) or any(l < 1 for l in lengths) or len(packed) != sum(lengths)*5120*4:
-                return "invalid_batch_output"
-            parts = []
-            offset = 0
-            for length in lengths:
-                end = offset + length*5120*4
-                parts.append(packed[offset:end])
-                offset = end
-        else:
-            lengths = [len(b)//(5120*4) for b in parts]
-            if any(not b or len(b)%(5120*4) for b in parts):
-                return "invalid_single_output"
-        hashes = [hashlib.sha256(b).hexdigest() for b in parts]
+            post = metrics()
+            new = [j for j in cli("jobs") if j["id"] not in old]
+            rs = [json.loads(f.read_text()) for f in hist.glob("*.json") if f.name not in files]
+            n = 1 if mode == "batch" else len(PROMPTS)
+            if len(new) != n or len(rs) != n or any(j["label"] != label or j["state"] != "succeeded" for j in new):
+                return "unexpected_broker_jobs"
+            if mode == "batch":
+                report = json.loads(Path(new[0]["stdout"]).read_text())
+                lengths = report["token_lengths"]
+                if len(lengths) != len(PROMPTS) or any(type(l) is not int or l < 1 for l in lengths) or packed_bytes != sum(lengths)*5120*4:
+                    return "invalid_batch_output"
+                hashes = partition_hashes(out, [length*5120*4 for length in lengths])
+            else:
+                lengths = [size//(5120*4) for size, _ in parts]
+                if any(not size or size%(5120*4) for size, _ in parts):
+                    return "invalid_single_output"
+                hashes = [digest for _, digest in parts]
         if reference is None:
             reference = hashes
         exact = hashes == reference and hashes[0] == hashes[-1]

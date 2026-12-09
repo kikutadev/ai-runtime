@@ -5,7 +5,6 @@ The workload is a fixed one-step P-Image refinement, not a full-size render.
 The output evidence contains hashes and counters, not prompts or local paths.
 """
 import argparse
-import hashlib
 import math
 import json
 import os
@@ -13,6 +12,8 @@ import signal
 from pathlib import Path
 import subprocess
 import tempfile
+
+from engine import file_digest
 
 MIB = 1024 * 1024
 
@@ -74,14 +75,6 @@ def small_geometry(source_width,source_height):
     return w,h
 
 
-def digest(path):
-    with path.open("rb") as f:
-        h=hashlib.sha256()
-        for chunk in iter(lambda:f.read(1024*1024),b""):
-            h.update(chunk)
-        return h.hexdigest()
-
-
 def run(a):
     def cli(*args):
         return json.loads(subprocess.check_output([a.runtime, *args], timeout=10))
@@ -101,7 +94,7 @@ def run(a):
         subprocess.run([str(a.after), "resize-latent", str(a.latent),
                         str(a.source_width), str(a.source_height), str(width), str(height), str(latent)],
                        check=True, stdout=subprocess.DEVNULL, env=env, timeout=10)
-        result["input_sha256"] = digest(latent)
+        result["input_sha256"] = file_digest(latent)
         for name, binary in (("before", a.before), ("after", a.after)):
             old = cli("jobs")
             if any(j["state"] not in ("succeeded","failed","cancelled") for j in old):
@@ -151,8 +144,8 @@ def run(a):
             fields = ("width","height","steps","condition_seconds","denoise_seconds",
                       "decode_seconds","request_seconds","memory_high_water_by_stage",
                       "peak_footprint_bytes","phase_memory","vae_precision","vae_batch","encode_seconds","encode_start_memory")
-            row = {"version": name, "binary_sha256": digest(binary),
-                   "image_sha256": digest(png), "latent_sha256": digest(out),
+            row = {"version": name, "binary_sha256": file_digest(binary),
+                   "image_sha256": file_digest(png), "latent_sha256": file_digest(out),
                    "engine_metrics": {k: metrics[k] for k in fields if k in metrics},
                    "phase_summary": summarize_phase(metrics),
                    "metrics_before": {k: v for k, v in pre.items() if not k.startswith("gpu_last_submission")},

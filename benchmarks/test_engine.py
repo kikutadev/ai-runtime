@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from engine import LiveTrialError, live_case, median_numeric_metrics, run_case, validate_jobs
+from engine import LiveTrialError, live_case, median_numeric_metrics, run_case, validate_jobs, file_digest, partition_hashes
 from llama_completion import capture, gpu_offload, parse_perf
 
 
@@ -126,6 +126,21 @@ class EngineBenchmarkTest(unittest.TestCase):
         with patch("engine.subprocess.check_output",side_effect=[json.dumps(x) for x in answers]), patch("engine.run_case",return_value={"jobs":[]}):
             with self.assertRaisesRegex(LiveTrialError,"unexpected_broker_jobs"):
                 live_case("runtime",jobs,Path("."),"broker_parallel",5)
+
+
+class ArtifactHashTest(unittest.TestCase):
+    def test_streamed_ranges_match_full_hash_and_reject_size_errors(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "artifact"
+            chunks = [b"a" * (1024 * 1024 + 3), b"second", b""]
+            data = b"".join(chunks)
+            path.write_bytes(data)
+            self.assertEqual(file_digest(path), hashlib.sha256(data).hexdigest())
+            self.assertEqual(partition_hashes(path, list(map(len, chunks))),
+                             [hashlib.sha256(c).hexdigest() for c in chunks])
+            for sizes in ([len(data) - 1], [len(data) + 1], [-1]):
+                with self.assertRaises(ValueError):
+                    partition_hashes(path, sizes)
 
 
 if __name__ == "__main__":
