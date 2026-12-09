@@ -136,6 +136,20 @@ impl EngineCommandTiming {
             && self.max_gpu_ms <= self.gpu_ms
     }
 }
+/// Logical work completed by a single engine invocation. Unknown work
+/// remains unknown; one broker child need not equal one request.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct EngineWork {
+    pub completed_requests: u64,
+    pub input_tokens: u64,
+}
+impl EngineWork {
+    fn valid(&self) -> bool {
+        (1..=1_000_000).contains(&self.completed_requests)
+            && (self.completed_requests..=1_000_000_000).contains(&self.input_tokens)
+    }
+}
 /// Opt-in engine-side high-water observation of explicit Metal allocations.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -146,6 +160,8 @@ pub(crate) struct EngineAllocation {
     pub allocation_samples: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub command_timing: Option<EngineCommandTiming>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work: Option<EngineWork>,
 }
 impl EngineAllocation {
     pub(crate) fn read(path: &Path, pid: u32) -> io::Result<Self> {
@@ -174,6 +190,7 @@ impl EngineAllocation {
             || r.peak_allocated_bytes == 0
             || r.allocation_samples == 0
             || r.command_timing.as_ref().is_some_and(|t| !t.valid())
+            || r.work.as_ref().is_some_and(|w| !w.valid())
         {
             return Err(io::Error::other("invalid engine allocation counters"));
         }

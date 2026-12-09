@@ -201,6 +201,10 @@ struct Summary {
     reservation_observation_bases: BTreeMap<String, u64>,
     engine_allocation_peaks: Vec<u64>,
     engine_command_counts: Vec<u64>,
+    engine_work_runs: u64,
+    engine_completed_requests: u64,
+    engine_input_tokens: u64,
+    engine_work_run_ms: u64,
     engine_encode_us: Vec<u64>,
     engine_commit_us: Vec<u64>,
     engine_host_wait_us: Vec<u64>,
@@ -309,6 +313,18 @@ pub fn report(root: &Path, since_hours: Option<u64>) -> io::Result<()> {
             }
             if let Some(report) = &e.engine_allocation {
                 s.engine_allocation_peaks.push(report.peak_allocated_bytes);
+                if r.state == "succeeded"
+                    && let Some(w) = &report.work
+                    && w.valid()
+                {
+                    s.engine_work_runs += 1;
+                    s.engine_completed_requests = s
+                        .engine_completed_requests
+                        .saturating_add(w.completed_requests);
+                    s.engine_input_tokens = s.engine_input_tokens.saturating_add(w.input_tokens);
+                    s.engine_work_run_ms =
+                        s.engine_work_run_ms.saturating_add(r.run_ms.unwrap_or(0));
+                }
                 if let Some(t) = &report.command_timing {
                     let us = |ms: f64| (ms * 1000.0).round() as u64;
                     s.engine_command_counts.push(t.completed);
@@ -664,6 +680,13 @@ pub fn report(root: &Path, since_hours: Option<u64>) -> io::Result<()> {
             "automatic_learning_events":s.automatic_learning_events,
             "reservation_observation_bases":s.reservation_observation_bases,
             "engine_allocation_peak_bytes":counter_distribution(&mut s.engine_allocation_peaks),
+            "engine_work":{
+                "reported_runs":s.engine_work_runs,
+                "completed_requests":s.engine_completed_requests,
+                "input_tokens":s.engine_input_tokens,
+                "summed_run_ms":s.engine_work_run_ms,
+                "requests_per_summed_run_second":(s.engine_work_run_ms>0).then(||s.engine_completed_requests as f64*1000.0/s.engine_work_run_ms as f64)
+            },
             "engine_command_timing":{
                 "completed":counter_distribution(&mut s.engine_command_counts),
                 "encode_us":counter_distribution(&mut s.engine_encode_us),

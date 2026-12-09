@@ -1674,7 +1674,7 @@ fn automatic_learning_measures_rolling_queue_without_barriers() {
 #[test]
 fn engine_allocation_report_is_attributed_to_direct_child() {
     let mut b = Broker::new(None);
-    let script = "import json,os,time; p=os.environ['AI_RUNTIME_METAL_REPORT']; fd=os.open(p,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600); f=os.fdopen(fd,'w'); json.dump(dict(version=1,pid=os.getpid(),peak_allocated_bytes=268435456,allocation_samples=8,command_timing=dict(completed=3,missing_gpu_times=0,encode_ms=1.25,commit_ms=.5,host_wait_ms=2.5,gpu_ms=2.0,max_gpu_ms=1.0)),f); f.close(); time.sleep(.6)";
+    let script = "import json,os,time; p=os.environ['AI_RUNTIME_METAL_REPORT']; fd=os.open(p,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600); f=os.fdopen(fd,'w'); json.dump(dict(version=1,pid=os.getpid(),peak_allocated_bytes=268435456,allocation_samples=8,work=dict(completed_requests=4,input_tokens=18),command_timing=dict(completed=3,missing_gpu_times=0,encode_ms=1.25,commit_ms=.5,host_wait_ms=2.5,gpu_ms=2.0,max_gpu_ms=1.0)),f); f.close(); time.sleep(.6)";
     let id = b.submit(&[
         "--record",
         "engine-report",
@@ -1709,6 +1709,21 @@ fn engine_allocation_report_is_attributed_to_direct_child() {
         g["broker_evidence"]["engine_command_timing"]["gpu_execution_interval_sum_us"]["median"],
         2000
     );
+    assert_eq!(g["broker_evidence"]["engine_work"]["reported_runs"], 1);
+    assert_eq!(g["broker_evidence"]["engine_work"]["completed_requests"], 4);
+    assert_eq!(g["broker_evidence"]["engine_work"]["input_tokens"], 18);
+    let bad_work = script.replace("input_tokens=18", "input_tokens=0");
+    let id = b.submit(&[
+        "--record",
+        "engine-report-invalid-work",
+        "--",
+        "/usr/bin/python3",
+        "-c",
+        &bad_work,
+    ]);
+    let r = b.get(&["wait", &id]);
+    assert_eq!(r["state"], "succeeded");
+    assert_eq!(r["broker_evidence"]["engine_report_status"], "invalid");
     let bad = script.replace("pid=os.getpid()", "pid=1");
     let id = b.submit(&[
         "--record",
