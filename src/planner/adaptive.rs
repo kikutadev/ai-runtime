@@ -47,7 +47,7 @@ pub(super) struct Recovery {
 }
 
 /// A single uninterrupted GPU cohort; no per-job collection or history scan.
-/// Rolling and mixed cohorts cannot qualify for homogeneous recovery.
+/// Rolling and mixed cohorts cannot qualify for homogeneous recovery or exploration.
 #[derive(Default)]
 pub(crate) struct RecoveryCohort {
     class: Option<String>,
@@ -58,6 +58,8 @@ pub(crate) struct RecoveryCohort {
     shortest_ms: u64,
     clean: bool,
     isolated: bool,
+    initial_gpu_pct: Option<u64>,
+    pub(crate) auto_event: Option<super::ScaleEvent>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -91,6 +93,8 @@ impl RecoveryCohort {
                 shortest_ms: u64::MAX,
                 clean: true,
                 isolated: class.is_some(),
+                initial_gpu_pct: None,
+                auto_event: None,
             };
         } else {
             self.count = self.count.saturating_add(1);
@@ -105,14 +109,18 @@ impl RecoveryCohort {
         clean: bool,
         peak_children: Option<usize>,
         run_ms: Option<u64>,
+        initial_gpu_pct: Option<u64>,
     ) -> Option<CohortAdaptation> {
         if self.finished >= self.count {
             return None;
         }
         self.finished += 1;
+        if initial_gpu_pct.is_some() {
+            self.initial_gpu_pct = initial_gpu_pct;
+        }
         self.clean &= clean && peak_children == Some(self.count);
         self.shortest_ms = self.shortest_ms.min(run_ms.unwrap_or(0));
-        if self.finished != self.count || !self.isolated || self.count < 2 {
+        if self.finished != self.count || !self.isolated {
             return None;
         }
         let gap = self.last?.duration_since(self.first?).as_millis() as u64;
@@ -120,7 +128,21 @@ impl RecoveryCohort {
             return None;
         }
         let wall = self.first?.elapsed().as_millis() as u64;
-        policy.observe_cohort(self.class.as_deref()?, self.count, wall, self.clean)
+        let class = self.class.as_deref()?;
+        if policy.automatic.contains_key(class) {
+            self.auto_event = policy.observe_auto_cohort(
+                class,
+                self.count,
+                wall,
+                self.clean,
+                self.initial_gpu_pct,
+            );
+            None
+        } else if self.count >= 2 {
+            policy.observe_cohort(class, self.count, wall, self.clean)
+        } else {
+            None
+        }
     }
 }
 
@@ -202,6 +224,11 @@ impl Policy {
                         || !(1..=2).contains(&auto.evidence.clean_solos)
                         || auto.evidence.peak_bytes == 0
                         || auto.evidence.solo_ms == 0
+                        || auto
+                            .evidence
+                            .bands
+                            .iter()
+                            .any(|(b, v)| *b > 4 || !v.valid(p.max_gpu_jobs))
                         || p.profiles.contains_key(&key)
                     {
                         return Err(invalid("invalid automatic checkpoint"));
@@ -212,7 +239,7 @@ impl Policy {
                             || !super::positive(profile.solo_ms)
                             || !profile
                                 .max_cohort_jobs
-                                .is_some_and(|n| n >= 1 && n <= 2.min(p.max_gpu_jobs))
+                                .is_some_and(|n| n >= 1 && n <= p.max_gpu_jobs)
                             || !profile.cache_files.is_empty()
                             || profile.cache_timing.is_some()
                             || profile.tail_peak_mib.is_some()
@@ -475,6 +502,11 @@ impl Policy {
         } else {
             1
         };
+        if (overrun || risk)
+            && let Some(e) = class.and_then(|c| self.automatic.get_mut(c))
+        {
+            e.bands.clear();
+        }
         let profile = class.and_then(|c| self.profiles.get_mut(c));
         let mut event = MemoryAdaptation {
             reason: if overrun {
@@ -634,14 +666,29 @@ mod tests {
         let now = Instant::now();
         c.start(Some("a"), now);
         c.start(Some("b"), now);
-        assert!(c.finish(&mut p, true, Some(2), Some(1000)).is_none());
-        assert!(c.finish(&mut p, true, Some(2), Some(1000)).is_none());
+        assert!(
+            c.finish(&mut p, true, Some(2), Some(1000), Some(10))
+                .is_none()
+        );
+        assert!(
+            c.finish(&mut p, true, Some(2), Some(1000), Some(10))
+                .is_none()
+        );
         c.start(Some("a"), now);
         c.start(Some("a"), now);
-        assert!(c.finish(&mut p, true, Some(2), Some(1000)).is_none());
+        assert!(
+            c.finish(&mut p, true, Some(2), Some(1000), Some(10))
+                .is_none()
+        );
         c.start(Some("a"), now);
-        assert!(c.finish(&mut p, true, Some(2), Some(1000)).is_none());
-        assert!(c.finish(&mut p, true, Some(2), Some(1000)).is_none());
+        assert!(
+            c.finish(&mut p, true, Some(2), Some(1000), Some(10))
+                .is_none()
+        );
+        assert!(
+            c.finish(&mut p, true, Some(2), Some(1000), Some(10))
+                .is_none()
+        );
         assert_eq!(p.recovery["a"].clean_cohorts, 0);
     }
     #[test]

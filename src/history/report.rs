@@ -198,6 +198,7 @@ struct Summary {
     parallel_overrun_max_elapsed_ms: Option<u64>,
     memory_adaptation_events: BTreeMap<String, u64>,
     automatic_learning_events: BTreeMap<String, u64>,
+    automatic_scale_events: BTreeMap<String, u64>,
     cohort_adaptation_events: BTreeMap<String, u64>,
     cohort_adaptation_rejections: BTreeMap<String, u64>,
     adaptive_checkpoint_writes: u64,
@@ -292,6 +293,18 @@ pub fn report(root: &Path, since_hours: Option<u64>) -> io::Result<()> {
             && let Some(e) = &r.broker_evidence
         {
             s.broker_evidence_runs += 1;
+            if let Some(event) = &e.automatic_scale {
+                *s.automatic_scale_events
+                    .entry(event.reason.clone())
+                    .or_default() += 1;
+                if let Some(saved) = event.checkpoint_saved {
+                    s.adaptive_checkpoint_writes += 1;
+                    s.adaptive_checkpoint_failures += u64::from(!saved);
+                }
+                s.adaptive_checkpoint_max_write_us = s
+                    .adaptive_checkpoint_max_write_us
+                    .max(event.checkpoint_write_us);
+            }
             if let Some(event) = &e.automatic_learning {
                 *s.automatic_learning_events
                     .entry(event.clone())
@@ -618,6 +631,7 @@ pub fn report(root: &Path, since_hours: Option<u64>) -> io::Result<()> {
             "parallel_overrun_max_elapsed_ms":s.parallel_overrun_max_elapsed_ms,
             "memory_adaptation_events": s.memory_adaptation_events,
             "automatic_learning_events":s.automatic_learning_events,
+            "automatic_scale_events":s.automatic_scale_events,
             "cohort_adaptation_events": s.cohort_adaptation_events,
             "cohort_adaptation_rejections": s.cohort_adaptation_rejections,
             "adaptive_checkpoint_writes": s.adaptive_checkpoint_writes,

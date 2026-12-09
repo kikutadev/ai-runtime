@@ -13,7 +13,7 @@ pub(crate) use adaptive::{
     CohortAdaptation, MemoryAdaptation, RecoveryCohort, trial_reservation_mib,
 };
 use automatic::AutoEvidence;
-pub(crate) use automatic::workload_key;
+pub(crate) use automatic::{ScaleEvent, workload_key};
 
 const MAX_JOBS: usize = 20;
 

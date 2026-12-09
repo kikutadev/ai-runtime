@@ -121,6 +121,8 @@ pub(crate) struct BrokerEvidence {
     pub automatic_key: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub automatic_learning: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub automatic_scale: Option<crate::planner::ScaleEvent>,
     #[serde(default)]
     pub declared_peak_mib: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -686,22 +688,27 @@ impl Recorder {
             let complete = state == "succeeded"
                 && tree.is_some_and(|t| t.samples >= 3 && t.incomplete_samples == 0);
             let clean_solo = complete && evidence.peak_gpu_children == Some(1);
+            // Host allocation growth is meaningful as a conservative
+            // floor only when this was the sole broker GPU job.
+            let solo_gpu_growth = (evidence.peak_gpu_children == Some(1))
+                .then(|| {
+                    self.record
+                        .at_start
+                        .as_ref()
+                        .and_then(|s| s.gpu_allocated_bytes)
+                        .zip(
+                            self.record
+                                .during_run
+                                .as_ref()
+                                .and_then(|a| a.max_gpu_allocated_bytes),
+                        )
+                        .map(|(s, p)| p.saturating_sub(s))
+                })
+                .flatten();
+            let measured = peak.zip(solo_gpu_growth).map(|(p, g)| p.max(g));
             if evidence.class.is_none()
                 && let Some(key) = evidence.automatic_key.as_deref()
             {
-                let growth = self
-                    .record
-                    .at_start
-                    .as_ref()
-                    .and_then(|s| s.gpu_allocated_bytes)
-                    .zip(
-                        self.record
-                            .during_run
-                            .as_ref()
-                            .and_then(|a| a.max_gpu_allocated_bytes),
-                    )
-                    .map(|(s, p)| p.saturating_sub(s));
-                let measured = peak.zip(growth).map(|(p, g)| p.max(g));
                 evidence.automatic_learning = policy
                     .discover(
                         key,
@@ -709,12 +716,18 @@ impl Recorder {
                         clean_solo && clean == Some(true),
                         measured,
                         self.record.run_ms,
+                        self.record.at_start.as_ref().and_then(|s| s.gpu_busy_pct),
                     )
                     .map(str::to_owned);
             }
+            let adaptive_peak = if evidence.automatic_key.is_some() {
+                measured.or(peak)
+            } else {
+                peak
+            };
             evidence.memory_adaptation = policy.observe_memory(
                 evidence.class.as_deref(),
-                peak,
+                adaptive_peak,
                 clean,
                 clean_solo,
                 evidence.declared_peak_mib,
@@ -723,13 +736,20 @@ impl Recorder {
                 policy,
                 complete
                     && clean == Some(true)
-                    && peak
+                    && adaptive_peak
                         .zip(evidence.declared_peak_mib)
                         .is_some_and(|(b, m)| b > 0 && b <= m.saturating_mul(1024 * 1024)),
                 evidence.peak_gpu_children,
                 self.record.run_ms,
+                self.record
+                    .at_start
+                    .as_ref()
+                    .and_then(|s| s.gpu_busy_pct)
+                    .filter(|_| evidence.gpu_children_at_start == Some(1)),
             );
-            if evidence.automatic_learning.is_some()
+            evidence.automatic_scale = cohort.auto_event.take();
+            if evidence.automatic_scale.is_some()
+                || evidence.automatic_learning.is_some()
                 || evidence.memory_adaptation.is_some()
                 || evidence
                     .cohort_adaptation
@@ -739,6 +759,10 @@ impl Recorder {
             {
                 let started = Instant::now();
                 let saved = policy.save_checkpoint();
+                if let Some(event) = &mut evidence.automatic_scale {
+                    event.checkpoint_saved = Some(saved.is_ok());
+                    event.checkpoint_write_us = Some(started.elapsed().as_micros() as u64);
+                }
                 if let Some(event) = &mut evidence.memory_adaptation {
                     event.checkpoint_saved = Some(saved.is_ok());
                     event.checkpoint_write_us = Some(started.elapsed().as_micros() as u64);

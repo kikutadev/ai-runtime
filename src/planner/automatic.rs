@@ -14,6 +14,63 @@ pub(crate) struct AutoEvidence {
     pub clean_solos: u8,
     pub peak_bytes: u64,
     pub solo_ms: u64,
+    #[serde(default)]
+    pub bands: BTreeMap<u8, ScaleBand>,
+}
+
+// Bounded rolling observations of completed, independent homogeneous waves.
+#[derive(Clone, Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ScaleBand {
+    pub walls: BTreeMap<usize, Vec<u64>>,
+    pub retry_at: Option<usize>,
+    pub stable_waves: u8,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+pub(crate) struct ScaleEvent {
+    pub reason: String,
+    pub gpu_band: u8,
+    pub concurrency: usize,
+    pub wall_ms: u64,
+    pub samples: usize,
+    pub jobs_per_second: Option<f64>,
+    pub reference_concurrency: Option<usize>,
+    pub reference_jobs_per_second: Option<f64>,
+    pub limit_before: usize,
+    pub limit_after: usize,
+    pub checkpoint_saved: Option<bool>,
+    pub checkpoint_write_us: Option<u64>,
+}
+
+fn band(pct: u64) -> u8 {
+    (pct.min(99) / 20) as u8
+}
+impl ScaleBand {
+    fn add(&mut self, n: usize, wall: u64) {
+        let rows = self.walls.entry(n).or_default();
+        if rows.len() == 3 {
+            rows.remove(0);
+        }
+        rows.push(wall);
+    }
+    fn rate(&self, n: usize) -> Option<f64> {
+        let mut rows = self.walls.get(&n)?.clone();
+        if rows.len() < if n == 1 { 2 } else { 3 } {
+            return None;
+        }
+        rows.sort_unstable();
+        if rows[0] == 0 || rows.last().copied()? as f64 > rows[0] as f64 * 1.25 {
+            return None;
+        }
+        Some(n as f64 * 1000.0 / rows[(rows.len() - 1) / 2].midpoint(rows[rows.len() / 2]) as f64)
+    }
+    pub(crate) fn valid(&self, max: usize) -> bool {
+        self.walls.iter().all(|(n, rows)| {
+            (1..=max).contains(n) && (1..=3).contains(&rows.len()) && rows.iter().all(|&w| w > 0)
+        }) && self.retry_at.is_none_or(|n| (2..=max).contains(&n))
+            && self.stable_waves <= 6
+    }
 }
 
 // Versioned, local metadata identity. Never store argv or environment.
@@ -89,6 +146,7 @@ impl Policy {
         clean: bool,
         peak: Option<u64>,
         duration: Option<u64>,
+        gpu_pct: Option<u64>,
     ) -> Option<&'static str> {
         if !self.adaptive_memory || self.profiles.contains_key(key) {
             return None;
@@ -105,6 +163,9 @@ impl Policy {
         e.label = label.into();
         e.peak_bytes = e.peak_bytes.max(peak);
         e.solo_ms = e.solo_ms.max(duration);
+        if let Some(pct) = gpu_pct {
+            e.bands.entry(band(pct)).or_default().add(1, duration);
+        }
         e.clean_solos = e.clean_solos.saturating_add(1).min(2);
         let reservation = trial_reservation_mib(e.peak_bytes);
         if e.clean_solos < 2 {
@@ -126,5 +187,180 @@ impl Policy {
             },
         );
         Some("parallel_trial_ready")
+    }
+}
+
+impl Policy {
+    /// Explore one additional slot at a time, using actual completed work.
+    /// A slower larger wave retreats to the best observed smaller wave.
+    pub(crate) fn observe_auto_cohort(
+        &mut self,
+        key: &str,
+        n: usize,
+        wall: u64,
+        clean: bool,
+        gpu_pct: Option<u64>,
+    ) -> Option<ScaleEvent> {
+        if self.drain_after_risk || self.checkpoint_error || self.recovery.contains_key(key) {
+            return None;
+        }
+        let p = self.profiles.get_mut(key)?;
+        let e = self.automatic.get_mut(key)?;
+        let cap = p.max_cohort_jobs?;
+        let gpu_band = band(gpu_pct?);
+        if wall == 0 || n == 0 || n > cap {
+            return None;
+        }
+        let b = e.bands.entry(gpu_band).or_default();
+        if !clean {
+            b.walls.remove(&n);
+            b.stable_waves = 0;
+            return Some(ScaleEvent {
+                reason: "incomplete_cohort".into(),
+                gpu_band,
+                concurrency: n,
+                wall_ms: wall,
+                samples: 0,
+                jobs_per_second: None,
+                reference_concurrency: None,
+                reference_jobs_per_second: None,
+                limit_before: cap,
+                limit_after: cap,
+                checkpoint_saved: None,
+                checkpoint_write_us: None,
+            });
+        }
+        b.add(n, wall);
+        let rate = b.rate(n);
+        let best = (1..n)
+            .filter_map(|k| b.rate(k).map(|r| (k, r)))
+            .max_by(|a, b| a.1.total_cmp(&b.1));
+        let mut next = cap;
+        let mut reason = "collecting";
+        let funded = |k: usize| {
+            k <= self.max_gpu_jobs && p.peak_mib.saturating_mul(k as u64) <= self.memory_budget_mib
+        };
+        if n == cap
+            && let Some(rate) = rate
+        {
+            if let Some((smaller, reference)) = best
+                && rate < reference * 1.05
+            {
+                next = smaller;
+                b.retry_at = Some(smaller + 1);
+                b.stable_waves = 0;
+                reason = "throughput_plateau";
+            } else if n == 1 || best.is_some() {
+                if !funded(n + 1) {
+                    reason = "budget_or_slot_limit";
+                } else if b.retry_at == Some(n + 1) {
+                    b.stable_waves = b.stable_waves.saturating_add(1).min(6);
+                    if b.stable_waves >= 6 {
+                        b.retry_at = None;
+                        b.stable_waves = 0;
+                        b.walls.remove(&(n + 1));
+                        next = n + 1;
+                        reason = "retry_probe";
+                    } else {
+                        reason = "plateau_hold";
+                    }
+                } else {
+                    b.walls.remove(&(n + 1));
+                    next = n + 1;
+                    reason = "expand_probe";
+                }
+            } else {
+                // The current load band may never see a smaller wave
+                // under sustained demand. Calibrate it without requiring
+                // the operator to submit separate solo experiments.
+                next = n - 1;
+                b.walls.remove(&next);
+                reason = "reference_probe";
+            }
+        }
+        p.max_cohort_jobs = Some(next);
+        Some(ScaleEvent {
+            reason: reason.into(),
+            gpu_band,
+            concurrency: n,
+            wall_ms: wall,
+            samples: b.walls[&n].len(),
+            jobs_per_second: rate,
+            reference_concurrency: best.map(|v| v.0),
+            reference_jobs_per_second: best.map(|v| v.1),
+            limit_before: cap,
+            limit_after: next,
+            checkpoint_saved: None,
+            checkpoint_write_us: None,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn policy() -> Policy {
+        let mut p:Policy=serde_json::from_value(serde_json::json!({"admission":"memory_first","adaptive_memory":true,"max_gpu_jobs":6,"memory_budget_mib":1024})).unwrap();
+        for _ in 0..2 {
+            p.discover(
+                "auto-test",
+                "test",
+                true,
+                Some(32 * 1048576),
+                Some(1000),
+                Some(10),
+            );
+        }
+        p
+    }
+    #[test]
+    fn expands_and_retreats_and_retries() {
+        let mut p = policy();
+        for n in 2..=4 {
+            for _ in 0..3 {
+                p.observe_auto_cohort("auto-test", n, 1100, true, Some(10));
+            }
+            assert_eq!(p.profiles["auto-test"].max_cohort_jobs, Some(n + 1));
+        }
+        for _ in 0..3 {
+            p.observe_auto_cohort("auto-test", 5, 2200, true, Some(10));
+        }
+        assert_eq!(p.profiles["auto-test"].max_cohort_jobs, Some(4));
+        for _ in 0..5 {
+            assert_eq!(
+                p.observe_auto_cohort("auto-test", 4, 1100, true, Some(10))
+                    .unwrap()
+                    .reason,
+                "plateau_hold"
+            );
+        }
+        assert_eq!(
+            p.observe_auto_cohort("auto-test", 4, 1100, true, Some(10))
+                .unwrap()
+                .reason,
+            "retry_probe"
+        );
+        for _ in 0..3 {
+            p.observe_auto_cohort("auto-test", 5, 1200, true, Some(10));
+        }
+        assert_eq!(p.profiles["auto-test"].max_cohort_jobs, Some(6));
+    }
+    #[test]
+    fn unmatched_or_unstable_context_does_not_expand() {
+        let mut p = policy();
+        for _ in 0..3 {
+            p.observe_auto_cohort("auto-test", 2, 1100, true, Some(70));
+        }
+        assert_eq!(p.profiles["auto-test"].max_cohort_jobs, Some(1));
+        for _ in 0..2 {
+            p.observe_auto_cohort("auto-test", 1, 1000, true, Some(70));
+        }
+        assert_eq!(p.profiles["auto-test"].max_cohort_jobs, Some(2));
+        for wall in [1000, 1000, 3000] {
+            p.observe_auto_cohort("auto-test", 2, wall, true, Some(10));
+        }
+        assert_eq!(p.profiles["auto-test"].max_cohort_jobs, Some(2));
+        p.observe_auto_cohort("auto-test", 2, 1000, false, Some(10));
+        assert!(!p.automatic["auto-test"].bands[&0].walls.contains_key(&2));
     }
 }
