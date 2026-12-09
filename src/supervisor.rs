@@ -10,6 +10,7 @@ use std::process::ExitStatus;
 fn run_child(
     argv: &[OsString],
     resource: Resource,
+    lease: Option<&ai_runtime::GpuLease>,
     mut observe: Option<&mut dyn FnMut(u32)>,
 ) -> io::Result<ExitStatus> {
     use crate::kernel::{SignalGuard, event, register};
@@ -35,7 +36,10 @@ fn run_child(
     let mut command = Command::new(&argv[0]);
     command.args(&argv[1..]);
     resource.configure(&mut command);
-    let mut child = command.spawn()?;
+    let mut child = match lease {
+        Some(lease) => lease.spawn_inheriting(command)?,
+        None => command.spawn()?,
+    };
     let result = (|| {
         let watchdog = libc::timespec {
             tv_sec: if observe.is_some() { 0 } else { 1 },
@@ -100,18 +104,27 @@ fn run_child(
 pub fn run_observed(
     argv: &[OsString],
     resource: Resource,
+    lease: Option<&ai_runtime::GpuLease>,
     observe: &mut dyn FnMut(u32),
 ) -> io::Result<ExitStatus> {
-    run_child(argv, resource, Some(observe))
+    run_child(argv, resource, lease, Some(observe))
 }
 
 #[cfg(target_os = "macos")]
-pub fn run(argv: &[OsString], resource: Resource) -> io::Result<ExitStatus> {
-    run_child(argv, resource, None)
+pub fn run(
+    argv: &[OsString],
+    resource: Resource,
+    lease: Option<&ai_runtime::GpuLease>,
+) -> io::Result<ExitStatus> {
+    run_child(argv, resource, lease, None)
 }
 
 #[cfg(not(target_os = "macos"))]
-pub fn run(_argv: &[OsString], _resource: Resource) -> io::Result<ExitStatus> {
+pub fn run(
+    _argv: &[OsString],
+    _resource: Resource,
+    _lease: Option<&ai_runtime::GpuLease>,
+) -> io::Result<ExitStatus> {
     Err(io::Error::other("supervisor requires macOS"))
 }
 

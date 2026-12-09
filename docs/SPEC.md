@@ -10,7 +10,7 @@
 
 exec でコマンドに置き換えるため、argv・stdio・終了コード・シグナルを変更しません。ロック FD は exec を越えて継承します。通常はコマンドの終了とともに解放されますが、コマンドが FD を閉じると早期に解放され、子孫が FD を保持すると解放が遅れます。FD を閉じるエンジンには `--supervise` を利用できます。direct 単体には FIFO・公平性・状態永続化・任意ジョブの監視機能はありません。状態ディレクトリの所有者・権限、ロックファイルの種類・所有者・権限を検査します。ユーザーが信頼する親ディレクトリを使い、実行中のロックファイルは置換しないでください。
 
-`direct --supervise` は親が lease を保持し、直接の子プロセスを起動します。macOS kqueue の EVFILT_PROC/NOTE_EXIT と EVFILT_SIGNAL を使って終了・シグナルをイベント駆動で監視します。シグナルハンドラで受信状態を atomic に保存し、子の稼働中のみ1秒の復旧用 wakeup で通知が欠落した場合の再確認も行います。SIGINT/SIGTERM/SIGHUP/SIGQUIT を直接の子へ転送し、終了コード・終了シグナルを反映します。同一端末のプロセスグループで同じシグナルが子にも届く場合があります。親が SIGKILL された場合や、子が独立して background service / 子孫を起動する場合の完全な監督・排他維持は保証しません。対話的な job control は検証対象外です。
+`direct --supervise` は親が lease を保持し、直接のGPU子にもlease FDを継承させます。FDのCLOEXEC解除はfork後の子だけで行います。macOS kqueue の EVFILT_PROC/NOTE_EXIT と EVFILT_SIGNAL を使って終了・シグナルをイベント駆動で監視します。シグナルハンドラで受信状態を atomic に保存し、子の稼働中のみ1秒の復旧用 wakeup で通知が欠落した場合の再確認も行います。SIGINT/SIGTERM/SIGHUP/SIGQUIT を直接の子へ転送し、終了コード・終了シグナルを反映します。同一端末のプロセスグループで同じシグナルが子にも届く場合があります。親が SIGKILL された場合や、子が独立して background service / 子孫を起動する場合の完全な監督・排他維持は保証しません。対話的な job control は検証対象外です。
 
 `metrics` はサンプル数と間隔を指定できる JSON Lines 出力です。I/O Kit / Core Foundation で AGXAccelerator の PerformanceStatistics を直接読み、Mach host_statistics の tick 差分と sysctl で CPU・メモリ・swap を取得します。外部コマンドは不要です。GPU 値は安定性が保証されていないドライバー統計であり、未対応・欠測は null です（CPU の最初のサンプルも null です）。短い間隔では CPU tick が進まない場合があります。GPU 使用率とメモリ量は帯域を表しません。sample_us は収集時間のみで、出力・sleep を含みません。broker はメモリ圧力を利用します。任意の memory_first broker は Mach HOST_VM_INFO64 の free_count × page size も利用します。memory_free_bytes は Mach free_count の観測値（speculative を含む）であり、回収可能なキャッシュを含む利用可能容量の推定ではありません。memory_file_backed_bytes・memory_inactive_bytes・swapout_pages（累積カウンター）も同じ VM サンプルから取得します。履歴には開始時の file-backed/inactive と swapout の観測増分も残します。履歴に開始時値と実行中の最小観測値を記録し、欠測は null とします。GPU 利用率による制御は未実装です。
 
@@ -32,9 +32,9 @@ exec でコマンドに置き換えるため、argv・stdio・終了コード・
 
 library crate の StageGate は同じ gpu.lock を永続的な FD で開き、enter / try_enter で取得します。Rust では StageGuard の Drop、C ABI では air_stage_release で解放します。C ABI は open/acquire/release/close とし、各ハンドルは単一スレッドで使用します。ロック中の重複取得はエラーです。C ABI の acquire は成功0、非ブロッキング競合1、エラー-1です。取得・解放に broker IPC や新規プロセスは不要です。カーネルの flock を利用し、待機ポーリングは行いません。
 
-エンジンは GPU コマンドを投入する前に取得し、その区間の GPU コマンド全ての完了を確認してから解放します。CPU 前後処理とコマンドエンコードを区間の外に出せます。エンジンが正しく境界を申告することが前提です。GPU の完了、メモリ予約、優先順位、外部ジョブの排他、クラッシュ後に残る GPU コマンドの完了は保証しません。通常の GPU run/batch/submit が全プロセス lease を保有する状態では stage gate を利用してはいけません（自己デッドロック）。
+エンジンは GPU コマンドを投入する前に取得し、その区間の GPU コマンド全ての完了を確認してから解放します。CPU 前後処理とコマンドエンコードを区間の外に出せます。エンジンが正しく境界を申告することが前提です。GPU の完了、メモリ予約、優先順位、外部ジョブの排他、クラッシュ後に残る GPU コマンドの完了は保証しません。通常の GPU run/submit が全プロセス lease を保有する状態では stage gate を利用してはいけません（自己デッドロック）。
 
-stage gate を有効にしたエンジンは直接実行（環境変数 AI_RUNTIME_COOPERATIVE=1）、cooperative run または cooperative submit で起動します。run / submit の cooperative 指定は AI_RUNTIME_COOPERATIVE=1 を子に設定します。StageGate::from_env は未設定・0なら None、1なら gate、その他はエラーです。通常 GPU direct（exec/supervise）、batch、submit は子に AI_RUNTIME_GPU_LEASE_HELD=1 を設定し、StageGate::open / from_env による二重取得をエラーにします。このマーカーは誤設定防止用で、所有権の証明ではありません。open_in は明示パスの低レベル API であり、マーカーを検査しません。通常 GPU direct の nested launcher はマーカーで拒否しますが、手動でマーカーを書き換える場合や他の取得経路のデッドロックは防ぎません。
+stage gate を有効にしたエンジンは直接実行（環境変数 AI_RUNTIME_COOPERATIVE=1）、cooperative run または cooperative submit で起動します。run / submit の cooperative 指定は AI_RUNTIME_COOPERATIVE=1 を子に設定します。StageGate::from_env は未設定・0なら None、1なら gate、その他はエラーです。通常 GPU direct（exec/supervise）、run、submit は子に AI_RUNTIME_GPU_LEASE_HELD=1 を設定し、StageGate::open / from_env による二重取得をエラーにします。このマーカーは誤設定防止用で、所有権の証明ではありません。open_in は明示パスの低レベル API であり、マーカーを検査しません。通常 GPU direct の nested launcher はマーカーで拒否しますが、手動でマーカーを書き換える場合や他の取得経路のデッドロックは防ぎません。
 
 cooperative と CPU は同じ2枠を共有し、broker は cooperative の全プロセス lease を取得しません。申告されたクラスを使う GPU policy の対象外であり、プロセス全体のメモリ予約は未実装です。通常 GPU lease と stage lease の競合はカーネルに委ねます。 Rust の next_stage_chunk / C の air_stage_next_chunk は同種の演算投入数を、直前の完了時間に基づき調整する任意の補助関数です。待機時間は入力に含めません。目標の±20%の範囲は変更せず、1回あたり半分（切り上げ）から2倍、指定上限の範囲に制限します。欠測（時間0）では現在値を維持します。上限0は0を返します。実行時間の上限やGPUプリエンプションを保証せず、既存エンジンに自動適用しません。優先度はプロセス受付にのみ適用し、stage 内の公平性・優先制御は未実装です。
 
@@ -44,7 +44,7 @@ cooperative と CPU は同じ2枠を共有し、broker は cooperative の全プ
 
 `direct --record LABEL -- COMMAND ...` は既存の supervisor を利用し、通常 GPU lease を親で保持します。子にも FD を継承させるため、親の SIGKILL 時に子が FD を保持していれば lease は残ります。子による FD の閉鎖・独立した子孫の完全な管理は保証しません。元の argv、cwd、環境、stdio、終了コード/シグナルを維持します。追加の自動並列化は行いません。通常 GPU direct が inherited lease marker を検出した場合は二重取得せずエラーにします。記録なしの direct は exec 方式です。
 
-state directory の history/ に、label（1〜96文字の非機密 ASCII 英数字・._-）、resource、source（foreground/broker）をキーとする実行記録を1件1ファイルで作ります。schema 1、ランタイムのバージョンと任意のビルドrevision、時刻、待機/実行時間、終了コード/シグナル、状態、RUSAGE_CHILDREN のピーク RSS、受付前および lease 取得後・子起動前の GPU/圧力/swap、実行中に観測したシステム全体（foregroundは約1秒間隔、brokerは既存250ms watchdogと開始・終了境界の共有観測）の GPU/CPU 使用率の合計・件数・最大、GPUメモリ・圧力・swap の観測最大を記録します。プロンプト・argv・cwd・環境値・出力内容は記録しません。queued/running/terminal と約10秒間隔の checkpoint を private な一時ファイルから atomic rename で公開します。fsync はファイルに対して行い、電源喪失時の完全な永続性は保証しません。最後の書き込み失敗は警告し、子の終了状態を変えません。
+state directory の history/ に、label（1〜96文字の非機密 ASCII 英数字・._-）、resource、source（foreground/broker）をキーとする実行記録を1件1ファイルで作ります。schema 1、ランタイムのバージョンと任意のビルドrevision、時刻、待機/実行時間、終了コード/シグナル、状態、RUSAGE_CHILDREN のピーク RSS、受付前および lease 取得後・子起動前の GPU/圧力/swap、実行中に観測したシステム全体（foregroundは既存監督ループで約1秒間隔と開始・終了境界、brokerは既存250ms watchdogと開始・終了境界の共有観測。どちらも別のtelemetry threadを起動しない）の GPU/CPU 使用率の合計・件数・最大、GPUメモリ・圧力・swap の観測最大を記録します。プロンプト・argv・cwd・環境値・出力内容は記録しません。queued/running/terminal と約10秒間隔の checkpoint を private な一時ファイルから atomic rename で公開します。fsync はファイルに対して行い、電源喪失時の完全な永続性は保証しません。最後の書き込み失敗は警告し、子の終了状態を変えません。
 
 未完了の記録は成功扱いせず、起動元 PID と生成時刻の照合で active（起動元生存）、orphaned（起動元消滅/別プロセス）、unknown（旧記録・取得不能）を区別します。active は推論実行中の証明ではなく、自動再起動もしません。
 

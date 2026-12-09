@@ -28,9 +28,11 @@ Do not reuse the same revision identifier for different working-tree changes. Th
 | --- | --- |
 | `src/lib.rs`, `include/` | GPU lease, stage gate, engine integration and C ABI |
 | `src/main.rs` | Foreground CLI |
-| `src/supervisor.rs` | Child supervision and scheduled execution |
-| `src/broker.rs` | Local IPC, admission, lifecycle |
-| `src/planner.rs` | Profile-based planning and rolling admission |
+| `src/supervisor.rs`, `src/kernel.rs` | Foreground child supervision and shared process event primitives |
+| `src/broker.rs`, `src/broker/client.rs` | Local IPC and synchronous/asynchronous client |
+| `src/broker/runtime.rs`, `src/broker/admission.rs` | Job ownership, lease lifecycle, admission and backfill |
+| `src/planner.rs`, `src/planner/` | Resource policy, profile qualification, completion-driven learning |
+| `src/storage.rs`, `src/statistics.rs` | Bounded JSON persistence and shared statistical primitives |
 | `src/telemetry.rs` | Native host metrics |
 | `src/history.rs`, `src/history/` | Local records and read-only aggregation |
 | `tests/`, `benchmarks/` | Regression tests and reproducible measurements |

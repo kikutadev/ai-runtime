@@ -142,13 +142,11 @@ pub(crate) fn command(action: &str, args: Vec<std::ffi::OsString>) -> io::Result
         return run(request);
     }
     let result = client(request)?;
-    println!("{}", serde_json::to_string(&result)?);
+    let mut out = io::stdout().lock();
+    serde_json::to_writer(&mut out, &result)?;
+    writeln!(out)?;
     if action == "wait" {
-        Ok(if result["state"] == "cancelled" {
-            130
-        } else {
-            result["exit_code"].as_u64().unwrap_or(1).min(255) as u8
-        })
+        Ok(exit_code(&result))
     } else {
         Ok(0)
     }
@@ -275,9 +273,13 @@ fn run(request: Request) -> io::Result<u8> {
     if let Some(message) = row["error"].as_str() {
         eprintln!("ai-runtime: {message}");
     }
-    Ok(if row["state"] == "cancelled" {
+    Ok(exit_code(&row))
+}
+
+fn exit_code(row: &Value) -> u8 {
+    if row["state"] == "cancelled" {
         130
     } else {
         row["exit_code"].as_u64().unwrap_or(1).min(255) as u8
-    })
+    }
 }

@@ -190,6 +190,39 @@ fn supervisor_retains_lease_after_engine_closes_fds() {
 
 #[cfg(target_os = "macos")]
 #[test]
+fn unrecorded_supervisor_crash_preserves_child_lease() {
+    use std::io::{BufRead, BufReader};
+    let s = Scratch::new();
+    let mut parent = s
+        .cmd()
+        .args([
+            "direct",
+            "--supervise",
+            "--",
+            "/bin/sh",
+            "-c",
+            "printf 'ready\\n'; exec /bin/sleep 1",
+        ])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut ready = String::new();
+    BufReader::new(parent.stdout.take().unwrap())
+        .read_line(&mut ready)
+        .unwrap();
+    assert_eq!(ready.trim(), "ready");
+    parent.kill().unwrap();
+    parent.wait().unwrap();
+    assert_eq!(s.status(), "busy");
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while s.status() != "idle" {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
 fn supervisor_handles_fast_exit_and_errors() {
     let s = Scratch::new();
     for _ in 0..20 {

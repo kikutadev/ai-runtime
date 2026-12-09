@@ -479,7 +479,7 @@ fn launch(
     }
     if let Some(recorder) = &mut job.recorder {
         recorder.set_broker_evidence(job.row.evidence.clone());
-        if let Err(e) = recorder.start_broker(sampler.sample()) {
+        if let Err(e) = recorder.start(sampler.sample()) {
             eprintln!("ai-runtime: could not start broker record: {e}");
         }
     }
@@ -607,7 +607,6 @@ fn serve(dir: &Path, policy_path: Option<&Path>) -> io::Result<()> {
                 0
             },
         };
-        let has_children = runtime.has_children();
         let mut events: [libc::kevent; 32] = unsafe { std::mem::zeroed() };
         let count = unsafe {
             libc::kevent(
@@ -616,7 +615,7 @@ fn serve(dir: &Path, policy_path: Option<&Path>) -> io::Result<()> {
                 0,
                 events.as_mut_ptr(),
                 events.len() as i32,
-                if retry || has_children {
+                if retry || active {
                     &timeout
                 } else {
                     std::ptr::null()

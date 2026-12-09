@@ -249,7 +249,7 @@ fn execute(action: Action) -> io::Result<u8> {
                 None
             };
             if supervise {
-                let result = supervisor::run(&argv, resource);
+                let result = supervisor::run(&argv, resource, lease.as_ref());
                 drop(lease);
                 return match result {
                     Ok(status) => Ok(supervisor::exit_like(status)),
@@ -298,14 +298,22 @@ fn recorded_run(
                 busy = true;
                 return Err(io::Error::from(io::ErrorKind::WouldBlock));
             }
-            // Parent holds the lease even if the engine closes its descriptor.
-            // If the parent is killed, a child retaining its inherited FD
-            // can continue to protect its GPU work until exit.
-            l.inherit_on_exec()?;
             lease = Some(l);
         }
-        record.start()?;
-        supervisor::run_observed(argv, resource, &mut |pid| record.observe_child(pid))
+        // Use the existing foreground event loop for both child and host
+        // observations. No second thread or copy of the history record.
+        let mut sampler = telemetry::Sampler::new();
+        record.start(sampler.sample())?;
+        let mut last_host = std::time::Instant::now();
+        let result = supervisor::run_observed(argv, resource, lease.as_ref(), &mut |pid| {
+            record.observe_child(pid);
+            if last_host.elapsed() >= std::time::Duration::from_secs(1) {
+                record.observe_host(sampler.sample());
+                last_host = std::time::Instant::now();
+            }
+        });
+        record.observe_host(sampler.sample());
+        result
     })();
     drop(lease);
     if let Err(e) = record.finish(&result, busy) {

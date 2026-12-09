@@ -18,10 +18,7 @@ use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::ExitStatus;
-use std::sync::{
-    atomic::{AtomicU64, Ordering},
-    mpsc,
-};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 fn now_ms() -> u64 {
@@ -45,7 +42,7 @@ fn directory(root: &Path) -> io::Result<PathBuf> {
     }
     Ok(path)
 }
-#[derive(Default, Clone, Serialize, Deserialize)]
+#[derive(Default, Serialize, Deserialize)]
 struct Aggregate {
     samples: u64,
     gpu_samples: u64,
@@ -318,7 +315,7 @@ fn read_band(r: &Record) -> u8 {
 fn exceeds_reservation(peak_bytes: u64, declared_mib: u64) -> bool {
     peak_bytes > declared_mib.saturating_mul(1024 * 1024)
 }
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Serialize, Deserialize)]
 struct Record {
     schema: u32,
     runtime_version: String,
@@ -354,7 +351,7 @@ struct Record {
     #[serde(default)]
     broker_evidence: Option<BrokerEvidence>,
 }
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Serialize, Deserialize)]
 struct SnapshotRecord {
     gpu_busy_pct: Option<u64>,
     #[serde(default)]
@@ -442,8 +439,6 @@ pub struct Recorder {
     record: Record,
     queued: Instant,
     running: Option<Instant>,
-    stop: Option<mpsc::Sender<()>>,
-    sampler: Option<std::thread::JoinHandle<Aggregate>>,
     last_footprint_sample: Option<Instant>,
     latest_complete_footprint_bytes: Option<u64>,
     last_host_checkpoint: Option<Instant>,
@@ -497,8 +492,6 @@ impl Recorder {
             },
             queued: Instant::now(),
             running: None,
-            stop: None,
-            sampler: None,
             last_footprint_sample: None,
             latest_complete_footprint_bytes: None,
             last_host_checkpoint: None,
@@ -586,11 +579,11 @@ impl Recorder {
         self.record.at_start = Some(snapshot.into());
         self.persist()
     }
-    /// Broker-owned host samples; no per-job telemetry thread.
+    /// Host samples belong to the execution loop, not the recorder.
     pub(crate) fn start_gpu_pct(&self) -> Option<u64> {
         self.record.at_start.as_ref().and_then(|s| s.gpu_busy_pct)
     }
-    pub(crate) fn start_broker(&mut self, snapshot: Snapshot) -> io::Result<()> {
+    pub(crate) fn start(&mut self, snapshot: Snapshot) -> io::Result<()> {
         self.begin(snapshot)?;
         self.last_host_checkpoint = Some(Instant::now());
         self.observe_host(snapshot);
@@ -613,54 +606,6 @@ impl Recorder {
                 eprintln!("ai-runtime: could not checkpoint execution record: {e}");
             }
             self.last_host_checkpoint = Some(Instant::now());
-        }
-    }
-    pub fn start(&mut self) -> io::Result<()> {
-        let mut sampler = Sampler::new();
-        self.begin(sampler.sample())?;
-        let (tx, rx) = mpsc::channel();
-        let path = self.path.clone();
-        let mut checkpoint = self.record.clone();
-        let worker = std::thread::Builder::new()
-            .name("runtime-telemetry".into())
-            .spawn(move || {
-                let mut agg = Aggregate::default();
-                agg.add(sampler.sample());
-                let mut last_checkpoint = Instant::now();
-                loop {
-                    match rx.recv_timeout(Duration::from_secs(1)) {
-                        Err(mpsc::RecvTimeoutError::Timeout) => {
-                            agg.add(sampler.sample());
-                            if last_checkpoint.elapsed() >= Duration::from_secs(10) {
-                                checkpoint.last_checkpoint_unix_ms = Some(now_ms());
-                                checkpoint.during_run = Some(agg.clone());
-                                if let Err(e) = persist_json(&path, &checkpoint, HISTORY_JSON_LIMIT)
-                                {
-                                    eprintln!(
-                                        "ai-runtime: could not checkpoint execution record: {e}"
-                                    );
-                                }
-                                last_checkpoint = Instant::now();
-                            }
-                        }
-                        _ => {
-                            agg.add(sampler.sample());
-                            break;
-                        }
-                    }
-                }
-                agg
-            })?;
-        self.stop = Some(tx);
-        self.sampler = Some(worker);
-        Ok(())
-    }
-    fn stop_sampling(&mut self) {
-        if let Some(tx) = self.stop.take() {
-            let _ = tx.send(());
-        }
-        if let Some(worker) = self.sampler.take() {
-            self.record.during_run = worker.join().ok();
         }
     }
     pub fn finish(self, result: &io::Result<ExitStatus>, busy: bool) -> io::Result<()> {
@@ -792,7 +737,6 @@ impl Recorder {
     fn finalize(&mut self, state: &str, code: Option<i32>, signal: Option<i32>, rss: Option<u64>) {
         self.record.run_ms = self.running.map(|t| t.elapsed().as_millis() as u64);
         self.record.finished_unix_ms = Some(now_ms());
-        self.stop_sampling();
         if self.record.queue_ms.is_none() {
             self.record.queue_ms = Some(self.queued.elapsed().as_millis() as u64);
         }
@@ -801,12 +745,6 @@ impl Recorder {
         self.record.signal = signal;
         self.record.child_peak_rss_bytes = rss;
         self.record.last_checkpoint_unix_ms = Some(now_ms());
-    }
-}
-
-impl Drop for Recorder {
-    fn drop(&mut self) {
-        self.stop_sampling();
     }
 }
 

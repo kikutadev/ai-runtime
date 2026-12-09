@@ -148,9 +148,11 @@ pub(crate) fn workload_key(
 }
 
 impl Policy {
+    pub(crate) fn is_learned(&self, key: &str) -> bool {
+        self.learning.automatic.contains_key(key) && self.profile(key).is_some()
+    }
     pub(crate) fn learned_class(&self, key: &str) -> Option<String> {
-        (self.learning.automatic.contains_key(key) && self.profile(key).is_some())
-            .then(|| key.to_owned())
+        self.is_learned(key).then(|| key.to_owned())
     }
     pub(crate) fn discover(
         &mut self,

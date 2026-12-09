@@ -407,7 +407,10 @@ impl Runtime {
         // A completion can promote jobs that were already queued.
         for j in jobs.values_mut().filter(|j| j.row.state == State::Queued) {
             if let Some(key) = j.row.evidence.automatic_key.as_deref() {
-                j.row.class = policy.and_then(|p| p.learned_class(key));
+                let class = policy.filter(|p| p.is_learned(key)).map(|_| key);
+                if j.row.class.as_deref() != class {
+                    j.row.class = class.map(str::to_owned);
+                }
             }
         }
         let mut blocked = false;
@@ -469,11 +472,10 @@ impl Runtime {
                         job.row.evidence.live_reservation_credit_mib = allocated_credit;
                         job.row.evidence.class =
                             job.row.class.as_ref().filter(|c| valid_label(c)).cloned();
-                        job.row.evidence.declared_peak_mib = policy
-                            .and_then(|p| p.profile(job.row.evidence.class.as_deref()?))
-                            .map(|profile| profile.peak_mib);
-                        job.row.evidence.cache_at_start = policy
-                            .and_then(|p| p.profile(job.row.evidence.class.as_deref()?))
+                        let profile =
+                            policy.and_then(|p| p.profile(job.row.evidence.class.as_deref()?));
+                        job.row.evidence.declared_peak_mib = profile.as_ref().map(|p| p.peak_mib);
+                        job.row.evidence.cache_at_start = profile
                             .filter(|p| !p.cache_files.is_empty())
                             .map(|p| crate::cache::probe(p.cache_files));
                     }
