@@ -36,7 +36,14 @@ def parse_perf(stderr):
     return result
 
 
-def capture(argv, output):
+def gpu_offload(stderr):
+    matches = re.findall(r"offloaded (\d+)/(\d+) layers to GPU", stderr)
+    if not matches or int(matches[-1][0]) == 0 or matches[-1][0] != matches[-1][1]:
+        raise ValueError("full GPU layer offload not confirmed")
+    return {"offloaded_layers":int(matches[-1][0]),"total_layers":int(matches[-1][1])}
+
+
+def capture(argv, output, require_gpu=False):
     start = time.perf_counter()
     first = None
     with tempfile.TemporaryFile() as log, output.open("wb") as out:
@@ -59,7 +66,10 @@ def capture(argv, output):
         log.seek(0)
         if code or first is None:
             raise RuntimeError(f"completion failed: exit={code}, visible_output={first is not None}")
-        result = parse_perf(log.read().decode("utf-8", errors="replace"))
+        stderr = log.read().decode("utf-8", errors="replace")
+        result = parse_perf(stderr)
+        if require_gpu:
+            result.update(gpu_offload(stderr))
     result.update(first_visible_ms=first, process_wall_ms=wall)
     Path(str(output) + ".metrics.json").write_text(json.dumps(result) + "\n")
     return result
@@ -71,16 +81,25 @@ def main():
     p.add_argument("--model", type=Path, required=True)
     p.add_argument("--output", type=Path, required=True)
     p.add_argument("--tokens", type=int, default=128, choices=range(8, 257))
+    p.add_argument("--qwen-chat", action="store_true", help="Use a fixed Qwen ChatML system and user message")
     p.add_argument("--cpu", action="store_true", help="CPU-only diagnostic, not comparable to GPU")
     a = p.parse_args()
+    prompt = PROMPT
+    if a.qwen_chat:
+        system = ("You are a science tutor. Answer the user's question accurately, in plain language. "
+                  "Explain the underlying mechanism, distinguish observations from explanations, "
+                  "and avoid unsupported claims. Use short paragraphs and concrete examples. "
+                  "Define unfamiliar scientific terms before using them. Keep the answer focused "
+                  "on the question and do not add an unrelated introduction or conclusion.")
+        prompt = f"<|im_start|>system\n{system}<|im_end|>\n<|im_start|>user\n{PROMPT}<|im_end|>\n<|im_start|>assistant\n"
     argv = [str(a.llama.resolve(strict=True)), "-m", str(a.model.resolve(strict=True)),
-            "-p", PROMPT, "-n", str(a.tokens), "-c", "512", "-t", "2", "-tb", "2",
+            "-p", prompt, "-n", str(a.tokens), "-c", "512", "-t", "2", "-tb", "2",
             "--seed", "42", "--temp", "0", "--ignore-eos", "--no-display-prompt",
             "--no-conversation", "--simple-io", "--color", "off", "--log-colors", "off",
-            "--no-warmup", "--perf", "-ngl", "0" if a.cpu else "99"]
+            "--no-warmup", "--perf", "--log-verbosity", "4", "-ngl", "0" if a.cpu else "99"]
     if a.cpu:
         argv += ["--device", "none", "--no-op-offload", "--no-kv-offload"]
-    capture(argv, a.output)
+    capture(argv, a.output, require_gpu=not a.cpu)
 
 
 if __name__ == "__main__":

@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import patch
 
 from engine import LiveTrialError, live_case, median_numeric_metrics, run_case, validate_jobs
-from llama_completion import capture, parse_perf
+from llama_completion import capture, gpu_offload, parse_perf
 
 
 class EngineBenchmarkTest(unittest.TestCase):
@@ -97,6 +97,13 @@ class EngineBenchmarkTest(unittest.TestCase):
             self.assertIn(b"token",out.read_bytes())
             self.assertGreaterEqual(result["process_wall_ms"],result["first_visible_ms"])
             self.assertEqual(result["prompt_tokens"],10)
+
+    def test_gpu_offload_requires_positive_full_layer_count(self):
+        self.assertEqual(gpu_offload("load_tensors: offloaded 25/25 layers to GPU"),
+                         {"offloaded_layers":25,"total_layers":25})
+        for text in ("offloaded 0/25 layers to GPU", "offloaded 3/25 layers to GPU", ""):
+            with self.assertRaises(ValueError):
+                gpu_offload(text)
 
     def test_live_case_distinguishes_requested_from_observed_parallelism(self):
         import json
