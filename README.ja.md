@@ -141,8 +141,8 @@ Unix domain socket、kqueue、子プロセスごとのリソース計測を使�
 ## 対応範囲
 
 - GPU制御はai-runtimeに参加するプロセス間に限ります。GPU統計はホスト全体の観測値です。
-- LLM単発CLIに対応します。TTFT・tokens/sは未検証です。Ollamaやllama-serverなどの常駐サーバーにはリクエスト完了を把握する連携が必要です。
-- プロファイル並列化と工程協調はopt-inです。自動学習は未実装です。
+- LLM単発CLIと、`adapters/llama_session.py` による llama-server の有界常駐・逐次チャットに対応します。[実Qwen4の測定結果](docs/assets/resident-llama.json)。他案件に譲る際はworkerを終了するため、セッションをまたぐKV永続化は未実装です。
+- 通常GPUジョブの自動プロファイル学習に対応します。工程協調はエンジン側のopt-inであり、常駐workerは排他的です。
 - 分離した子孫プロセス、brokerの強制終了、自動復旧の制約は[仕様](docs/SPEC.md)を参照してください。
 - 実機検証環境: M1 Max / macOS
 

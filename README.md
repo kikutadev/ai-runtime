@@ -141,8 +141,8 @@ The broker uses a private Unix domain socket, kqueue and per-child resource acco
 ## Scope
 
 - GPU coordination is limited to participating processes. GPU counters are host-wide.
-- Single-shot LLM CLIs are supported; TTFT and tokens/s remain unqualified. Long-lived servers such as Ollama and llama-server need completion-aware request integration.
-- Profile-based concurrency and stage coordination are opt-in. Automatic learning is not implemented.
+- Single-shot LLM CLIs and bounded, sequential llama-server chat sessions are supported through `adapters/llama_session.py`. See the [real Qwen4 measurements](docs/assets/resident-llama.json). A competing GPU job drains the worker; KV persistence across sessions is not implemented.
+- Automatic profiling is available for ordinary GPU jobs. Stage coordination requires engine opt-in; resident workers remain exclusive.
 - Detached descendants, forced broker termination and recovery: see the [specification](docs/SPEC.md).
 - Tested hardware: M1 Max / macOS.
 

@@ -340,22 +340,33 @@ impl Runtime {
                 .or_else(|| completed.get(&id))
                 .map(|j| ok(j.view()))
                 .unwrap_or_else(|| error("unknown job")),
-            Request::Wait { id } => {
+            Request::Wait { id, request_index } => {
                 for job in jobs.values_mut() {
                     job.waiters
-                        .retain(|r| !r.disconnected.load(Ordering::Relaxed));
+                        .retain(|w| !w.reply.disconnected.load(Ordering::Relaxed));
                 }
                 let wait_count = jobs.values().map(|j| j.waiters.len()).sum::<usize>();
                 if let Some(j) = completed.get(&id) {
-                    let _ = reply.send(ok(j.view()));
+                    let _ = reply.send(
+                        j.wait_result(request_index)
+                            .unwrap_or_else(|| error("invalid completed state")),
+                    );
                     return;
                 }
                 match jobs.get_mut(&id) {
-                    Some(j) if wait_count < 48 => {
-                        j.waiters.push(reply);
-                        return;
+                    Some(j) => {
+                        if let Some(value) = j.row.wait_result(request_index) {
+                            value
+                        } else if wait_count < 48 {
+                            j.waiters.push(Waiter {
+                                reply,
+                                request_index,
+                            });
+                            return;
+                        } else {
+                            error("too many outstanding waits")
+                        }
                     }
-                    Some(_) => error("too many outstanding waits"),
                     None => error("unknown job"),
                 }
             }

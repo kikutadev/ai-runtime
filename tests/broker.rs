@@ -2166,3 +2166,33 @@ fn resident_session_reaps_unexpected_descendants_on_worker_exit() {
     );
     b.shutdown();
 }
+
+#[test]
+fn session_wait_returns_on_each_accepted_request_not_worker_exit() {
+    let mut b = Broker::new(None);
+    let input = b.dir.join("input.json");
+    fs::write(&input, r#"{"delay":0.15}"#).unwrap();
+    let path = input.to_str().unwrap();
+    let id = open_session(&b, path, "4", "5000");
+    assert!(!b.call(&["session-wait", &id, "1"]).status.success());
+    let first = b.get(&["session-wait", &id, "0"]);
+    assert_eq!(first["state"], "running");
+    assert_eq!(
+        first["broker_evidence"]["request_progress"]["completed"][0]["index"],
+        0
+    );
+    b.get(&["session-send", &id, path]);
+    let second = b.get(&["session-wait", &id, "1"]);
+    assert_eq!(second["state"], "running");
+    assert_eq!(
+        second["broker_evidence"]["request_progress"]["completed"][1]["index"],
+        1
+    );
+    assert_eq!(b.get(&["session-wait", &id, "0"])["state"], "running");
+    fs::write(&input, r#"{"fail":true}"#).unwrap();
+    b.get(&["session-send", &id, path]);
+    assert!(!b.call(&["session-wait", &id, "2"]).status.success());
+    assert_eq!(b.get(&["session-wait", &id, "1"])["state"], "failed");
+    assert_eq!(b.call(&["wait", &id]).status.code(), Some(3));
+    b.shutdown();
+}

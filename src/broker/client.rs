@@ -170,7 +170,18 @@ pub(crate) fn command(action: &str, args: Vec<std::ffi::OsString>) -> io::Result
         "session-close" => Request::SessionClose { id: id()? },
         "jobs" if args.is_empty() => Request::Jobs,
         "job" => Request::Job { id: id()? },
-        "wait" => Request::Wait { id: id()? },
+        "wait" => Request::Wait {
+            id: id()?,
+            request_index: None,
+        },
+        "session-wait" if args.len() == 2 => Request::Wait {
+            id: args[0].parse().map_err(|_| invalid("invalid job ID"))?,
+            request_index: Some(
+                args[1]
+                    .parse()
+                    .map_err(|_| invalid("invalid request index"))?,
+            ),
+        },
         "cancel" => Request::Cancel { id: id()? },
         "reload" if args.is_empty() => Request::Reload,
         "policy" if args.is_empty() => Request::Policy,
@@ -255,7 +266,10 @@ fn run(request: Request) -> io::Result<u8> {
         // Poll only this local FD so signals can still request cancellation.
         // The broker's wait capacity is bounded; retain a polling fallback
         // for saturation without ever resubmitting the command.
-        let mut stream = Some(request_stream(&Request::Wait { id })?);
+        let mut stream = Some(request_stream(&Request::Wait {
+            id,
+            request_index: None,
+        })?);
         loop {
             if output_error.is_none() {
                 output_error = stdout

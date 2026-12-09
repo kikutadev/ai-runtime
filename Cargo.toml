@@ -8,7 +8,7 @@ license = "MIT"
 repository = "https://github.com/kikutadev/ai-runtime"
 readme = "README.md"
 keywords = ["metal", "apple-silicon", "scheduler", "inference"]
-include = ["Cargo.toml", "Cargo.lock", "LICENSE", "README*.md", "CONTRIBUTING.md", "src/**", "tests/**", "include/**", "benchmarks/*.py", "benchmarks/*.swift", "docs/**"]
+include = ["Cargo.toml", "Cargo.lock", "LICENSE", "README*.md", "CONTRIBUTING.md", "src/**", "tests/**", "include/**", "adapters/*.py", "benchmarks/*.py", "benchmarks/*.swift", "docs/**"]
 publish = false
 
 [lib]

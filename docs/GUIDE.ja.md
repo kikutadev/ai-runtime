@@ -185,6 +185,26 @@ python3 benchmarks/engine.py --runtime target/release/ai-runtime --manifest work
 
 argv は利用する実エンジンに合わせてください（上記は形式例です）。各コマンドは一意の指定出力を作成し、反復・並列実行できる必要があります。協調モードを使うには engine が opt-in API に対応している必要があります。直接直列、直接並列、全プロセス lease、協調 CLI の各方式を比較し、macOS time -l の peak RSS と peak memory footprint、全完了時間（ハッシュ計算込み）、出力サイズ・SHA-256、各試行の前後の telemetry を JSON に記録します。出力が非決定的なエンジンには別の品質指標が必要です。同一条件で反復して再現性を確認してください。1方式1回では統計的な速度改善を評価できません。出力画像・コマンド・モデルパスは結果 JSON に含めず、検証用出力は試行終了時に削除します。異なる試行間の外部負荷や熱は別途統制してください。
 
+## 常駐LLMセッション
+
+既存のllama-server（UNIX socket対応版）を利用します。モデル、コンテキスト長、量子化、推論設定はそのエンジンの引数で指定します。独立したHTTPデーモンを常時起動する必要はありません。
+
+```sh
+# chat.json: messages、stream:true、その他chat completionsの設定
+# request.json: {"input":"/absolute/chat.json","output":"/absolute/result.jsonl"}
+ai-runtime session-open --record qwen-chat --input request.json --count 8 \
+  --idle-ms 10000 -- python3 adapters/llama_session.py -- /path/to/llama-server \
+  -m /path/to/model.gguf -ngl all --parallel 1
+# 返されたjob IDを指定
+ai-runtime session-wait ID 0
+ai-runtime session-send ID next-request.json
+ai-runtime session-wait ID 1
+ai-runtime session-close ID
+ai-runtime wait ID
+```
+
+生成中は指定出力の `.partial` を読み取れます。最終JSONLは正常完了時のみ確定します。次の要求は会話全体を保持したJSONを渡してください。同じworkerで既存モデルのprefix/KV再利用を使います。他GPU要求や期限でworkerが終了した場合は新規sessionから会話全体を再送します。モデル内部のキャッシュ実装と品質はエンジンに依存します。計測の根拠は[実測](assets/resident-llama.json)、制約と完了契約は[仕様](SPEC.md)を参照してください。
+
 ## 記録付き実行
 
 ```sh

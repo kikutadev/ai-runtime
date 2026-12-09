@@ -15,6 +15,8 @@
 
 **第3段階: LLMセッション実接続。** 既存session-open/send/closeと要求進捗の契約を使い、llama-serverの実行グループを既存GPU leaseの寿命に従わせる。workerはprivate UNIX socketのみで接続、入力は呼出側のJSONファイル、SSE応答は呼出側のprivate部分ファイルへ逐次記録し、正常完了時のみ最終出力へ確定。brokerに会話内容を保存しない。実Qwen4のsystem prompt・全履歴・tool schema・実tool結果を保持したwarm/cold比較、実測cache_n/prompt_n/TTFT、競合GPU時の回収・終了・残留なしを検証する。モデル内部のKVアルゴリズムは既存エンジンに任せ、汎用HTTPサーバーの二重管理を作らない。単独セッションの実機結果なしに異種同時実行を有効にしない。
 
+実装・実GPU比較: llama-server専用UNIX socket、caller-owned NDJSONストリーム、出力確定・deadline・group寿命、要求単位waitを既存broker接続へ統合。実Qwen4-35B-A3B Q4_K_M + Q4_0 MTP7、16K context、960MiB Expert bank、実AGENTS/6 tool schemas/実資料/実tool結果、4要求の同一worker。初回7268 token、server起動11.274秒、初回要求から最初の可視出力31.978秒。warm toolはcache7308/prompt64、tool結果warm/coldはcache7468/0、実prefill65/7533、TTFT1.025/18.709秒、受付→可視1.183/18.904秒、要求完了1.861/19.525秒、内容・reasoning・finish一致。4件の事実/引数正解、tool-onlyの厳密条件は不合格（モデルの既知問題をadapterは改変しない）。競合受付後504msでserver/worker終了を経て次job開始、正常圧力・swap/swapout増分なし。外側broker観測の全ツリー最大sampled sum 2725584768 bytes、最大lifetime 2690767496 bytes、完全235観測。サーバー単体のMetal割当や物理内訳とは区別する。各1回、既存KV機構の統合確認であり新規高速化アルゴリズムではない。[実測](assets/resident-llama.json)。初回比較はf9a1cff上のadapterで、追加のsession-wait・期限検証は別途回帰試験。
+
 ## 実行基盤の整理と公開準備
 
 通常のrun/submitは単一brokerに統合済み。旧独立batch/rolling、offline DP、dispatch別名、未実証の終盤予約減額・固定時間超過停止を削除し、設定・学習・実行・観測・永続化の所有権を分離した。完了結果の最小化、履歴の逐次JSON出力、foregroundの単一監視ループ、子へのlease継承統一も実装済み。採用理由は[ADR 0008](adr/0008-runtime-ownership.md)・[ADR 0009](adr/0009-single-broker.md)、詳細な変更と比較はGit履歴・下記実測索引を参照する。

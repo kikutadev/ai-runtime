@@ -116,6 +116,8 @@ enum Request {
     },
     Wait {
         id: u64,
+        #[serde(default)]
+        request_index: Option<u16>,
     },
     Cancel {
         id: u64,
@@ -207,13 +209,17 @@ struct JobRow {
     evidence: BrokerEvidence,
     waiting: Option<(&'static str, Instant)>,
 }
+struct Waiter {
+    reply: Reply,
+    request_index: Option<u16>,
+}
 struct Job {
     row: JobRow,
     argv: Vec<String>,
     cwd: PathBuf,
     environment: Option<BTreeMap<String, String>>,
     child: Option<Child>,
-    waiters: Vec<Reply>,
+    waiters: Vec<Waiter>,
     cancel_at: Option<Instant>,
     recorder: Option<Recorder>,
     peak_rss: Option<u64>,
@@ -221,6 +227,33 @@ struct Job {
     session: Option<Session>,
 }
 impl JobRow {
+    fn request_accepted(&self, index: u16) -> bool {
+        self.evidence
+            .resident_session
+            .as_ref()
+            .is_some_and(|s| usize::from(index) < s.submitted_us.len())
+    }
+    fn request_completed(&self, index: u16) -> bool {
+        self.evidence.request_progress_status.as_deref() != Some("invalid")
+            && self
+                .evidence
+                .request_progress
+                .as_ref()
+                .is_some_and(|p| p.completed.iter().any(|c| c.index == index))
+    }
+    fn wait_result(&self, index: Option<u16>) -> Option<Value> {
+        match index {
+            None => self.state.terminal().then(|| ok(self.view())),
+            Some(index) if !self.request_accepted(index) => {
+                Some(error("unknown accepted request index"))
+            }
+            Some(index) if self.request_completed(index) => Some(ok(self.view())),
+            Some(_) if self.state.terminal() => {
+                Some(error("session ended without completing request"))
+            }
+            Some(_) => None,
+        }
+    }
     fn view(&self) -> Value {
         let now = Instant::now();
         json!({"id":self.id,"resource":self.resource,"priority":self.priority,"class":self.class,"label":self.label,"state":self.state,
@@ -372,14 +405,22 @@ impl Job {
         self.argv = Vec::new();
         self.cwd = PathBuf::new();
         self.environment = None;
-        let mut waiters = std::mem::take(&mut self.waiters);
-        if let Some(last) = waiters.pop() {
-            let value = ok(self.view());
-            for waiter in waiters {
-                let _ = waiter.send(value.clone());
+        self.notify_waiters();
+    }
+    fn notify_waiters(&mut self) {
+        // The event loop owns both lifecycle and progress. Use the same
+        // bounded wait connection for a job or a specific accepted request.
+        let row = &self.row;
+        self.waiters.retain_mut(|waiter| {
+            if waiter.reply.disconnected.load(Ordering::Relaxed) {
+                return false;
             }
-            let _ = last.send(value);
-        }
+            let Some(value) = row.wait_result(waiter.request_index) else {
+                return true;
+            };
+            let _ = waiter.reply.tx.send(value);
+            false
+        });
     }
     fn observe_request_progress(&mut self, pid: u32, terminal: bool) {
         if self.row.resource != Resource::Gpu {
@@ -454,6 +495,7 @@ impl Job {
         if let Some(child) = &self.child {
             let child_id = child.id();
             self.observe_request_progress(child_id, false);
+            self.notify_waiters();
             if let Some(recorder) = &mut self.recorder {
                 recorder.observe_child(child_id);
             }
