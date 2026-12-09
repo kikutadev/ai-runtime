@@ -1667,3 +1667,38 @@ fn automatic_learning_measures_rolling_queue_without_barriers() {
     );
     b.shutdown();
 }
+
+#[test]
+fn engine_allocation_report_is_attributed_to_direct_child() {
+    let mut b = Broker::new(None);
+    let script = "import json,os,time; p=os.environ['AI_RUNTIME_METAL_REPORT']; fd=os.open(p,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600); f=os.fdopen(fd,'w'); json.dump(dict(version=1,pid=os.getpid(),peak_allocated_bytes=268435456,allocation_samples=8),f); f.close(); time.sleep(.6)";
+    let id = b.submit(&[
+        "--record",
+        "engine-report",
+        "--",
+        "/usr/bin/python3",
+        "-c",
+        script,
+    ]);
+    let r = b.get(&["wait", &id]);
+    assert_eq!(r["state"], "succeeded");
+    assert_eq!(r["broker_evidence"]["engine_report_status"], "accepted");
+    assert_eq!(
+        r["broker_evidence"]["engine_allocation"]["peak_allocated_bytes"],
+        268435456
+    );
+    let bad = script.replace("pid=os.getpid()", "pid=1");
+    let id = b.submit(&[
+        "--record",
+        "engine-report-invalid",
+        "--",
+        "/usr/bin/python3",
+        "-c",
+        &bad,
+    ]);
+    let r = b.get(&["wait", &id]);
+    assert_eq!(r["state"], "succeeded");
+    assert_eq!(r["broker_evidence"]["engine_report_status"], "invalid");
+    assert!(r["broker_evidence"]["engine_allocation"].is_null());
+    b.shutdown();
+}

@@ -407,6 +407,19 @@ impl Job {
             }
             let status = std::process::ExitStatus::from_raw(raw);
             self.peak_rss = (usage.ru_maxrss > 0).then_some(usage.ru_maxrss as u64);
+            if self.resource == Resource::Gpu && status.success() && self.state != State::Cancelling
+            {
+                let path = self.log_dir.join("metal-allocation.json");
+                match crate::history::EngineAllocation::read(&path, child_id) {
+                    Ok(report) => {
+                        self.evidence.engine_allocation = Some(report);
+                        self.evidence.engine_report_status = Some("accepted".into());
+                    }
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                    Err(_) => self.evidence.engine_report_status = Some("invalid".into()),
+                }
+            }
+
             self.child = None;
             let signal = status.signal();
             let code = status.code().unwrap_or(128 + signal.unwrap_or(0)) as u8;
@@ -496,6 +509,12 @@ fn launch(job: &mut Job, fd: i32, gpu_children: usize, sampler: &mut Sampler) ->
         job.resource == Resource::Gpu,
         job.resource == Resource::Cooperative,
     );
+    if job.resource == Resource::Gpu {
+        command.env(
+            "AI_RUNTIME_METAL_REPORT",
+            job.log_dir.join("metal-allocation.json"),
+        );
+    }
     if job.evidence.tail_peak_mib.is_some() {
         command.env(
             "AI_RUNTIME_MEMORY_TAIL_SIGNAL",

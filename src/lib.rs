@@ -288,6 +288,7 @@ pub fn notify_memory_tail() -> io::Result<bool> {
 /// deadlock diagnostic, not proof of lock ownership or a security boundary.
 pub fn configure_engine(command: &mut std::process::Command, full_lease: bool, cooperative: bool) {
     command.env_remove("AI_RUNTIME_MEMORY_TAIL_SIGNAL");
+    command.env_remove("AI_RUNTIME_METAL_REPORT");
     if full_lease {
         command.env("AI_RUNTIME_GPU_LEASE_HELD", "1");
     }

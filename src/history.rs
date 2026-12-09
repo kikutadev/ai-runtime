@@ -108,6 +108,62 @@ impl Aggregate {
         self.max_swapout_pages = self.max_swapout_pages.max(s.swapout_pages);
     }
 }
+/// Opt-in engine-side high-water observation of explicit Metal allocations.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct EngineAllocation {
+    pub version: u32,
+    pub pid: u32,
+    pub peak_allocated_bytes: u64,
+    pub allocation_samples: u64,
+}
+impl EngineAllocation {
+    pub(crate) fn read(path: &Path, pid: u32) -> io::Result<Self> {
+        use std::io::Read;
+        let mut file = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(path)?;
+        let m = file.metadata()?;
+        if !m.is_file()
+            || m.uid() != unsafe { libc::geteuid() }
+            || m.mode() & 0o077 != 0
+            || m.nlink() != 1
+            || m.len() > 1024
+        {
+            return Err(io::Error::other("invalid engine allocation report"));
+        }
+        let mut bytes = Vec::new();
+        (&mut file).take(1025).read_to_end(&mut bytes)?;
+        if bytes.len() > 1024 {
+            return Err(io::Error::other("oversized allocation report"));
+        }
+        let r: Self = serde_json::from_slice(&bytes)?;
+        if r.version != 1
+            || r.pid != pid
+            || r.peak_allocated_bytes == 0
+            || r.allocation_samples == 0
+        {
+            return Err(io::Error::other("invalid engine allocation counters"));
+        }
+        Ok(r)
+    }
+}
+fn reservation_observation(
+    tree: Option<u64>,
+    engine: Option<u64>,
+    host: Option<u64>,
+    single_process: bool,
+) -> (Option<u64>, &'static str) {
+    if let Some(engine) = engine.filter(|_| single_process) {
+        (tree.map(|b| b.max(engine)), "engine_and_tree")
+    } else {
+        (
+            tree.zip(host).map(|(b, g)| b.max(g)),
+            "host_growth_and_tree",
+        )
+    }
+}
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub(crate) struct BrokerEvidence {
     pub queue_reason_us: std::collections::BTreeMap<String, u64>,
@@ -121,6 +177,14 @@ pub(crate) struct BrokerEvidence {
     pub automatic_key: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub automatic_learning: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub engine_allocation: Option<EngineAllocation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub engine_report_status: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reservation_observation_basis: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub solo_host_gpu_growth_bytes: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub automatic_scale: Option<crate::planner::ScaleEvent>,
     #[serde(skip)]
@@ -710,7 +774,20 @@ impl Recorder {
                         .map(|(s, p)| p.saturating_sub(s))
                 })
                 .flatten();
-            let measured = peak.zip(solo_gpu_growth).map(|(p, g)| p.max(g));
+            let single = tree.is_some_and(|t| t.max_processes == 1 && t.incomplete_samples == 0);
+            let (measured, basis) = reservation_observation(
+                peak,
+                evidence
+                    .engine_allocation
+                    .as_ref()
+                    .map(|e| e.peak_allocated_bytes),
+                solo_gpu_growth,
+                single,
+            );
+            evidence.solo_host_gpu_growth_bytes = solo_gpu_growth;
+            if evidence.automatic_key.is_some() {
+                evidence.reservation_observation_basis = Some(basis.into());
+            }
             if evidence.class.is_none()
                 && let Some(key) = evidence.automatic_key.as_deref()
             {
@@ -728,7 +805,14 @@ impl Recorder {
             let adaptive_peak = if evidence.automatic_key.is_some() {
                 measured.or(peak)
             } else {
-                peak
+                peak.map(|b| {
+                    b.max(
+                        evidence
+                            .engine_allocation
+                            .as_ref()
+                            .map_or(0, |e| e.peak_allocated_bytes),
+                    )
+                })
             };
             evidence.memory_adaptation = policy.observe_memory(
                 evidence.class.as_deref(),
@@ -835,5 +919,29 @@ mod tail_tests {
         assert!(e.tail_violation);
         assert_eq!(e.tail_released_mib, Some(448));
         assert_eq!(e.tail_max_observed_bytes, Some(96 * mib));
+    }
+}
+
+#[cfg(test)]
+mod allocation_tests {
+    use super::*;
+    #[test]
+    fn attributed_allocation_is_distinct_from_host_growth() {
+        assert_eq!(
+            reservation_observation(Some(100), Some(300), Some(18000), true),
+            (Some(300), "engine_and_tree")
+        );
+        assert_eq!(
+            reservation_observation(Some(100), Some(300), Some(18000), false),
+            (Some(18000), "host_growth_and_tree")
+        );
+        assert_eq!(
+            reservation_observation(Some(100), None, Some(18000), true),
+            (Some(18000), "host_growth_and_tree")
+        );
+        assert_eq!(
+            reservation_observation(None, Some(300), Some(18000), true),
+            (None, "engine_and_tree")
+        );
     }
 }
