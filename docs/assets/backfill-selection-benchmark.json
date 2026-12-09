@@ -1,0 +1,726 @@
+{
+  "workload": "CPU sleep with GPU tags, isolated broker; no GPU computation",
+  "external_gpu_load_controlled": false,
+  "trials": [
+    {
+      "version": "before",
+      "clean": true,
+      "selected": "medium",
+      "actual_parallel": 2,
+      "makespan_ms": 1942.749,
+      "swapout_delta": 0,
+      "swap_bytes_delta": 0,
+      "jobs": [
+        {
+          "class": "leader",
+          "queue_ms": 11,
+          "run_ms": 1642,
+          "state": "succeeded",
+          "broker_evidence": {
+            "class": "leader",
+            "declared_peak_mib": 512,
+            "gpu_children_at_start": 1,
+            "live_reservation_credit_mib": null,
+            "peak_gpu_children": 2,
+            "policy_generation": 1,
+            "queue_reason_us": {
+              "scheduling": 237
+            },
+            "tail_max_observed_bytes": 6324632,
+            "tail_peak_mib": 64,
+            "tail_release_elapsed_ms": 526,
+            "tail_release_remaining_ms": 1116,
+            "tail_released_mib": 448
+          },
+          "response_ms": 1653.272
+        },
+        {
+          "class": "head",
+          "queue_ms": 1651,
+          "run_ms": 129,
+          "state": "succeeded",
+          "broker_evidence": {
+            "admission_shortfalls": {
+              "memory_budget": {
+                "available_mib": 512,
+                "cohort_jobs": 2,
+                "required_mib": 1024
+              }
+            },
+            "bypassed_by_jobs": 1,
+            "class": "head",
+            "declared_peak_mib": 512,
+            "gpu_children_at_start": 1,
+            "live_reservation_credit_mib": null,
+            "peak_gpu_children": 1,
+            "policy_generation": 1,
+            "queue_reason_us": {
+              "memory_budget": 906524,
+              "scheduling": 131,
+              "slot_limit": 737240
+            }
+          },
+          "response_ms": 1781.816
+        },
+        {
+          "class": "medium",
+          "queue_ms": 522,
+          "run_ms": 728,
+          "state": "succeeded",
+          "broker_evidence": {
+            "backfilled": {
+              "blocked_reason": "memory_budget",
+              "estimated_cost_ms": 1300,
+              "estimated_window_ms": 3473
+            },
+            "class": "medium",
+            "declared_peak_mib": 128,
+            "gpu_children_at_start": 2,
+            "live_reservation_credit_mib": null,
+            "peak_gpu_children": 2,
+            "policy_generation": 1,
+            "queue_reason_us": {
+              "behind_head": 514061,
+              "scheduling": 52
+            },
+            "released_reservation_mib_at_start": 448,
+            "tail_release_counterfactual_block": "memory_budget"
+          },
+          "response_ms": 1250.347
+        },
+        {
+          "class": "short",
+          "queue_ms": 1783,
+          "run_ms": 126,
+          "state": "succeeded",
+          "broker_evidence": {
+            "admission_shortfalls": {
+              "memory_budget": {
+                "available_mib": 512,
+                "cohort_jobs": 2,
+                "required_mib": 640
+              }
+            },
+            "class": "short",
+            "declared_peak_mib": 128,
+            "gpu_children_at_start": 1,
+            "live_reservation_credit_mib": null,
+            "peak_gpu_children": 1,
+            "policy_generation": 1,
+            "queue_reason_us": {
+              "behind_head": 899557,
+              "memory_budget": 138529,
+              "scheduling": 47,
+              "slot_limit": 737240
+            }
+          },
+          "response_ms": 1910.032
+        }
+      ]
+    },
+    {
+      "version": "after",
+      "clean": true,
+      "selected": "short",
+      "actual_parallel": 2,
+      "makespan_ms": 2552.635,
+      "swapout_delta": 0,
+      "swap_bytes_delta": 0,
+      "jobs": [
+        {
+          "class": "leader",
+          "queue_ms": 7,
+          "run_ms": 1642,
+          "state": "succeeded",
+          "broker_evidence": {
+            "class": "leader",
+            "declared_peak_mib": 512,
+            "gpu_children_at_start": 1,
+            "live_reservation_credit_mib": null,
+            "peak_gpu_children": 2,
+            "policy_generation": 1,
+            "queue_reason_us": {
+              "scheduling": 434
+            },
+            "tail_max_observed_bytes": 6373784,
+            "tail_peak_mib": 64,
+            "tail_release_elapsed_ms": 525,
+            "tail_release_remaining_ms": 1117,
+            "tail_released_mib": 448
+          },
+          "response_ms": 1649.954
+        },
+        {
+          "class": "head",
+          "queue_ms": 1651,
+          "run_ms": 132,
+          "state": "succeeded",
+          "broker_evidence": {
+            "admission_shortfalls": {
+              "memory_budget": {
+                "available_mib": 512,
+                "cohort_jobs": 2,
+                "required_mib": 1024
+              }
+            },
+            "bypassed_by_jobs": 1,
+            "class": "head",
+            "declared_peak_mib": 512,
+            "gpu_children_at_start": 1,
+            "live_reservation_credit_mib": null,
+            "peak_gpu_children": 1,
+            "policy_generation": 1,
+            "queue_reason_us": {
+              "memory_budget": 1497563,
+              "scheduling": 189,
+              "slot_limit": 146382
+            }
+          },
+          "response_ms": 1783.166
+        },
+        {
+          "class": "medium",
+          "queue_ms": 1796,
+          "run_ms": 737,
+          "state": "succeeded",
+          "broker_evidence": {
+            "admission_shortfalls": {
+              "memory_budget": {
+                "available_mib": 512,
+                "cohort_jobs": 2,
+                "required_mib": 640
+              }
+            },
+            "class": "medium",
+            "declared_peak_mib": 128,
+            "gpu_children_at_start": 1,
+            "live_reservation_credit_mib": null,
+            "peak_gpu_children": 1,
+            "policy_generation": 1,
+            "queue_reason_us": {
+              "behind_head": 1499451,
+              "memory_budget": 141855,
+              "scheduling": 50,
+              "slot_limit": 146382
+            }
+          },
+          "response_ms": 2534.08
+        },
+        {
+          "class": "short",
+          "queue_ms": 520,
+          "run_ms": 139,
+          "state": "succeeded",
+          "broker_evidence": {
+            "backfilled": {
+              "blocked_reason": "memory_budget",
+              "estimated_cost_ms": 400,
+              "estimated_window_ms": 3474
+            },
+            "class": "short",
+            "declared_peak_mib": 128,
+            "gpu_children_at_start": 2,
+            "live_reservation_credit_mib": null,
+            "peak_gpu_children": 2,
+            "policy_generation": 1,
+            "queue_reason_us": {
+              "behind_head": 509371,
+              "scheduling": 31
+            },
+            "released_reservation_mib_at_start": 448,
+            "tail_release_counterfactual_block": "memory_budget"
+          },
+          "response_ms": 660.085
+        }
+      ]
+    },
+    {
+      "version": "after",
+      "clean": true,
+      "selected": "short",
+      "actual_parallel": 2,
+      "makespan_ms": 2544.964,
+      "swapout_delta": 0,
+      "swap_bytes_delta": 0,
+      "jobs": [
+        {
+          "class": "leader",
+          "queue_ms": 5,
+          "run_ms": 1630,
+          "state": "succeeded",
+          "broker_evidence": {
+            "class": "leader",
+            "declared_peak_mib": 512,
+            "gpu_children_at_start": 1,
+            "live_reservation_credit_mib": null,
+            "peak_gpu_children": 2,
+            "policy_generation": 1,
+            "queue_reason_us": {
+              "scheduling": 95
+            },
+            "tail_max_observed_bytes": 6455680,
+            "tail_peak_mib": 64,
+            "tail_release_elapsed_ms": 521,
+            "tail_release_remaining_ms": 1109,
+            "tail_released_mib": 448
+          },
+          "response_ms": 1636.361
+        },
+        {
+          "class": "head",
+          "queue_ms": 1640,
+          "run_ms": 136,
+          "state": "succeeded",
+          "broker_evidence": {
+            "admission_shortfalls": {
+              "memory_budget": {
+                "available_mib": 512,
+                "cohort_jobs": 2,
+                "required_mib": 1024
+              }
+            },
+            "bypassed_by_jobs": 1,
+            "class": "head",
+            "declared_peak_mib": 512,
+            "gpu_children_at_start": 1,
+            "live_reservation_credit_mib": null,
+            "peak_gpu_children": 1,
+            "policy_generation": 1,
+            "queue_reason_us": {
+              "memory_budget": 1478854,
+              "scheduling": 53,
+              "slot_limit": 153365
+            }
+          },
+          "response_ms": 1776.826
+        },
+        {
+          "class": "medium",
+          "queue_ms": 1789,
+          "run_ms": 739,
+          "state": "succeeded",
+          "broker_evidence": {
+            "admission_shortfalls": {
+              "memory_budget": {
+                "available_mib": 512,
+                "cohort_jobs": 2,
+                "required_mib": 640
+              }
+            },
+            "class": "medium",
+            "declared_peak_mib": 128,
+            "gpu_children_at_start": 1,
+            "live_reservation_credit_mib": null,
+            "peak_gpu_children": 1,
+            "policy_generation": 1,
+            "queue_reason_us": {
+              "behind_head": 1482370,
+              "memory_budget": 143300,
+              "scheduling": 53,
+              "slot_limit": 153365
+            }
+          },
+          "response_ms": 2529.473
+        },
+        {
+          "class": "short",
+          "queue_ms": 515,
+          "run_ms": 147,
+          "state": "succeeded",
+          "broker_evidence": {
+            "backfilled": {
+              "blocked_reason": "memory_budget",
+              "estimated_cost_ms": 400,
+              "estimated_window_ms": 3478
+            },
+            "class": "short",
+            "declared_peak_mib": 128,
+            "gpu_children_at_start": 2,
+            "live_reservation_credit_mib": null,
+            "peak_gpu_children": 2,
+            "policy_generation": 1,
+            "queue_reason_us": {
+              "behind_head": 505949,
+              "scheduling": 20
+            },
+            "released_reservation_mib_at_start": 448,
+            "tail_release_counterfactual_block": "memory_budget"
+          },
+          "response_ms": 662.767
+        }
+      ]
+    },
+    {
+      "version": "before",
+      "clean": true,
+      "selected": "medium",
+      "actual_parallel": 2,
+      "makespan_ms": 1952.684,
+      "swapout_delta": 0,
+      "swap_bytes_delta": 0,
+      "jobs": [
+        {
+          "class": "leader",
+          "queue_ms": 5,
+          "run_ms": 1634,
+          "state": "succeeded",
+          "broker_evidence": {
+            "class": "leader",
+            "declared_peak_mib": 512,
+            "gpu_children_at_start": 1,
+            "live_reservation_credit_mib": null,
+            "peak_gpu_children": 2,
+            "policy_generation": 1,
+            "queue_reason_us": {
+              "scheduling": 145
+            },
+            "tail_max_observed_bytes": 6324632,
+            "tail_peak_mib": 64,
+            "tail_release_elapsed_ms": 521,
+            "tail_release_remaining_ms": 1113,
+            "tail_released_mib": 448
+          },
+          "response_ms": 1639.834
+        },
+        {
+          "class": "head",
+          "queue_ms": 1644,
+          "run_ms": 137,
+          "state": "succeeded",
+          "broker_evidence": {
+            "admission_shortfalls": {
+              "memory_budget": {
+                "available_mib": 512,
+                "cohort_jobs": 2,
+                "required_mib": 1024
+              }
+            },
+            "bypassed_by_jobs": 1,
+            "class": "head",
+            "declared_peak_mib": 512,
+            "gpu_children_at_start": 1,
+            "live_reservation_credit_mib": null,
+            "peak_gpu_children": 1,
+            "policy_generation": 1,
+            "queue_reason_us": {
+              "memory_budget": 897055,
+              "scheduling": 45,
+              "slot_limit": 738627
+            }
+          },
+          "response_ms": 1782.215
+        },
+        {
+          "class": "medium",
+          "queue_ms": 527,
+          "run_ms": 731,
+          "state": "succeeded",
+          "broker_evidence": {
+            "backfilled": {
+              "blocked_reason": "memory_budget",
+              "estimated_cost_ms": 1300,
+              "estimated_window_ms": 3478
+            },
+            "class": "medium",
+            "declared_peak_mib": 128,
+            "gpu_children_at_start": 2,
+            "live_reservation_credit_mib": null,
+            "peak_gpu_children": 2,
+            "policy_generation": 1,
+            "queue_reason_us": {
+              "behind_head": 511134,
+              "scheduling": 56
+            },
+            "released_reservation_mib_at_start": 448,
+            "tail_release_counterfactual_block": "memory_budget"
+          },
+          "response_ms": 1258.845
+        },
+        {
+          "class": "short",
+          "queue_ms": 1787,
+          "run_ms": 143,
+          "state": "succeeded",
+          "broker_evidence": {
+            "admission_shortfalls": {
+              "memory_budget": {
+                "available_mib": 512,
+                "cohort_jobs": 2,
+                "required_mib": 640
+              }
+            },
+            "class": "short",
+            "declared_peak_mib": 128,
+            "gpu_children_at_start": 1,
+            "live_reservation_credit_mib": null,
+            "peak_gpu_children": 1,
+            "policy_generation": 1,
+            "queue_reason_us": {
+              "behind_head": 895434,
+              "memory_budget": 144348,
+              "scheduling": 26,
+              "slot_limit": 738627
+            }
+          },
+          "response_ms": 1930.85
+        }
+      ]
+    },
+    {
+      "version": "before",
+      "clean": true,
+      "selected": "medium",
+      "actual_parallel": 2,
+      "makespan_ms": 1918.43,
+      "swapout_delta": 0,
+      "swap_bytes_delta": 0,
+      "jobs": [
+        {
+          "class": "leader",
+          "queue_ms": 6,
+          "run_ms": 1633,
+          "state": "succeeded",
+          "broker_evidence": {
+            "class": "leader",
+            "declared_peak_mib": 512,
+            "gpu_children_at_start": 1,
+            "live_reservation_credit_mib": null,
+            "peak_gpu_children": 2,
+            "policy_generation": 1,
+            "queue_reason_us": {
+              "scheduling": 188
+            },
+            "tail_max_observed_bytes": 6635928,
+            "tail_peak_mib": 64,
+            "tail_release_elapsed_ms": 521,
+            "tail_release_remaining_ms": 1112,
+            "tail_released_mib": 448
+          },
+          "response_ms": 1639.784
+        },
+        {
+          "class": "head",
+          "queue_ms": 1642,
+          "run_ms": 122,
+          "state": "succeeded",
+          "broker_evidence": {
+            "admission_shortfalls": {
+              "memory_budget": {
+                "available_mib": 512,
+                "cohort_jobs": 2,
+                "required_mib": 1024
+              }
+            },
+            "bypassed_by_jobs": 1,
+            "class": "head",
+            "declared_peak_mib": 512,
+            "gpu_children_at_start": 1,
+            "live_reservation_credit_mib": null,
+            "peak_gpu_children": 1,
+            "policy_generation": 1,
+            "queue_reason_us": {
+              "memory_budget": 890657,
+              "scheduling": 49,
+              "slot_limit": 743124
+            }
+          },
+          "response_ms": 1765.058
+        },
+        {
+          "class": "medium",
+          "queue_ms": 519,
+          "run_ms": 734,
+          "state": "succeeded",
+          "broker_evidence": {
+            "backfilled": {
+              "blocked_reason": "memory_budget",
+              "estimated_cost_ms": 1300,
+              "estimated_window_ms": 3478
+            },
+            "class": "medium",
+            "declared_peak_mib": 128,
+            "gpu_children_at_start": 2,
+            "live_reservation_credit_mib": null,
+            "peak_gpu_children": 2,
+            "policy_generation": 1,
+            "queue_reason_us": {
+              "behind_head": 511008,
+              "scheduling": 34
+            },
+            "released_reservation_mib_at_start": 448,
+            "tail_release_counterfactual_block": "memory_budget"
+          },
+          "response_ms": 1253.621
+        },
+        {
+          "class": "short",
+          "queue_ms": 1767,
+          "run_ms": 128,
+          "state": "succeeded",
+          "broker_evidence": {
+            "admission_shortfalls": {
+              "memory_budget": {
+                "available_mib": 512,
+                "cohort_jobs": 2,
+                "required_mib": 640
+              }
+            },
+            "class": "short",
+            "declared_peak_mib": 128,
+            "gpu_children_at_start": 1,
+            "live_reservation_credit_mib": null,
+            "peak_gpu_children": 1,
+            "policy_generation": 1,
+            "queue_reason_us": {
+              "behind_head": 888398,
+              "memory_budget": 128959,
+              "scheduling": 33,
+              "slot_limit": 743124
+            }
+          },
+          "response_ms": 1895.87
+        }
+      ]
+    },
+    {
+      "version": "after",
+      "clean": true,
+      "selected": "short",
+      "actual_parallel": 2,
+      "makespan_ms": 2535.691,
+      "swapout_delta": 0,
+      "swap_bytes_delta": 0,
+      "jobs": [
+        {
+          "class": "leader",
+          "queue_ms": 5,
+          "run_ms": 1636,
+          "state": "succeeded",
+          "broker_evidence": {
+            "class": "leader",
+            "declared_peak_mib": 512,
+            "gpu_children_at_start": 1,
+            "live_reservation_credit_mib": null,
+            "peak_gpu_children": 2,
+            "policy_generation": 1,
+            "queue_reason_us": {
+              "scheduling": 116
+            },
+            "tail_max_observed_bytes": 6291864,
+            "tail_peak_mib": 64,
+            "tail_release_elapsed_ms": 521,
+            "tail_release_remaining_ms": 1115,
+            "tail_released_mib": 448
+          },
+          "response_ms": 1641.779
+        },
+        {
+          "class": "head",
+          "queue_ms": 1647,
+          "run_ms": 132,
+          "state": "succeeded",
+          "broker_evidence": {
+            "admission_shortfalls": {
+              "memory_budget": {
+                "available_mib": 512,
+                "cohort_jobs": 2,
+                "required_mib": 1024
+              }
+            },
+            "bypassed_by_jobs": 1,
+            "class": "head",
+            "declared_peak_mib": 512,
+            "gpu_children_at_start": 1,
+            "live_reservation_credit_mib": null,
+            "peak_gpu_children": 1,
+            "policy_generation": 1,
+            "queue_reason_us": {
+              "memory_budget": 1497062,
+              "scheduling": 39,
+              "slot_limit": 142425
+            }
+          },
+          "response_ms": 1779.913
+        },
+        {
+          "class": "medium",
+          "queue_ms": 1793,
+          "run_ms": 725,
+          "state": "succeeded",
+          "broker_evidence": {
+            "admission_shortfalls": {
+              "memory_budget": {
+                "available_mib": 512,
+                "cohort_jobs": 2,
+                "required_mib": 640
+              }
+            },
+            "class": "medium",
+            "declared_peak_mib": 128,
+            "gpu_children_at_start": 1,
+            "live_reservation_credit_mib": null,
+            "peak_gpu_children": 1,
+            "policy_generation": 1,
+            "queue_reason_us": {
+              "behind_head": 1499755,
+              "memory_budget": 142182,
+              "scheduling": 35,
+              "slot_limit": 142425
+            }
+          },
+          "response_ms": 2519.382
+        },
+        {
+          "class": "short",
+          "queue_ms": 515,
+          "run_ms": 136,
+          "state": "succeeded",
+          "broker_evidence": {
+            "backfilled": {
+              "blocked_reason": "memory_budget",
+              "estimated_cost_ms": 400,
+              "estimated_window_ms": 3478
+            },
+            "class": "short",
+            "declared_peak_mib": 128,
+            "gpu_children_at_start": 2,
+            "live_reservation_credit_mib": null,
+            "peak_gpu_children": 2,
+            "policy_generation": 1,
+            "queue_reason_us": {
+              "behind_head": 505159,
+              "scheduling": 69
+            },
+            "released_reservation_mib_at_start": 448,
+            "tail_release_counterfactual_block": "memory_budget"
+          },
+          "response_ms": 651.62
+        }
+      ]
+    }
+  ],
+  "stopped_reason": null,
+  "summary": {
+    "before": {
+      "median_makespan_ms": 1942.749,
+      "median_response_ms": {
+        "leader": 1639.834,
+        "head": 1781.816,
+        "medium": 1253.621,
+        "short": 1910.032
+      }
+    },
+    "after": {
+      "median_makespan_ms": 2544.964,
+      "median_response_ms": {
+        "leader": 1641.779,
+        "head": 1779.913,
+        "medium": 2529.473,
+        "short": 660.085
+      }
+    }
+  },
+  "before_revision": "7810098",
+  "after_revision": "fc9846d",
+  "interpretation": "Short-job response improved at the cost of makespan; retain FIFO as the default. CPU scheduler control only."
+}

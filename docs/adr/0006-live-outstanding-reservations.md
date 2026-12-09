@@ -86,3 +86,5 @@ Qwen2.5-0.5B Q4_K_MのGPU単独3試行では、プロセスツリーの観測ピ
 追補: 実P-Imageの過去13件中6件ではVAE中に累積footprintピークが増えた。累積値が同じ7件も、denoise終了時の現在メモリと後続ピークは不明。したがってdenoise終了を単純な予約減額条件にしない。Appleの[MTLDevice.currentAllocatedSize](https://developer.apple.com/documentation/metal/mtldevice/currentallocatedsize) とプロセスfootprintを別々に工程境界で観測し、同じ画像・latentのハッシュとともに校正する。サンプルの最大は観測下限であり、GPUメモリとfootprintを合算せず、実測とエンジンの解放契約が確認されるまで減額を無効とする。
 
 追補: P-ImageのMetal RuntimeとautoreleasepoolをCPUエンコード前に破棄した。Appleの[retainedReferences](https://developer.apple.com/documentation/metal/mtlcommandbufferdescriptor/retainedreferences)が示すようにコマンドバッファもリソースを保持するため、GPU完了とオブジェクト寿命を分離せず確認する。小規模実画像および4MP VAEのCPUエンコードは約4/29msに留まり、250ms watchdogによる終盤予約再配分の恩恵は期待しにくい。通知を追加するより長時間の低メモリ工程の特定を優先する。局所的な減額の有効性は同じ観測値とcreditで減額なしの受付判定を行い、残り時間と併せて評価する。
+
+追補: 運用の待機理由の大半がunknown_classであり、既知のメモリ余力を増やすだけでは解消しない。実行中の未登録ラベルと先頭側の未登録ラベルに直接の待機を帰属させ、校正する構成を特定する。[Triton Model Analyzer](https://docs.nvidia.com/deeplearning/triton-inference-server/user-guide/docs/perf_benchmark/model-analyzer-README.html) のメモリ・スループット・遅延制約付き構成探索を参考に、登録候補と実測混合の検証を分離する。shortest指定時のバックフィル候補を実効コスト順にするとCPU制御試験では短い要求の応答が改善する一方、全完了が悪化した。FIFOを既定とし、shortestは応答重視の明示指定だけに適用する。
