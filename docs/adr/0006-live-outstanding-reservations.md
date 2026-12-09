@@ -94,3 +94,5 @@ Qwen2.5-0.5B Q4_K_MのGPU単独3試行では、プロセスツリーの観測ピ
 追補（観測方式の置換）: 観測のための同種受付保留は24件CPU対照で全完了を悪化させた。実処理を意図的に待たせる方式を廃止し、[Littleの法則と処理率・滞在時間の関係](https://www.cs.cmu.edu/~osogami/thesis/html/node77.html)を参考に、起動・終了イベントから実行中の平均稼働枠と処理時間を得る。小さい並列数の参照がない場合は強制直列化せず、安定した観測と余力があれば次の1枠を探索する。過去の独立組wallは新しい等価処理時間と混ぜない。過去の計測結果は実測JSONとGit履歴に残す。
 
 追補（帰属の分離）: Appleの[Metal Performance HUD metrics](https://developer.apple.com/documentation/xcode/understanding-metal-performance-hud-metrics)はプロセスのメモリとMTLDevice.currentAllocatedSizeを区別する。実機IORegistryのAGXDeviceUserClientにはAppUsageの実行時間情報はあるが直接のプロセス割当値は確認できなかった。ホストの割当増分を個別推論に帰属せず、対応エンジンの明示確保時の高水位とツリーfootprintの最大を使用する。GPU内部の暗黙割当や物理常駐を網羅するものではない。未対応プロセスへの注入や非公開API依存は採用しない。
+
+追補: [Kubernetes VPA](https://kubernetes.io/docs/concepts/workloads/autoscaling/vertical-pod-autoscale/)の履歴を用いた資源推薦と古い観測の減衰を参考に、帰属が確かな正常単独3件だけで過大な自動予約を再資格化する。減衰ヒストグラムは導入せず既存の2倍余裕と128MiB単位を維持する。P-Imageの実測では読込量によって同じ2並列でも19.95秒と2.90秒の差があり、GPU負荷帯だけで比較しない。既存の読込帯関数をオンライン・オフラインで共用する。
