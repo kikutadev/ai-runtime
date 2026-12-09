@@ -303,7 +303,7 @@ wrapper を含む実行では successful_tree_footprint の peak_sampled_sum_byt
 
 待機側だけでなく実行側の検証対象を選ぶには、`ai-runtime history` の `insights.foreground_queue_overlap` を参照します。`top_foreground_runs` は記録上単一の foreground 実行と重なった待機時間が長い構成です。複数重複・非重複・欠測も確認し、実行順序の比較や工程単位の並列化を試す候補を選びます。待機時間の削減見込みや実際の GPU カーネル競合を直接示す値ではありません。
 
-未知構成の並列化には手動profile追加は不要です。memory_first + adaptive_memory=trueで、同じ非機密ラベル・実行識別子の正常な単独観測2回を蓄積すると、自動profileを生成します。`ai-runtime policy` のautomaticとprofiles、`ai-runtime history` のautomatic_learning_eventsを確認してください。旧来のinsights.profile_calibrationは参考用のオフライン分析です。実行識別子のない過去の履歴は自動移行しません。
+未知構成の並列化には手動profile追加は不要です。memory_first + adaptive_memory=trueで、同じ非機密ラベル・実行識別子の正常な単独観測2回を蓄積すると、自動profileを生成します。`ai-runtime policy` のautomaticとprofiles、`ai-runtime history` のautomatic_learning_eventsを確認してください。旧来のinsights.profile_calibrationは参考用のオフライン分析です。実行識別子のない過去の履歴は自動移行しません。学習後は通常要求から並列度を探索します。policy.automaticのbandsとhistoryのautomatic_scale_eventsで負荷帯・実完了率・枠の増減理由を確認できます。連続投入のCPU対照はbenchmarks/automatic_scale.pyで再現できます。
 
 ### 実運用brokerの直列・並列反復比較
 

@@ -46,7 +46,7 @@ ai-runtime run --record llm-job -- llama-cli -m model.gguf \
   -p "Explain unified memory." -n 64 -ngl 99 --single-turn
 ```
 
-All jobs enter the same queue. With adaptive memory enabled, previously unseen workloads start alone and learn their reservation from two consecutive qualified runs. Subsequent jobs automatically become eligible for a two-way parallel trial, subject to the global budget and live memory checks. No manual profiles are required. Labels identify model/settings; executable and direct file metadata distinguish observed revisions. `ai-runtime policy` shows the learned reservations. Noninteractive commands preserve arguments, environment, working directory, live stdout/stderr and exit status. Install the corresponding engines and models separately.
+All jobs enter the same queue. With adaptive memory enabled, previously unseen workloads start alone and learn their reservation from two consecutive qualified runs. Subsequent jobs automatically become eligible for a two-way trial. Repeated throughput measurements increase the limit one slot at a time or reduce it when a smaller cohort is faster, subject to the global budget and live memory checks. No manual profiles are required. Labels identify model/settings; executable and direct file metadata distinguish observed revisions. `ai-runtime policy` shows the learned reservations. Noninteractive commands preserve arguments, environment, working directory, live stdout/stderr and exit status. Install the corresponding engines and models separately.
 
 ```sh
 ai-runtime status
