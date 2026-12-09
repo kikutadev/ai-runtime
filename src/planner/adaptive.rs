@@ -134,10 +134,20 @@ struct LearnedProfile {
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+struct AutomaticCheckpoint {
+    evidence: super::AutoEvidence,
+    profile: Option<Profile>,
+    recovery: Option<Recovery>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct AdaptiveCheckpoint {
     schema: u32,
     base: serde_json::Value,
     learned: BTreeMap<String, LearnedProfile>,
+    #[serde(default)]
+    automatic: BTreeMap<String, AutomaticCheckpoint>,
 }
 
 pub(super) struct Checkpoint {
@@ -182,6 +192,51 @@ impl Policy {
                 return Err(invalid("unknown adaptive checkpoint schema"));
             }
             if saved.base == base {
+                if saved.automatic.len() > 1024 {
+                    return Err(invalid("too many automatic profiles"));
+                }
+                for (key, auto) in saved.automatic {
+                    if !key.starts_with("auto-")
+                        || !crate::history::valid_label(&key)
+                        || !crate::history::valid_label(&auto.evidence.label)
+                        || !(1..=2).contains(&auto.evidence.clean_solos)
+                        || auto.evidence.peak_bytes == 0
+                        || auto.evidence.solo_ms == 0
+                        || p.profiles.contains_key(&key)
+                    {
+                        return Err(invalid("invalid automatic checkpoint"));
+                    }
+                    if let Some(profile) = auto.profile {
+                        if profile.peak_mib == 0
+                            || profile.peak_mib > p.memory_budget_mib
+                            || !super::positive(profile.solo_ms)
+                            || !profile
+                                .max_cohort_jobs
+                                .is_some_and(|n| n >= 1 && n <= 2.min(p.max_gpu_jobs))
+                            || !profile.cache_files.is_empty()
+                            || profile.cache_timing.is_some()
+                            || profile.tail_peak_mib.is_some()
+                            || profile.parallel_overrun_ms.is_some()
+                        {
+                            return Err(invalid("invalid automatic profile"));
+                        }
+                        p.profiles.insert(key.clone(), profile);
+                        if let Some(r) = auto.recovery {
+                            if r.target > 2
+                                || r.target == 0
+                                || r.clean_solos > 2
+                                || r.clean_cohorts != 0
+                            {
+                                return Err(invalid("invalid automatic recovery"));
+                            }
+                            p.recovery.insert(key.clone(), r);
+                        }
+                    } else if auto.recovery.is_some() {
+                        return Err(invalid("automatic recovery without profile"));
+                    }
+                    p.automatic.insert(key, auto.evidence);
+                }
+
                 for (name, learned) in saved.learned {
                     let profile = p
                         .profiles
@@ -229,6 +284,9 @@ impl Policy {
         let result = (|| {
             let mut learned = BTreeMap::new();
             for (name, p) in &self.profiles {
+                if self.automatic.contains_key(name) {
+                    continue;
+                }
                 let base: Profile = serde_json::from_value(c.base["profiles"][name].clone())?;
                 let cap = p
                     .max_cohort_jobs
@@ -256,6 +314,20 @@ impl Policy {
                 schema: 1,
                 base: c.base.clone(),
                 learned,
+                automatic: self
+                    .automatic
+                    .iter()
+                    .map(|(key, e)| {
+                        (
+                            key.clone(),
+                            AutomaticCheckpoint {
+                                evidence: e.clone(),
+                                profile: self.profiles.get(key).cloned(),
+                                recovery: self.recovery.get(key).cloned(),
+                            },
+                        )
+                    })
+                    .collect(),
             };
             crate::history::persist_json(&c.path, &snapshot)
         })();

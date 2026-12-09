@@ -164,8 +164,10 @@ def live_case(runtime, jobs, root, mode, timeout):
     row = run_case(runtime, jobs, root, mode, timeout)
     after = cli("metrics", "--samples", "1")
     new = [j for j in cli("jobs") if j["id"] not in old_ids]
+    same_labels = (Counter(j["label"] for j in new) == Counter(j["label"] for j in jobs)
+                   if all("label" in j for j in new) else Counter(j["class"] for j in new) == expected)
     if (len(new) != len(jobs) or any(j["state"] != "succeeded" for j in new)
-            or Counter(j["class"] for j in new) != expected):
+            or not same_labels):
         raise LiveTrialError("unexpected_broker_jobs")
     clean = (after["swapout_pages"] is not None and after["swap_used_bytes"] is not None
              and before["memory_pressure_raw"] == after["memory_pressure_raw"] == 1

@@ -117,6 +117,10 @@ pub(crate) struct BrokerEvidence {
     pub peak_gpu_children: Option<usize>,
     #[serde(default)]
     pub class: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub automatic_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub automatic_learning: Option<String>,
     #[serde(default)]
     pub declared_peak_mib: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -682,6 +686,32 @@ impl Recorder {
             let complete = state == "succeeded"
                 && tree.is_some_and(|t| t.samples >= 3 && t.incomplete_samples == 0);
             let clean_solo = complete && evidence.peak_gpu_children == Some(1);
+            if evidence.class.is_none()
+                && let Some(key) = evidence.automatic_key.as_deref()
+            {
+                let growth = self
+                    .record
+                    .at_start
+                    .as_ref()
+                    .and_then(|s| s.gpu_allocated_bytes)
+                    .zip(
+                        self.record
+                            .during_run
+                            .as_ref()
+                            .and_then(|a| a.max_gpu_allocated_bytes),
+                    )
+                    .map(|(s, p)| p.saturating_sub(s));
+                let measured = peak.zip(growth).map(|(p, g)| p.max(g));
+                evidence.automatic_learning = policy
+                    .discover(
+                        key,
+                        &self.record.label,
+                        clean_solo && clean == Some(true),
+                        measured,
+                        self.record.run_ms,
+                    )
+                    .map(str::to_owned);
+            }
             evidence.memory_adaptation = policy.observe_memory(
                 evidence.class.as_deref(),
                 peak,
@@ -699,7 +729,8 @@ impl Recorder {
                 evidence.peak_gpu_children,
                 self.record.run_ms,
             );
-            if evidence.memory_adaptation.is_some()
+            if evidence.automatic_learning.is_some()
+                || evidence.memory_adaptation.is_some()
                 || evidence
                     .cohort_adaptation
                     .as_ref()

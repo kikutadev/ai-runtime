@@ -7,10 +7,13 @@ use std::io;
 use std::path::Path;
 
 mod adaptive;
+mod automatic;
 use adaptive::{Checkpoint, Recovery};
 pub(crate) use adaptive::{
     CohortAdaptation, MemoryAdaptation, RecoveryCohort, trial_reservation_mib,
 };
+use automatic::AutoEvidence;
+pub(crate) use automatic::workload_key;
 
 const MAX_JOBS: usize = 20;
 
@@ -22,7 +25,7 @@ pub struct Manifest {
     pub groups: Vec<Group>,
     pub jobs: Vec<Job>,
 }
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Profile {
     pub solo_ms: f64,
@@ -38,7 +41,7 @@ pub struct Profile {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tail_peak_mib: Option<u64>,
 }
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct CacheTiming {
     pub cold_solo_ms: f64,
@@ -182,20 +185,27 @@ pub struct Policy {
     #[serde(skip)]
     recovery: BTreeMap<String, Recovery>,
     #[serde(skip)]
+    pub(crate) automatic: BTreeMap<String, AutoEvidence>,
+    #[serde(skip)]
     checkpoint: Option<Checkpoint>,
     #[serde(skip)]
     pub(crate) checkpoint_error: bool,
     #[serde(skip)]
     pub(crate) drain_after_risk: bool,
     pub memory_budget_mib: u64,
+    #[serde(default)]
     pub profiles: BTreeMap<String, Profile>,
+    #[serde(default)]
     pub groups: Vec<Group>,
 }
 impl Policy {
     pub fn load(path: &Path) -> io::Result<Self> {
         let policy: Self = load_json(path)?;
-        if policy.memory_budget_mib == 0 || policy.profiles.is_empty() {
-            return Err(invalid("policy requires profiles and positive budget"));
+        if policy.memory_budget_mib == 0 || (policy.profiles.is_empty() && !policy.adaptive_memory)
+        {
+            return Err(invalid(
+                "policy requires positive budget and profiles or adaptive_memory",
+            ));
         }
         let max = if policy.admission == Admission::MemoryFirst {
             8

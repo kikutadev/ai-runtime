@@ -185,6 +185,7 @@ struct Job {
     resource: Resource,
     priority: u8,
     class: Option<String>,
+    label: String,
     state: State,
     origin: Instant,
     submitted: Instant,
@@ -291,7 +292,7 @@ impl Job {
     }
     fn view(&self) -> Value {
         let now = Instant::now();
-        json!({"id":self.id,"resource":self.resource,"priority":self.priority,"class":self.class,"state":self.state,
+        json!({"id":self.id,"resource":self.resource,"priority":self.priority,"class":self.class,"label":self.label,"state":self.state,
             "submitted_us": self.submitted.duration_since(self.origin).as_micros(),
             "started_us": self.started.map(|t| t.duration_since(self.origin).as_micros()),
             "ended_us": self.ended.map(|t| t.duration_since(self.origin).as_micros()),
@@ -703,7 +704,9 @@ fn serve(dir: &Path, policy_path: Option<&Path>) -> io::Result<()> {
                         error("invalid record label")
                     } else if class.as_ref().is_some_and(|c| {
                         resource != Resource::Gpu
-                            || policy.is_none_or(|p| !p.profiles.contains_key(c))
+                            || policy.is_none_or(|p| {
+                                !p.profiles.contains_key(c) || p.automatic.contains_key(c)
+                            })
                     }) {
                         error("unknown GPU class or missing policy")
                     } else {
@@ -731,21 +734,45 @@ fn serve(dir: &Path, policy_path: Option<&Path>) -> io::Result<()> {
                                     })
                                     .cloned()
                             });
+                            let automatic_key = if resource == Resource::Gpu
+                                && class.is_none()
+                                && policy.is_some_and(|p| p.adaptive_memory)
+                            {
+                                record.as_deref().and_then(|label| {
+                                    crate::planner::workload_key(
+                                        label,
+                                        &argv,
+                                        &cwd,
+                                        environment.as_ref(),
+                                    )
+                                })
+                            } else {
+                                None
+                            };
+                            let class = class.or_else(|| {
+                                automatic_key
+                                    .as_deref()
+                                    .and_then(|key| policy?.learned_class(key))
+                            });
                             let id = next;
                             next += 1;
                             let label = record
                                 .as_deref()
                                 .or(class.as_deref().filter(|c| valid_label(c)))
                                 .unwrap_or("unclassified");
-                            let recorder =
-                                match Recorder::with_source(dir, label, resource.label(), "broker")
-                                {
-                                    Ok(r) => r,
-                                    Err(e) => {
-                                        let _ = reply.send(error(e));
-                                        continue;
-                                    }
-                                };
+                            let label = label.to_owned();
+                            let recorder = match Recorder::with_source(
+                                dir,
+                                &label,
+                                resource.label(),
+                                "broker",
+                            ) {
+                                Ok(r) => r,
+                                Err(e) => {
+                                    let _ = reply.send(error(e));
+                                    continue;
+                                }
+                            };
                             let submitted = Instant::now();
                             let job = Job {
                                 id,
@@ -755,6 +782,7 @@ fn serve(dir: &Path, policy_path: Option<&Path>) -> io::Result<()> {
                                 resource,
                                 priority,
                                 class,
+                                label,
                                 state: State::Queued,
                                 origin,
                                 submitted,
@@ -769,7 +797,10 @@ fn serve(dir: &Path, policy_path: Option<&Path>) -> io::Result<()> {
                                 cancel_at: None,
                                 recorder: Some(recorder),
                                 peak_rss: None,
-                                evidence: BrokerEvidence::default(),
+                                evidence: BrokerEvidence {
+                                    automatic_key,
+                                    ..Default::default()
+                                },
                                 waiting: Some(("scheduling", submitted)),
                                 tail_seen: None,
                                 unknown_blocker: None,
@@ -812,7 +843,7 @@ fn serve(dir: &Path, policy_path: Option<&Path>) -> io::Result<()> {
                     Some(p) => {
                         json!({"policy_generation":policy_generation,"adaptive_memory":p.adaptive_memory,
                         "drain_after_risk":p.drain_after_risk,"checkpoint_error":p.checkpoint_error,"observed_host_risk":host_risk.reason(),"max_gpu_jobs":p.max_gpu_jobs,
-                        "memory_budget_mib":p.memory_budget_mib,"profiles":p.profiles})
+                        "memory_budget_mib":p.memory_budget_mib,"profiles":p.profiles,"automatic":p.automatic})
                     }
                     None => Value::Null,
                 }),
@@ -875,6 +906,22 @@ fn serve(dir: &Path, policy_path: Option<&Path>) -> io::Result<()> {
             return Ok(());
         }
         let policy = active_policy.as_ref();
+        // A completion can promote jobs that were already queued.
+        for j in jobs.values_mut().filter(|j| j.state == State::Queued) {
+            if j.evidence.automatic_key.is_some() {
+                let key = j.evidence.automatic_key.clone();
+                let key = if key
+                    .as_deref()
+                    .is_some_and(|k| policy.is_some_and(|p| p.learned_class(k).is_some()))
+                {
+                    crate::planner::workload_key(&j.label, &j.argv, &j.cwd, j.environment.as_ref())
+                } else {
+                    key
+                };
+                j.class = key.as_deref().and_then(|k| policy?.learned_class(k));
+                j.evidence.automatic_key = key;
+            }
+        }
         let mut blocked = false;
         if !stopping {
             for resource in [Resource::Gpu, Resource::Cpu] {

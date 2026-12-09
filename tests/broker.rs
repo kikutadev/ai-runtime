@@ -1526,3 +1526,83 @@ fn unknown_wait_attribution_distinguishes_running_and_queued_labels() {
     assert_eq!(report["insights"]["unknown_class_unattributed_us"], 0);
     b.shutdown();
 }
+
+#[test]
+fn automatic_learning_without_profiles_survives_restart_and_engine_change() {
+    let mut b = Broker::new(Some(
+        json!({"admission":"memory_first","adaptive_memory":true,
+        "max_gpu_jobs":3,"memory_budget_mib":2048,"reserve_free_mib":0,"cache_credit_pct":25}),
+    ));
+    let metrics = b.get(&["metrics"]);
+    assert_eq!(
+        metrics["memory_pressure_raw"], 1,
+        "requires normal host pressure"
+    );
+    assert!(
+        metrics["gpu_allocated_bytes"].as_u64().is_some(),
+        "requires Metal host telemetry"
+    );
+    let script = b.dir.join("engine.sh");
+    fs::write(&script, "sleep 1.2; printf ok").unwrap();
+    let args = [
+        "--record",
+        "auto-integration",
+        "--",
+        "/bin/sh",
+        script.to_str().unwrap(),
+    ];
+    let first = b.submit(&args);
+    let r = b.get(&["wait", &first]);
+    assert_eq!(r["state"], "succeeded");
+    assert_eq!(
+        r["broker_evidence"]["automatic_learning"], "observing",
+        "{r}"
+    );
+    let key = r["broker_evidence"]["automatic_key"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(
+        b.get(&["policy"])["profiles"]
+            .as_object()
+            .unwrap()
+            .is_empty()
+    );
+    b.restart();
+    assert_eq!(b.get(&["policy"])["automatic"][&key]["clean_solos"], 1);
+    let second = b.submit(&args);
+    let a = b.submit(&args);
+    let c = b.submit(&args);
+    let r = b.get(&["wait", &second]);
+    assert_eq!(
+        r["broker_evidence"]["automatic_learning"], "parallel_trial_ready",
+        "{r}"
+    );
+    let a = b.get(&["wait", &a]);
+    let c = b.get(&["wait", &c]);
+    assert_eq!(a["class"], key);
+    assert_eq!(c["class"], key);
+    assert_eq!(a["broker_evidence"]["peak_gpu_children"], 2, "{a}");
+    assert_eq!(c["broker_evidence"]["peak_gpu_children"], 2, "{c}");
+    assert_eq!(a["state"], "succeeded");
+    assert_eq!(c["state"], "succeeded");
+    b.restart();
+    assert_eq!(b.get(&["policy"])["profiles"][&key]["max_cohort_jobs"], 2);
+    let a = b.submit(&args);
+    let c = b.submit(&args);
+    assert_eq!(
+        b.get(&["wait", &a])["broker_evidence"]["peak_gpu_children"],
+        2
+    );
+    assert_eq!(
+        b.get(&["wait", &c])["broker_evidence"]["peak_gpu_children"],
+        2
+    );
+    fs::write(&script, "sleep 1.2; printf updated").unwrap();
+    let next = b.submit(&args);
+    let r = b.get(&["wait", &next]);
+    assert!(r["class"].is_null());
+    assert_ne!(r["broker_evidence"]["automatic_key"], key);
+    assert_eq!(r["broker_evidence"]["automatic_learning"], "observing");
+    b.shutdown();
+}
