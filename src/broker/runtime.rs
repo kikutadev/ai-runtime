@@ -4,6 +4,7 @@ use super::*;
 pub(super) struct Runtime {
     // Field order matters: drop/reap children before releasing their GPU lease.
     jobs: BTreeMap<u64, Job>,
+    completed: BTreeMap<u64, Job>,
     lease: Option<GpuLease>,
     active_policy: Option<Policy>,
     policy_generation: u64,
@@ -21,6 +22,7 @@ impl Runtime {
     pub(super) fn new(active_policy: Option<Policy>) -> Self {
         Self {
             jobs: BTreeMap::new(),
+            completed: BTreeMap::new(),
             lease: None,
             active_policy,
             policy_generation: 1,
@@ -33,6 +35,18 @@ impl Runtime {
             host_sampler: Sampler::new(),
             last_host_sample: None,
             host_risk: HostRisk::default(),
+        }
+    }
+    // Terminal rows are queryable but never revisited by sampling or admission.
+    fn retire_finished(&mut self) {
+        let ids: Vec<_> = self
+            .jobs
+            .values()
+            .filter(|j| j.state.terminal())
+            .map(|j| j.id)
+            .collect();
+        for id in ids {
+            self.completed.insert(id, self.jobs.remove(&id).unwrap());
         }
     }
     pub(super) fn has_children(&self) -> bool {
@@ -48,7 +62,7 @@ impl Runtime {
         }
     }
     pub(super) fn acknowledge_shutdown(&mut self) -> bool {
-        if !self.stopping || !self.jobs.values().all(|j| j.state.terminal()) {
+        if !self.stopping || !self.jobs.is_empty() {
             return false;
         }
         if let Some(reply) = self.shutdown_reply.take() {
@@ -118,6 +132,7 @@ impl Runtime {
                 p.learning.drain_after_risk = false;
             }
         }
+        self.retire_finished();
         Ok(())
     }
     pub(super) fn handle(
@@ -130,6 +145,7 @@ impl Runtime {
         let Self {
             jobs,
             active_policy,
+            completed,
             policy_generation,
             memory_at_group_start,
             origin,
@@ -174,14 +190,6 @@ impl Runtime {
                 }) {
                     error("unknown GPU class or missing policy")
                 } else {
-                    if jobs.len() >= MAX_JOBS
-                        && let Some(id) = jobs
-                            .iter()
-                            .find(|(_, j)| j.state.terminal())
-                            .map(|(&id, _)| id)
-                    {
-                        jobs.remove(&id);
-                    }
                     if jobs.len() >= MAX_JOBS {
                         error("queue full")
                     } else {
@@ -268,14 +276,22 @@ impl Runtime {
                             unknown_blocker: None,
                         };
                         let view = job.view();
+                        if jobs.len() + completed.len() >= MAX_JOBS {
+                            completed.pop_first();
+                        }
                         jobs.insert(id, job);
                         ok(view)
                     }
                 }
             }
-            Request::Jobs => ok(Value::Array(jobs.values().map(Job::view).collect())),
+            Request::Jobs => {
+                let mut rows: Vec<_> = jobs.values().chain(completed.values()).collect();
+                rows.sort_unstable_by_key(|j| j.id);
+                ok(Value::Array(rows.into_iter().map(Job::view).collect()))
+            }
             Request::Job { id } => jobs
                 .get(&id)
+                .or_else(|| completed.get(&id))
                 .map(|j| ok(j.view()))
                 .unwrap_or_else(|| error("unknown job")),
             Request::Wait { id } => {
@@ -284,8 +300,11 @@ impl Runtime {
                         .retain(|r| !r.disconnected.load(Ordering::Relaxed));
                 }
                 let wait_count = jobs.values().map(|j| j.waiters.len()).sum::<usize>();
+                if let Some(j) = completed.get(&id) {
+                    let _ = reply.send(ok(j.view()));
+                    return;
+                }
                 match jobs.get_mut(&id) {
-                    Some(j) if j.state.terminal() => ok(j.view()),
                     Some(j) if wait_count < 48 => {
                         j.waiters.push(reply);
                         return;
@@ -297,9 +316,16 @@ impl Runtime {
             Request::Cancel { id } => match jobs.get_mut(&id) {
                 Some(j) => {
                     j.cancel();
-                    ok(j.view())
+                    let result = ok(j.view());
+                    if j.state.terminal() {
+                        completed.insert(id, jobs.remove(&id).unwrap());
+                    }
+                    result
                 }
-                None => error("unknown job"),
+                None => completed
+                    .get(&id)
+                    .map(|j| ok(j.view()))
+                    .unwrap_or_else(|| error("unknown job")),
             },
             Request::Policy => ok(match policy {
                 Some(p) => {
@@ -310,7 +336,7 @@ impl Runtime {
                 None => Value::Null,
             }),
             Request::Reload => {
-                if *stopping || jobs.values().any(|j| !j.state.terminal()) {
+                if *stopping || !jobs.is_empty() {
                     error("reload requires an idle broker")
                 } else if let Some(path) = policy_path {
                     match active_policy
@@ -337,7 +363,7 @@ impl Runtime {
                 }
             }
             Request::Shutdown => {
-                if jobs.values().any(|j| !j.state.terminal()) {
+                if !jobs.is_empty() {
                     error("jobs outstanding; cancel or wait first")
                 } else if *stopping {
                     error("broker stopping")
@@ -491,6 +517,7 @@ impl Runtime {
         {
             *lease = None;
         }
+        self.retire_finished();
         Ok(blocked)
     }
 }

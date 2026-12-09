@@ -21,7 +21,10 @@ def rpc(path, request):
         sock.connect(str(path))
         sock.sendall(json.dumps(request).encode() + b"\n")
         with sock.makefile("rb") as stream:
-            response = json.loads(stream.readline(1024 * 1024 + 1))
+            data = stream.readline(8 * 1024 * 1024 + 1)
+            if not data.endswith(b"\n") or len(data) > 8 * 1024 * 1024:
+                raise RuntimeError("invalid or oversized broker response")
+            response = json.loads(data)
     if not response["ok"]:
         raise RuntimeError(response["error"])
     return response["result"]

@@ -504,15 +504,14 @@ fn eligible_classes(
         .iter()
         .map(|c| profiles[*c].solo_ms)
         .fold(0.0f64, f64::max);
-    let mut sorted = classes.to_vec();
-    sorted.sort_unstable();
     groups.iter().any(|g| {
-        if g.classes.len() != classes.len() {
-            return false;
-        }
-        let mut names: Vec<_> = g.classes.iter().map(String::as_str).collect();
-        names.sort_unstable();
-        names == sorted && g.wall_ms < 0.95 * serial && g.wall_ms >= 0.5 * longest
+        g.classes.len() == classes.len()
+            && g.wall_ms < 0.95 * serial
+            && g.wall_ms >= 0.5 * longest
+            && g.classes.iter().all(|c| {
+                g.classes.iter().filter(|x| *x == c).count()
+                    == classes.iter().filter(|x| **x == c.as_str()).count()
+            })
     })
 }
 

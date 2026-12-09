@@ -439,12 +439,16 @@ fn launch(
     fs::DirBuilder::new().mode(0o700).create(&job.log_dir)?;
     let out = open_log(&job.log_dir.join("stdout.log"))?;
     let err = open_log(&job.log_dir.join("stderr.log"))?;
-    let mut command = Command::new(&job.argv[0]);
+    // Launch inputs are needed only while queued. Transfer ownership once,
+    // rather than retaining a second copy throughout inference.
+    let mut argv = std::mem::take(&mut job.argv).into_iter();
+    let mut command = Command::new(argv.next().unwrap());
+    command.args(argv).current_dir(std::mem::take(&mut job.cwd));
     if let Some(environment) = job.environment.take() {
         command.env_clear().envs(environment);
-        command.env_remove("AI_RUNTIME_GPU_LEASE_HELD");
-        command.env_remove("AI_RUNTIME_COOPERATIVE");
     }
+    command.env_remove("AI_RUNTIME_GPU_LEASE_HELD");
+    command.env_remove("AI_RUNTIME_COOPERATIVE");
     job.resource.configure(&mut command);
     if job.resource == Resource::Gpu {
         command.env(
@@ -454,15 +458,11 @@ fn launch(
     }
     if let Some(recorder) = &mut job.recorder {
         recorder.set_broker_evidence(job.evidence.clone());
-    }
-    if let Some(recorder) = &mut job.recorder
-        && let Err(e) = recorder.start_broker(sampler.sample())
-    {
-        eprintln!("ai-runtime: could not start broker record: {e}");
+        if let Err(e) = recorder.start_broker(sampler.sample()) {
+            eprintln!("ai-runtime: could not start broker record: {e}");
+        }
     }
     command
-        .args(&job.argv[1..])
-        .current_dir(&job.cwd)
         .stdin(Stdio::null())
         .stdout(out)
         .stderr(err)

@@ -220,6 +220,38 @@ fn broker_signal_drains_jobs_and_releases_lease() {
 }
 
 #[test]
+fn terminal_retention_evicts_oldest_completed_not_live_job() {
+    let mut b = Broker::new(None);
+    if b.get(&["metrics"])["memory_pressure_raw"] != 1 {
+        b.shutdown();
+        return;
+    }
+    let long = b.submit(&["--resource", "cpu", "--", "/bin/sleep", "60"]);
+    b.until(&long, "running");
+    for _ in 0..256 {
+        let id = b.submit(&["--resource", "cpu", "--", "/usr/bin/true"]);
+        assert_eq!(b.get(&["wait", &id])["state"], "succeeded");
+    }
+    let rows = b.get(&["jobs"]);
+    let rows = rows.as_array().unwrap();
+    assert_eq!(rows.len(), 256);
+    assert_eq!(rows[0]["id"], 1);
+    assert_eq!(rows[0]["state"], "running");
+    assert_eq!(rows[1]["id"], 3);
+    assert_eq!(rows.last().unwrap()["id"], 257);
+    assert!(
+        rows.windows(2)
+            .all(|p| p[0]["id"].as_u64() < p[1]["id"].as_u64())
+    );
+    assert!(!b.call(&["job", "2"]).status.success());
+    assert_eq!(b.get(&["cancel", "257"])["state"], "succeeded");
+    assert!(!b.call(&["shutdown"]).status.success());
+    b.get(&["cancel", &long]);
+    assert_eq!(b.call(&["wait", &long]).status.code(), Some(130));
+    b.shutdown();
+}
+
+#[test]
 fn broker_crash_preserves_gpu_lease_without_inheriting_into_cpu_jobs() {
     let mut b = Broker::new(None);
     let pressure = b.get(&["metrics"]);
