@@ -4,7 +4,9 @@
 
 ## 最優先: 実行基盤の簡素化
 
-通常のrun/submitを単一brokerに統一し、実運用で必要な自動学習・メモリ制御・履歴・GPU lease・エンジン協調を残す。旧実験のためだけに製品の第二のスケジューラや互換エイリアスを維持しない。利用箇所を確認し、独立batch/rolling・offline DP・dispatch別名を削除し、directの監督を単一子向けに縮小する。旧実験の再現は当時のGit revisionに委ね、現行ガイド・README・テストと揃える。既存の実測資料は削除しない。完了条件は通常のrun/submit・direct・適応制御の回帰試験、Clippy、release build、実装行数と利用箇所の差分確認、可能なら実GPU出力比較。
+通常のrun/submitを単一brokerに統一し、実運用で必要な自動学習・メモリ制御・履歴・GPU lease・エンジン協調を残す。旧実験のためだけに製品の第二のスケジューラや互換エイリアスを維持しない。利用箇所を確認し、独立batch/rolling・offline DP・dispatch別名を削除し、directの監督を単一子向けに縮小する。実運用791件に非ゼロの使用記録がなくCPU制御試験のみの終盤予約減額・固定時間超過による受付停止も削除する。現用policyのcache_timing、backfill、明示profile、自動学習は実際に使われるため維持する。旧実験の再現は当時のGit revisionに委ね、現行ガイド・README・テストと揃える。既存の実測資料は削除しない。完了条件は通常のrun/submit・direct・適応制御の回帰試験、Clippy、release build、実装行数と利用箇所の差分確認、可能なら実GPU出力比較。
+
+**完了:** Rustソース（単体テスト含む）10,274→9,387行、887行削減。旧専用ベンチ5本を削除。全90件の回帰試験、Clippy、release build成功。実運用policyとcheckpointのコピーでautomatic 29件・実効profile 11件が復元され、学習内容を変えずCPU runの出力・historyを確認。実GPUは別のLLMジョブ稼働と余力不足のため再比較なし。本番切替・Push未実施。[ADR 0009](adr/0009-single-broker.md)。
 
 以前の状態所有権、受付入力、設定と学習状態、完了観測、lease寿命、容量制限の整理は [ADR 0008](adr/0008-runtime-ownership.md) とGit履歴を参照。旧版との性能比較は下記実測索引に残す。
 
@@ -46,7 +48,7 @@
 | [バックフィル候補選択](assets/backfill-selection-benchmark.json) | CPU制御試験。応答と全完了のトレードオフ。 |
 | [CPUエンコード前のGPU解放](assets/encode-boundary-benchmark.json) | 実GPUの同一出力比較、4MP VAE単独の終盤時間。 |
 | [実画像生成の工程ピーク再分析](assets/phase-memory-retrospective.json) | 13記録、累積ピークが増えた6件。独立工程ピークは未校正。 |
-| [終盤の予約再配分](assets/tail-reservation-benchmark.json) | CPU制御試験、予約内での実並列・応答時間。 |
+| [終盤の予約再配分](assets/tail-reservation-benchmark.json) | 旧実験（CPU制御試験のみ）。現行実装から削除。 |
 | [ホスト観測の共有化](assets/shared-host-sampling-benchmark.json) | 6並列CPU制御試験、監視スレッド削減と観測回数。 |
 | [LLMの実生成と工程計測](assets/llm-completion-benchmark.json) | CPU限定2回、GPU単独3回、VAE混合5回。全出力一致、追加並列試行でswapout増加のため採用見送り。 |
 | [P-Image単独・2並列](assets/condition-broker-benchmark.json) | 同一入力・3反復、実brokerによる比較。 |
@@ -61,7 +63,7 @@
 | [段階的復帰](assets/adaptive-ramp-benchmark.json) | CPU確保・4並列への復帰3反復、再起動21回。 |
 | [実モデルの適応](assets/real-engine-adaptation-benchmark.json) | 実GPUで自動補正・2並列への復帰、基準退行による拡張拒否。 |
 | [条件別並列スイープ](assets/context-concurrency-sweep.json) | 実モデル9試行34件。実同時数と性能変動、基準更新見送り。 |
-| [実行中の追加受付停止](assets/parallel-overrun-benchmark.json) | CPU sleepによる制御試験。後続の重複・待機の比較。 |
+| [実行中の追加受付停止](assets/parallel-overrun-benchmark.json) | 旧実験（CPU sleep制御試験のみ）。現行実装から削除。 |
 | [実GPUのページ常駐と先行実行](assets/condition-cache-residency-benchmark.json) | 開始時の重み常駐率、11件と混合3件、backfill推定の実証。 |
 | [実GPUのI/Oと性能基準](assets/condition-work-benchmark.json) | 15試行27件、読み込み状態別の性能と基準候補。 |
 | [I/O・CPU観測](assets/sampled-work-benchmark.json) | CPUのみの9件で読み書き量・CPU時間を検証。実モデルの遅延原因は未確定。 |
@@ -77,7 +79,7 @@
 | src/broker.rs | IPC、kqueue、子プロセスの起動・回収処理 |
 | src/broker/runtime.rs | ジョブ・lease・policyの単一所有者、要求処理と実行制御 |
 | src/broker/admission.rs | 受付判定、予約の根拠、待機理由、制限付きbackfill候補の選択 |
-| src/broker/client.rs | CLI要求構築、同期dispatch、出力転送 |
+| src/broker/client.rs | CLI要求構築、同期run、出力転送 |
 | src/execution.rs、src/kernel.rs | 共通の実行リソース・起動環境、macOSイベントとシグナル管理 |
 | src/planner.rs | 設定、学習状態、読取専用の受付policy、実行計画 |
 | src/planner/completion.rs | 完了観測からの学習判断とcheckpointへの反映 |

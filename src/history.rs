@@ -240,22 +240,6 @@ pub(crate) struct BrokerEvidence {
     #[serde(default)]
     pub declared_peak_mib: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tail_peak_mib: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tail_released_mib: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tail_release_elapsed_ms: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tail_max_observed_bytes: Option<u64>,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub tail_violation: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub released_reservation_mib_at_start: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tail_release_counterfactual_block: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tail_release_remaining_ms: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cache_at_start: Option<crate::cache::CacheProbe>,
     #[serde(default)]
     pub live_reservation_credit_mib: Option<u64>,
@@ -271,41 +255,8 @@ pub(crate) struct BrokerEvidence {
     pub bypassed_by_jobs: u64,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub backfill_cache_vetoed: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub parallel_overrun: Option<ParallelOverrun>,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub admission_shortfalls: std::collections::BTreeMap<String, crate::planner::MemoryShortfall>,
-}
-
-impl BrokerEvidence {
-    /// Called only after a valid, explicit signal and a fresh complete
-    /// process-tree sample. Do not undo a release on later samples:
-    /// admissions already made using it cannot be revoked.
-    pub(crate) fn observe_tail(&mut self, bytes: u64, elapsed_ms: Option<u64>) {
-        let Some(limit) = self.tail_peak_mib else {
-            return;
-        };
-        self.tail_max_observed_bytes = self.tail_max_observed_bytes.max(Some(bytes));
-        if bytes > limit.saturating_mul(1024 * 1024) {
-            if self.tail_released_mib.is_some() {
-                self.tail_violation = true;
-            }
-            return;
-        }
-        if self.tail_released_mib.is_none()
-            && let Some(full) = self.declared_peak_mib
-        {
-            self.tail_released_mib = Some(full.saturating_sub(limit));
-            self.tail_release_elapsed_ms = elapsed_ms;
-        }
-    }
-}
-/// First observation that stopped additional GPU admission, not a timeout.
-#[derive(Clone, Serialize, Deserialize)]
-pub(crate) struct ParallelOverrun {
-    pub threshold_ms: u64,
-    pub elapsed_ms: u64,
-    pub peak_gpu_children: usize,
 }
 
 fn is_zero(n: &u64) -> bool {
@@ -610,11 +561,6 @@ impl Recorder {
             tree.last_work_sample_run_ms = self.running.map(|t| t.elapsed().as_millis() as u64);
         }
     }
-    pub(crate) fn footprint_since(&self, since: Instant) -> Option<u64> {
-        self.last_footprint_sample
-            .filter(|&t| t >= since && t.elapsed() <= Duration::from_millis(500))?;
-        self.latest_complete_footprint_bytes
-    }
     pub(crate) fn fresh_footprint_mib(&self) -> u64 {
         if self
             .last_footprint_sample
@@ -788,11 +734,7 @@ impl Recorder {
         }
         let tree = self.record.tree_footprint.as_ref();
         let peak = tree.and_then(TreeEvidence::observed_peak_bytes);
-        let clean = if evidence.tail_violation {
-            Some(false)
-        } else {
-            calibration::clean_memory(&self.record)
-        };
+        let clean = calibration::clean_memory(&self.record);
         let complete = self.record.state == "succeeded"
             && tree.is_some_and(|t| t.samples >= 3 && t.incomplete_samples == 0);
         let clean_solo = complete && evidence.peak_gpu_children == Some(1);
@@ -872,32 +814,6 @@ impl Recorder {
 impl Drop for Recorder {
     fn drop(&mut self) {
         self.stop_sampling();
-    }
-}
-
-#[cfg(test)]
-mod tail_tests {
-    use super::BrokerEvidence;
-    #[test]
-    fn tail_release_is_monotone_and_violation_is_sticky() {
-        let mib = 1024 * 1024;
-        let mut e = BrokerEvidence {
-            declared_peak_mib: Some(512),
-            tail_peak_mib: Some(64),
-            ..Default::default()
-        };
-        e.observe_tail(96 * mib, Some(100));
-        assert_eq!(e.tail_released_mib, None);
-        e.observe_tail(32 * mib, Some(200));
-        assert_eq!(e.tail_released_mib, Some(448));
-        e.observe_tail(48 * mib, Some(300));
-        assert_eq!(e.tail_release_elapsed_ms, Some(200));
-        assert!(!e.tail_violation);
-        e.observe_tail(65 * mib, Some(400));
-        e.observe_tail(16 * mib, Some(500));
-        assert!(e.tail_violation);
-        assert_eq!(e.tail_released_mib, Some(448));
-        assert_eq!(e.tail_max_observed_bytes, Some(96 * mib));
     }
 }
 

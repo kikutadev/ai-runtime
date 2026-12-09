@@ -119,7 +119,6 @@ python3 benchmarks/stage.py --runtime target/release/ai-runtime \
 | `run --record LABEL -- ...` | 標準の同期brokerクライアント |
 | `submit` | 同じbrokerへの非同期受付 |
 | `direct` | 比較研究・対話端末用の明示的な直接実行 |
-| `plan` / `batch --rolling` | 実測プロファイルによる最大3 GPUジョブの並列化 |
 | `StageGate` / C ABI | GPU工程単位の協調 |
 
 ### broker

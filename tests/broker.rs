@@ -707,21 +707,21 @@ fn memory_first_runs_four_unmeasured_jobs_and_blocks_fifth() {
 }
 
 #[test]
-fn dispatch_preserves_environment_cwd_output_and_exit() {
+fn run_preserves_environment_cwd_output_and_exit() {
     let mut b = Broker::new(None);
     let out = Broker::command(&b.dir)
         .current_dir(&b.dir)
-        .env("AIR_DISPATCH_TEST", "caller value")
+        .env("AIR_RUN_TEST", "caller value")
         .args([
             "run",
             "--resource",
             "cpu",
             "--record",
-            "dispatch-test",
+            "run-test",
             "--",
             "/bin/sh",
             "-c",
-            "printf '%s|%s' \"$AIR_DISPATCH_TEST\" \"$(pwd -P)\"; printf 'stderr' >&2; exit 7",
+            "printf '%s|%s' \"$AIR_RUN_TEST\" \"$(pwd -P)\"; printf 'stderr' >&2; exit 7",
         ])
         .output()
         .unwrap();
@@ -735,7 +735,7 @@ fn dispatch_preserves_environment_cwd_output_and_exit() {
 }
 
 #[test]
-fn dispatch_signal_cancels_managed_job() {
+fn run_signal_cancels_managed_job() {
     let mut b = Broker::new(None);
     let mut child = Broker::command(&b.dir)
         .args(["run", "--resource", "cpu", "--", "/bin/sleep", "30"])
@@ -757,7 +757,7 @@ fn dispatch_signal_cancels_managed_job() {
         if Instant::now() >= deadline {
             let _ = child.kill();
             let _ = child.wait();
-            panic!("dispatch did not start");
+            panic!("run did not start");
         }
         std::thread::sleep(Duration::from_millis(10));
     }
@@ -772,7 +772,7 @@ fn dispatch_signal_cancels_managed_job() {
         if Instant::now() >= deadline {
             let _ = child.kill();
             let _ = child.wait();
-            panic!("dispatch did not cancel");
+            panic!("run did not cancel");
         }
         std::thread::sleep(Duration::from_millis(10));
     };
@@ -782,10 +782,10 @@ fn dispatch_signal_cancels_managed_job() {
 }
 
 #[test]
-fn dispatch_uses_one_completion_wait() {
+fn run_uses_one_completion_wait() {
     use std::io::{BufRead, BufReader, Write};
     use std::os::unix::net::UnixListener;
-    let dir = PathBuf::from(format!("/tmp/air-dispatch-wait-{}", std::process::id()));
+    let dir = PathBuf::from(format!("/tmp/air-run-wait-{}", std::process::id()));
     fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
     let listener = UnixListener::bind(dir.join("broker.sock")).unwrap();
     let worker = std::thread::spawn(move || {
@@ -1442,182 +1442,13 @@ fn cache_aware_backfill_uses_warm_cost_only_when_pages_are_resident() {
 }
 
 #[test]
-fn parallel_overrun_stops_refill_without_killing_running_work() {
-    let mut b = Broker::new(Some(json!({"admission":"memory_first","max_gpu_jobs":3,
-        "memory_budget_mib":512,"reserve_free_mib":0,"cache_credit_pct":25,
-        "profiles":{"long":{"solo_ms":200,"peak_mib":32,"parallel_overrun_ms":500},
-                    "short":{"solo_ms":100,"peak_mib":32}},"groups":[]})));
-    if b.get(&["metrics"])["memory_pressure_raw"] != 1 {
-        b.shutdown();
-        return;
-    }
-    let long = b.submit(&["--record", "long", "--", "/bin/sleep", "1.8"]);
-    b.until(&long, "running");
-    std::thread::sleep(Duration::from_millis(600));
-    // Long-running solo jobs must still allow a compatible first join.
-    let first = b.submit(&["--record", "short", "--", "/bin/sleep", ".2"]);
-    b.until(&first, "running");
-    let next = b.submit(&["--record", "short", "--", "/bin/sleep", ".1"]);
-    let deadline = Instant::now() + Duration::from_secs(1);
-    loop {
-        let row = b.get(&["job", &next]);
-        assert_eq!(row["state"], "queued");
-        if row["wait_reason"] == "parallel_overrun" {
-            break;
-        }
-        assert!(Instant::now() < deadline, "{row}");
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    let r = b.get(&["wait", &first]);
-    assert_eq!(r["state"], "succeeded");
-    let r = b.get(&["job", &long]);
-    assert_eq!(r["state"], "running");
-    assert_eq!(
-        r["broker_evidence"]["parallel_overrun"]["threshold_ms"],
-        500
-    );
-    assert_eq!(
-        r["broker_evidence"]["parallel_overrun"]["peak_gpu_children"],
-        2
-    );
-    assert!(
-        r["broker_evidence"]["parallel_overrun"]["elapsed_ms"]
-            .as_u64()
-            .unwrap()
-            >= 500
-    );
-    assert_eq!(b.get(&["job", &next])["state"], "queued");
-    assert_eq!(b.get(&["wait", &long])["state"], "succeeded");
-    let r = b.get(&["wait", &next]);
-    assert_eq!(r["state"], "succeeded");
-    assert!(
-        r["broker_evidence"]["queue_reason_us"]["parallel_overrun"]
-            .as_u64()
-            .unwrap()
-            > 0
-    );
-    let h = b.get(&["history"]);
-    let g = h["groups"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|g| g["label"] == "long")
-        .unwrap();
-    assert_eq!(g["broker_evidence"]["parallel_overrun_runs"], 1);
-    b.shutdown();
-}
-
-#[test]
-fn tail_release_allows_budget_limited_overlap_and_latches_regrowth() {
-    let mut b = Broker::new(Some(json!({"admission":"memory_first","max_gpu_jobs":3,
-        "memory_budget_mib":640,"reserve_free_mib":0,"cache_credit_pct":25,
-        "profiles":{"leader":{"solo_ms":3000,"peak_mib":512,"tail_peak_mib":64},
-                    "peer":{"solo_ms":500,"peak_mib":256}},"groups":[]})));
-    if b.get(&["metrics"])["memory_pressure_raw"] != 1 {
-        b.shutdown();
-        return;
-    }
-    let release = b.dir.join("release");
-    let regrow = b.dir.join("regrow");
-    let finish = b.dir.join("finish");
-    let leader=b.submit(&["--record","leader","--","/usr/bin/python3","-c",
-        "import os,sys,time,mmap,pathlib; p=[pathlib.Path(x) for x in sys.argv[1:]]; x=mmap.mmap(-1,96*1024*1024); exec('for i in range(0,len(x),4096): x[i]=1'); exec('while not p[0].exists(): time.sleep(.02)'); x.close(); pathlib.Path(os.environ['AI_RUNTIME_MEMORY_TAIL_SIGNAL']).touch(mode=0o600,exist_ok=False); exec('while not p[1].exists(): time.sleep(.02)'); y=mmap.mmap(-1,96*1024*1024); exec('for i in range(0,len(y),4096): y[i]=1'); exec('while not p[2].exists(): time.sleep(.02)')",
-        release.to_str().unwrap(),regrow.to_str().unwrap(),finish.to_str().unwrap()]);
-    b.until(&leader, "running");
-    let peer = b.submit(&["--record", "peer", "--", "/bin/sleep", ".8"]);
-    let deadline = Instant::now() + Duration::from_secs(2);
-    loop {
-        let row = b.get(&["job", &peer]);
-        if row["wait_reason"] == "memory_budget" {
-            break;
-        }
-        assert!(Instant::now() < deadline, "{row}");
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    fs::write(&release, b"").unwrap();
-    let deadline = Instant::now() + Duration::from_secs(3);
-    loop {
-        let row = b.get(&["job", &peer]);
-        if row["state"] == "running" {
-            break;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "peer={row}; leader={}; policy={}",
-            b.get(&["job", &leader]),
-            b.get(&["policy"])
-        );
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    let row = b.get(&["job", &leader]);
-    assert_eq!(row["broker_evidence"]["tail_released_mib"], 448);
-    assert_eq!(
-        b.get(&["job", &peer])["broker_evidence"]["released_reservation_mib_at_start"],
-        448
-    );
-    assert_eq!(
-        b.get(&["job", &peer])["broker_evidence"]["tail_release_counterfactual_block"],
-        "memory_budget"
-    );
-    fs::write(&regrow, b"").unwrap();
-    let deadline = Instant::now() + Duration::from_secs(3);
-    loop {
-        let row = b.get(&["job", &leader]);
-        if row["broker_evidence"]["tail_violation"] == true {
-            break;
-        }
-        assert!(Instant::now() < deadline, "{row}");
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    let next = b.submit(&["--record", "peer", "--", "/bin/sleep", ".1"]);
-    let deadline = Instant::now() + Duration::from_secs(2);
-    loop {
-        let row = b.get(&["job", &next]);
-        if row["wait_reason"] == "tail_reservation_unverified" {
-            break;
-        }
-        assert!(Instant::now() < deadline, "{row}");
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    assert_eq!(b.get(&["job", &leader])["state"], "running");
-    fs::write(&finish, b"").unwrap();
-    assert_eq!(b.get(&["wait", &leader])["state"], "succeeded");
-    assert_eq!(b.get(&["wait", &peer])["state"], "succeeded");
-    assert_eq!(b.get(&["wait", &next])["state"], "succeeded");
-    assert!(
-        b.get(&["job", &leader])["broker_evidence"]["tail_release_remaining_ms"]
-            .as_u64()
-            .is_some()
-    );
-    let h = b.get(&["history"]);
-    let g = h["groups"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|g| g["label"] == "leader")
-        .unwrap();
-    assert_eq!(g["broker_evidence"]["tail_violation_runs"], 1);
-    assert_eq!(g["broker_evidence"]["max_tail_released_mib"], 448);
-    let peer_group = h["groups"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|g| g["label"] == "peer")
-        .unwrap();
-    assert_eq!(
-        peer_group["broker_evidence"]["tail_release_counterfactual_blocks"]["memory_budget"],
-        1
-    );
-    b.shutdown();
-}
-
-#[test]
 fn shortest_backfill_chooses_lower_effective_cost_without_bypassing_head_twice() {
     let mut b = Broker::new(Some(
         json!({"admission":"memory_first","queue_order":"shortest",
         "max_gpu_jobs":2,"memory_budget_mib":512,"reserve_free_mib":0,"cache_credit_pct":25,
         "backfill_max_jobs":1,"profiles":{
-        "leader":{"solo_ms":4000,"peak_mib":512,"tail_peak_mib":64},
+        "leader":{"solo_ms":4000,"peak_mib":256},
+        "blocker":{"solo_ms":1000,"peak_mib":128},
         "head":{"solo_ms":20,"peak_mib":512},
         "medium":{"solo_ms":700,"peak_mib":128},
         "short":{"solo_ms":100,"peak_mib":128}},"groups":[]}),
@@ -1628,10 +1459,27 @@ fn shortest_backfill_chooses_lower_effective_cost_without_bypassing_head_twice()
     }
     let release = b.dir.join("release");
     let finish = b.dir.join("finish");
-    let leader=b.submit(&["--record","leader","--","/usr/bin/python3","-c",
-        "import os,sys,time,pathlib; p=[pathlib.Path(x) for x in sys.argv[1:]]; exec('while not p[0].exists(): time.sleep(.02)'); pathlib.Path(os.environ['AI_RUNTIME_MEMORY_TAIL_SIGNAL']).touch(mode=0o600,exist_ok=False); exec('while not p[1].exists(): time.sleep(.02)')",
-        release.to_str().unwrap(),finish.to_str().unwrap()]);
+    let hold = "import pathlib,sys,time; p=pathlib.Path(sys.argv[1]); exec('while not p.exists(): time.sleep(.02)')";
+    let leader = b.submit(&[
+        "--record",
+        "leader",
+        "--",
+        "/usr/bin/python3",
+        "-c",
+        hold,
+        finish.to_str().unwrap(),
+    ]);
     b.until(&leader, "running");
+    let blocker = b.submit(&[
+        "--record",
+        "blocker",
+        "--",
+        "/usr/bin/python3",
+        "-c",
+        hold,
+        release.to_str().unwrap(),
+    ]);
+    b.until(&blocker, "running");
     let head = b.submit(&["--record", "head", "--", "/bin/sleep", ".1"]);
     let medium = b.submit(&["--record", "medium", "--", "/bin/sleep", ".7"]);
     let short = b.submit(&["--record", "short", "--", "/bin/sleep", ".1"]);
@@ -1651,7 +1499,7 @@ fn shortest_backfill_chooses_lower_effective_cost_without_bypassing_head_twice()
     );
     assert_eq!(b.get(&["job", &medium])["state"], "queued");
     fs::write(&finish, b"").unwrap();
-    for id in [&leader, &head, &medium] {
+    for id in [&leader, &blocker, &head, &medium] {
         assert_eq!(b.get(&["wait", id])["state"], "succeeded");
     }
     b.shutdown();

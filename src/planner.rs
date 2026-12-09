@@ -1,8 +1,6 @@
-//! Offline scheduler. Only measured, profitable groups are eligible.
-//! Exact minimum makespan for nonoverlapping waves of at most three jobs.
+//! Broker admission, measured group qualification and adaptive learning.
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
-use std::ffi::OsString;
 use std::io;
 use std::path::Path;
 
@@ -19,16 +17,6 @@ pub(crate) use automatic::{ScaleEvent, scale_context, workload_key};
 #[cfg(target_os = "macos")]
 pub(crate) use completion::CompletionObservation;
 
-const MAX_JOBS: usize = 20;
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Manifest {
-    pub memory_budget_mib: u64,
-    pub profiles: BTreeMap<String, Profile>,
-    pub groups: Vec<Group>,
-    pub jobs: Vec<Job>,
-}
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Profile {
@@ -40,10 +28,6 @@ pub struct Profile {
     pub cache_files: Vec<std::path::PathBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cache_timing: Option<CacheTiming>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub parallel_overrun_ms: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tail_peak_mib: Option<u64>,
 }
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -56,19 +40,6 @@ pub struct CacheTiming {
 pub struct Group {
     pub classes: Vec<String>,
     pub wall_ms: f64,
-}
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Job {
-    pub id: String,
-    pub class: String,
-    pub argv: Vec<String>,
-}
-#[derive(Serialize)]
-pub struct Plan {
-    pub predicted_ms: f64,
-    pub serial_ms: f64,
-    pub waves: Vec<Vec<String>>,
 }
 fn invalid(s: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, s)
@@ -122,7 +93,6 @@ pub(crate) struct ReservationSnapshot {
     pub initial: Option<MemoryHeadroom>,
     pub current: Option<MemoryHeadroom>,
     pub allocated_credit_mib: u64,
-    pub released_mib: u64,
 }
 
 /// The reservation gap at a rejected admission, in the policy's units.
@@ -290,19 +260,9 @@ impl Policy {
                 || p.peak_mib == 0
                 || p.peak_mib > policy.config.memory_budget_mib
                 || p.max_cohort_jobs.is_some_and(|n| !(1..=8).contains(&n))
-                || p.tail_peak_mib.is_some_and(|m| {
-                    m == 0 || m >= p.peak_mib || policy.config.admission != Admission::MemoryFirst
-                })
                 || p.cache_files.len() > 8
                 || p.cache_files.iter().any(|f| !f.is_absolute())
                 || p.cache_files.iter().collect::<BTreeSet<_>>().len() != p.cache_files.len()
-                || p.parallel_overrun_ms.is_some_and(|ms| {
-                    !positive(ms as f64)
-                        || (ms as f64) < p.solo_ms
-                        || p.cache_timing
-                            .as_ref()
-                            .is_some_and(|t| (ms as f64) < t.cold_solo_ms)
-                })
                 || p.cache_timing.as_ref().is_some_and(|t| {
                     p.cache_files.is_empty()
                         || !positive(t.cold_solo_ms)
@@ -358,7 +318,6 @@ impl AdmissionPolicy<'_> {
             initial,
             current,
             allocated_credit_mib,
-            released_mib,
         } = memory;
         if classes.is_empty() || classes.len() > self.settings.max_gpu_jobs {
             return Some("slot_limit".into());
@@ -378,13 +337,6 @@ impl AdmissionPolicy<'_> {
             };
             total = next;
         }
-        // Only running jobs may release a reservation; candidate remains full.
-        if released_mib > total.saturating_sub(candidate_peak)
-            || (released_mib > 0 && self.settings.admission != Admission::MemoryFirst)
-        {
-            return Some("invalid_reservation_release".into());
-        }
-        total -= released_mib;
         if total > self.settings.memory_budget_mib {
             return Some(AdmissionBlock::memory(
                 "memory_budget",
@@ -394,13 +346,8 @@ impl AdmissionPolicy<'_> {
             ));
         }
         if self.settings.admission == Admission::Measured {
-            return (!eligible_classes(
-                self.profiles,
-                &self.settings.groups,
-                self.settings.memory_budget_mib,
-                classes,
-            ))
-            .then_some("measured_policy".into());
+            return (!eligible_classes(self.profiles, &self.settings.groups, classes))
+                .then_some("measured_policy".into());
         }
         // Do not repeat a measured unprofitable combination merely because
         // its memory fits. Unknown combinations remain eligible experiments.
@@ -453,7 +400,7 @@ impl AdmissionPolicy<'_> {
         };
         if current.swap_bytes > initial.swap_bytes || current.swapouts > initial.swapouts {
             Some("swap_growth".into())
-        } else if self.settings.live_reservation_credit_pct > 0 || released_mib > 0 {
+        } else if self.settings.live_reservation_credit_pct > 0 {
             // Do not reuse stale initial free pages. Even with a discount,
             // charge all unconsumed reservations against current headroom.
             let cap = (total - candidate_peak)
@@ -499,7 +446,6 @@ impl AdmissionPolicy<'_> {
                 initial,
                 current,
                 allocated_credit_mib: credit,
-                released_mib: 0,
             },
         )
         .map(|b| b.reason)
@@ -544,242 +490,35 @@ impl AdmissionPolicy<'_> {
         self.block_reason(classes, initial, current, 0).is_none()
     }
 }
-/// Shared measured-group eligibility for the offline DP, rolling and broker.
-/// The measurement lookup differs, not the budget or profitability rules.
-fn measured_group_time(
-    profiles: &BTreeMap<String, Profile>,
-    budget: u64,
-    classes: &[&str],
-    measurement: impl FnOnce(&[&str]) -> Option<f64>,
-) -> Option<f64> {
-    if !(1..=3).contains(&classes.len()) {
-        return None;
-    }
-    let mut memory = 0u64;
-    let mut serial = 0.0;
-    let mut longest = 0.0f64;
-    for class in classes {
-        let profile = profiles.get(*class)?;
-        memory = memory.checked_add(profile.peak_mib)?;
-        serial += profile.solo_ms;
-        longest = longest.max(profile.solo_ms);
-    }
-    if memory > budget {
-        return None;
-    }
-    if classes.len() == 1 {
-        return Some(serial);
-    }
-    let mut sorted = classes.to_vec();
-    sorted.sort_unstable();
-    measurement(&sorted).filter(|&wall| wall < 0.95 * serial && wall >= 0.5 * longest)
-}
-
+/// The caller has already checked profile existence, caps and total budget.
 fn eligible_classes(
     profiles: &BTreeMap<String, Profile>,
     groups: &[Group],
-    budget: u64,
     classes: &[&str],
 ) -> bool {
-    measured_group_time(profiles, budget, classes, |sorted| {
-        groups.iter().find_map(|g| {
-            let mut names: Vec<_> = g.classes.iter().map(String::as_str).collect();
-            names.sort_unstable();
-            (names == sorted).then_some(g.wall_ms)
-        })
+    if classes.len() == 1 {
+        return true;
+    }
+    let serial: f64 = classes.iter().map(|c| profiles[*c].solo_ms).sum();
+    let longest = classes
+        .iter()
+        .map(|c| profiles[*c].solo_ms)
+        .fold(0.0f64, f64::max);
+    let mut sorted = classes.to_vec();
+    sorted.sort_unstable();
+    groups.iter().any(|g| {
+        if g.classes.len() != classes.len() {
+            return false;
+        }
+        let mut names: Vec<_> = g.classes.iter().map(String::as_str).collect();
+        names.sort_unstable();
+        names == sorted && g.wall_ms < 0.95 * serial && g.wall_ms >= 0.5 * longest
     })
-    .is_some()
-}
-
-impl Manifest {
-    pub fn load(path: &Path) -> io::Result<Self> {
-        load_json(path)
-    }
-    pub fn schedule(&self) -> io::Result<Plan> {
-        let n = self.jobs.len();
-        if n == 0 || n > MAX_JOBS || self.memory_budget_mib == 0 {
-            return Err(invalid("require 1..20 jobs and positive memory budget"));
-        }
-        let mut ids = BTreeSet::new();
-        let mut solo = Vec::new();
-        for job in &self.jobs {
-            if job.id.is_empty()
-                || !ids.insert(&job.id)
-                || job.argv.first().is_none_or(|a| a.is_empty())
-                || job.argv.iter().any(|a| a.contains('\0'))
-            {
-                return Err(invalid("invalid job id or argv"));
-            }
-            let p = self
-                .profiles
-                .get(&job.class)
-                .ok_or_else(|| invalid("unknown job profile"))?;
-            if !positive(p.solo_ms) || p.peak_mib == 0 || p.peak_mib > self.memory_budget_mib {
-                return Err(invalid("invalid profile or job exceeds memory budget"));
-            }
-            solo.push(p.solo_ms);
-        }
-        let mut groups = BTreeMap::new();
-        for p in &self.groups {
-            if !(2..=3).contains(&p.classes.len())
-                || !positive(p.wall_ms)
-                || p.classes.iter().any(|c| !self.profiles.contains_key(c))
-                || groups
-                    .insert(
-                        {
-                            let mut names: Vec<_> = p.classes.iter().map(String::as_str).collect();
-                            names.sort_unstable();
-                            names
-                        },
-                        p.wall_ms,
-                    )
-                    .is_some()
-            {
-                return Err(invalid("invalid or duplicate group measurement"));
-            }
-        }
-        let mut candidates = vec![Vec::new(); n];
-        for (i, list) in candidates.iter_mut().enumerate() {
-            list.push((1usize << i, solo[i]));
-            for j in i + 1..n {
-                for indices in std::iter::once(vec![i, j]).chain((j + 1..n).map(|k| vec![i, j, k]))
-                {
-                    let classes: Vec<_> = indices
-                        .iter()
-                        .map(|&k| self.jobs[k].class.as_str())
-                        .collect();
-                    if let Some(v) = measured_group_time(
-                        &self.profiles,
-                        self.memory_budget_mib,
-                        &classes,
-                        |names| groups.get(names).copied(),
-                    ) {
-                        let bits = indices.iter().fold(0usize, |m, &k| m | 1 << k);
-                        list.push((bits, v));
-                    }
-                }
-            }
-        }
-        // For each subset remove one measured group containing its first job.
-        // Only reachable masks are visited. 20 jobs bounds memory and latency.
-        let size = 1usize << n;
-        let mut memo = vec![f64::NAN; size];
-        let mut choice = vec![0u32; size];
-        memo[0] = 0.0;
-        fn solve(
-            mask: usize,
-            candidates: &[Vec<(usize, f64)>],
-            memo: &mut [f64],
-            choice: &mut [u32],
-        ) -> f64 {
-            if !memo[mask].is_nan() {
-                return memo[mask];
-            }
-            let i = mask.trailing_zeros() as usize;
-            let mut best = f64::INFINITY;
-            for &(group, time) in &candidates[i] {
-                if mask & group != group {
-                    continue;
-                }
-                let v = time + solve(mask ^ group, candidates, memo, choice);
-                if v < best {
-                    best = v;
-                    choice[mask] = group as u32;
-                }
-            }
-            memo[mask] = best;
-            best
-        }
-        let mut mask = size - 1;
-        let predicted_ms = solve(mask, &candidates, &mut memo, &mut choice);
-        let mut waves = Vec::new();
-        while mask != 0 {
-            let group = choice[mask] as usize;
-            let wave = (0..n)
-                .filter(|&i| group & (1 << i) != 0)
-                .map(|i| self.jobs[i].id.clone())
-                .collect();
-            mask ^= group;
-            waves.push(wave);
-        }
-        Ok(Plan {
-            predicted_ms,
-            serial_ms: solo.iter().sum(),
-            waves,
-        })
-    }
-    // Called only after schedule() has validated the manifest.
-    pub fn rolling_order(&self, plan: &Plan) -> Vec<usize> {
-        plan.waves
-            .iter()
-            .flatten()
-            .map(|id| self.jobs.iter().position(|j| &j.id == id).unwrap())
-            .collect()
-    }
-
-    pub fn admit(
-        &self,
-        order: &[usize],
-        pending: &[usize],
-        active: &[usize],
-        pressure_normal: bool,
-    ) -> Vec<usize> {
-        let mut selected = Vec::new();
-        let mut group = active.to_vec();
-        for &i in order {
-            if !pending.contains(&i) || group.len() >= 3 {
-                continue;
-            }
-            if !group.is_empty() && !pressure_normal {
-                break;
-            }
-            group.push(i);
-            if self.eligible(&group) {
-                selected.push(i);
-            } else {
-                group.pop();
-            }
-        }
-        selected
-    }
-
-    fn eligible(&self, group: &[usize]) -> bool {
-        let classes: Vec<_> = group.iter().map(|&i| self.jobs[i].class.as_str()).collect();
-        eligible_classes(
-            &self.profiles,
-            &self.groups,
-            self.memory_budget_mib,
-            &classes,
-        )
-    }
-
-    pub fn commands(&self, wave: &[String]) -> Vec<Vec<OsString>> {
-        wave.iter()
-            .map(|id| {
-                self.jobs
-                    .iter()
-                    .find(|j| &j.id == id)
-                    .unwrap()
-                    .argv
-                    .iter()
-                    .map(OsString::from)
-                    .collect()
-            })
-            .collect()
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn fixture() -> Manifest {
-        serde_json::from_str(r#"{
-          "memory_budget_mib": 200,
-          "profiles":{"a":{"solo_ms":100,"peak_mib":100},"b":{"solo_ms":100,"peak_mib":100},"c":{"solo_ms":100,"peak_mib":100},"d":{"solo_ms":100,"peak_mib":100}},
-          "groups":[{"classes":["a","b"],"wall_ms":100},{"classes":["a","c"],"wall_ms":120},{"classes":["b","d"],"wall_ms":120}],
-          "jobs":[{"id":"a","class":"a","argv":["true"]},{"id":"b","class":"b","argv":["true"]},{"id":"c","class":"c","argv":["true"]},{"id":"d","class":"d","argv":["true"]}]
-        }"#).unwrap()
-    }
     #[test]
     fn memory_first_admission_checks_budget_and_live_headroom() {
         let mut p: Policy = serde_json::from_str(
@@ -1165,94 +904,5 @@ mod tests {
                 .block_reason(&["a", "a", "a", "a"], m, m, 0),
             Some("measured_throughput_saturation")
         );
-    }
-    #[test]
-    fn exact_matching_beats_greedy() {
-        let p = fixture().schedule().unwrap();
-        assert_eq!(p.predicted_ms, 240.0);
-        assert_eq!(p.waves, vec![vec!["a", "c"], vec!["b", "d"]]);
-    }
-    #[test]
-    fn no_pair_when_memory_or_measurements_disallow() {
-        let mut f = fixture();
-        f.memory_budget_mib = 199;
-        assert_eq!(f.schedule().unwrap().waves.len(), 4);
-        f.memory_budget_mib = 200;
-        f.groups.clear();
-        assert_eq!(f.schedule().unwrap().predicted_ms, 400.0);
-        f.memory_budget_mib = 99;
-        assert!(f.schedule().is_err());
-    }
-    #[test]
-    fn rejects_duplicate_and_unprofitable_pairs() {
-        let mut f = fixture();
-        f.groups[0].wall_ms = 199.0;
-        f.groups.truncate(1);
-        assert_eq!(f.schedule().unwrap().waves.len(), 4);
-        f.groups.push(Group {
-            classes: vec!["b".into(), "a".into()],
-            wall_ms: 150.0,
-        });
-        assert!(f.schedule().is_err());
-    }
-    #[test]
-    fn triple_is_selected_only_when_measured_and_budget_allows() {
-        let mut f = fixture();
-        f.memory_budget_mib = 300;
-        f.groups.push(Group {
-            classes: vec!["a".into(), "b".into(), "c".into()],
-            wall_ms: 110.0,
-        });
-        let plan = f.schedule().unwrap();
-        assert_eq!(plan.predicted_ms, 210.0);
-        assert_eq!(plan.waves, vec![vec!["a", "b", "c"], vec!["d"]]);
-        f.memory_budget_mib = 299;
-        assert_eq!(f.schedule().unwrap().predicted_ms, 240.0);
-    }
-    #[test]
-    fn rolling_admission_checks_live_group_and_memory_pressure() {
-        let mut f = fixture();
-        let order = vec![0, 2, 1, 3];
-        assert_eq!(f.admit(&order, &[1, 2, 3], &[0], true), vec![2]);
-        assert!(f.admit(&order, &[1, 2, 3], &[0], false).is_empty());
-        assert_eq!(f.admit(&order, &[1, 2, 3], &[], false), vec![2]);
-        assert!(f.admit(&order, &[1, 3], &[0, 2], true).is_empty());
-        f.memory_budget_mib = 199;
-        assert!(f.admit(&order, &[1, 2, 3], &[0], true).is_empty());
-    }
-    #[test]
-    fn tail_release_needs_current_headroom_and_preserves_caps() {
-        let policy: Policy = serde_json::from_value(serde_json::json!({
-            "admission":"memory_first","max_gpu_jobs":3,"memory_budget_mib":640,
-            "reserve_free_mib":0,"profiles":{"a":{"solo_ms":1000,"peak_mib":512,"tail_peak_mib":64},
-            "b":{"solo_ms":1000,"peak_mib":256}},"groups":[]
-        }))
-        .unwrap();
-        let m = |free_mib| {
-            Some(MemoryHeadroom {
-                free_mib,
-                cache_proxy_mib: 0,
-                swap_bytes: 0,
-                swapouts: 0,
-            })
-        };
-        let block = |current, release| {
-            policy
-                .admission_policy()
-                .admission_block(
-                    &["a", "b"],
-                    ReservationSnapshot {
-                        initial: m(4096),
-                        current: m(current),
-                        released_mib: release,
-                        ..Default::default()
-                    },
-                )
-                .map(|b| b.reason)
-        };
-        assert_eq!(block(4096, 0), Some("memory_budget"));
-        assert_eq!(block(300, 448), Some("outstanding_reservation"));
-        assert_eq!(block(320, 448), None);
-        assert_eq!(block(4096, 513), Some("invalid_reservation_release"));
     }
 }

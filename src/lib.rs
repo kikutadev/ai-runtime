@@ -289,27 +289,9 @@ pub extern "C" fn air_stage_next_chunk(current: u32, elapsed: u64, target: u64, 
     next_stage_chunk(current, elapsed, target, limit)
 }
 
-/// Signal an irreversible low-memory tail after all earlier GPU commands have
-/// completed and their resources have been freed. The configured tail ceiling
-/// must cover every remaining allocation until exit. No-op outside an opted-in
-/// broker profile. A successful signal is NOT a grant or a memory measurement.
-pub fn notify_memory_tail() -> io::Result<bool> {
-    let Some(path) = env::var_os("AI_RUNTIME_MEMORY_TAIL_SIGNAL") else {
-        return Ok(false);
-    };
-    OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(path)?;
-    Ok(true)
-}
-
 /// Advertise the launcher's lease mode to an engine. The marker is a
 /// deadlock diagnostic, not proof of lock ownership or a security boundary.
 pub fn configure_engine(command: &mut std::process::Command, full_lease: bool, cooperative: bool) {
-    command.env_remove("AI_RUNTIME_MEMORY_TAIL_SIGNAL");
     command.env_remove("AI_RUNTIME_METAL_REPORT");
     if full_lease {
         command.env("AI_RUNTIME_GPU_LEASE_HELD", "1");

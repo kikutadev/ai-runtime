@@ -16,7 +16,7 @@ use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::fd::AsRawFd;
-use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, FileTypeExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
@@ -208,7 +208,6 @@ struct Job {
     evidence: BrokerEvidence,
     waiting: Option<(&'static str, Instant)>,
     unknown_blocker: Option<String>,
-    tail_seen: Option<Instant>,
 }
 impl Job {
     fn refresh_identity(&mut self, policy: Option<&Policy>) -> bool {
@@ -247,42 +246,6 @@ impl Job {
                             .min(profile.peak_mib),
                     )
                 })
-    }
-    fn observe_tail(&mut self) {
-        if self.evidence.tail_peak_mib.is_none() {
-            return;
-        }
-        if self.tail_seen.is_none() {
-            // The signal is an empty, private, per-job marker. Never read
-            // its contents. Engines are trusted to honor the contract.
-            if !fs::symlink_metadata(self.log_dir.join("memory-tail")).is_ok_and(|m| {
-                m.is_file()
-                    && m.len() == 0
-                    && m.uid() == unsafe { libc::geteuid() }
-                    && m.mode() & 0o077 == 0
-            }) {
-                return;
-            }
-            self.tail_seen = Some(Instant::now());
-        }
-        let Some(bytes) = self
-            .recorder
-            .as_ref()
-            .and_then(|r| r.footprint_since(self.tail_seen.unwrap()))
-        else {
-            return;
-        };
-        self.evidence
-            .observe_tail(bytes, self.started.map(|t| t.elapsed().as_millis() as u64));
-    }
-    fn tail_blocks(&self) -> bool {
-        self.evidence.tail_violation
-            || (self.evidence.tail_released_mib.is_some()
-                && self
-                    .recorder
-                    .as_ref()
-                    .and_then(|r| r.footprint_since(self.tail_seen.unwrap()))
-                    .is_none())
     }
     fn close_wait(&mut self, now: Instant) {
         if let Some((reason, since)) = self.waiting.take() {
@@ -342,14 +305,6 @@ impl Job {
         self.signal = signal;
         self.message = message;
         self.ended = Some(Instant::now());
-        self.evidence.tail_release_remaining_ms = self
-            .started
-            .zip(self.ended)
-            .zip(self.evidence.tail_release_elapsed_ms)
-            .map(|((start, end), released)| {
-                (end.duration_since(start).as_millis().min(u64::MAX as u128) as u64)
-                    .saturating_sub(released)
-            });
         if let Some(mut recorder) = self.recorder.take() {
             let state = match state {
                 State::Succeeded => "succeeded",
@@ -396,7 +351,6 @@ impl Job {
             if let Some(recorder) = &mut self.recorder {
                 recorder.observe_child(child_id);
             }
-            self.observe_tail();
             let Some((status, peak_rss)) = crate::kernel::reap_group(
                 self.child.as_ref().unwrap(),
                 self.state == State::Cancelling,
@@ -496,12 +450,6 @@ fn launch(
         command.env(
             "AI_RUNTIME_METAL_REPORT",
             job.log_dir.join("metal-allocation.json"),
-        );
-    }
-    if job.evidence.tail_peak_mib.is_some() {
-        command.env(
-            "AI_RUNTIME_MEMORY_TAIL_SIGNAL",
-            job.log_dir.join("memory-tail"),
         );
     }
     if let Some(recorder) = &mut job.recorder {

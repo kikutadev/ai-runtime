@@ -195,8 +195,6 @@ struct Summary {
     broker_evidence_runs: u64,
     backfilled_runs: u64,
     backfill_cache_vetoed_runs: u64,
-    parallel_overrun_runs: u64,
-    parallel_overrun_max_elapsed_ms: Option<u64>,
     memory_adaptation_events: BTreeMap<String, u64>,
     automatic_learning_events: BTreeMap<String, u64>,
     reservation_observation_bases: BTreeMap<String, u64>,
@@ -222,12 +220,6 @@ struct Summary {
     bypassed_by_jobs: u64,
     backfill_over_estimate_runs: u64,
     live_reservation_credit_runs: u64,
-    tail_released_runs: u64,
-    tail_violation_runs: u64,
-    max_tail_released_mib: Option<u64>,
-    admissions_with_tail_release: u64,
-    tail_release_counterfactual_blocks: BTreeMap<String, u64>,
-    tail_release_remaining_ms: Vec<u64>,
     max_live_reservation_credit_mib: Option<u64>,
     reservations: BTreeMap<(String, u64), ReservationEvidence>,
     broker_queue_reason_us: BTreeMap<String, u64>,
@@ -396,12 +388,6 @@ pub fn report(root: &Path, since_hours: Option<u64>) -> io::Result<()> {
                     .or_default() += 1;
             }
             s.backfill_cache_vetoed_runs += u64::from(e.backfill_cache_vetoed);
-            if let Some(overrun) = &e.parallel_overrun {
-                s.parallel_overrun_runs += 1;
-                s.parallel_overrun_max_elapsed_ms = s
-                    .parallel_overrun_max_elapsed_ms
-                    .max(Some(overrun.elapsed_ms));
-            }
             if let Some(backfill) = &e.backfilled {
                 s.backfilled_runs += 1;
                 s.backfill_over_estimate_runs +=
@@ -410,21 +396,6 @@ pub fn report(root: &Path, since_hours: Option<u64>) -> io::Result<()> {
             if e.bypassed_by_jobs > 0 {
                 s.bypassed_runs += 1;
                 s.bypassed_by_jobs = s.bypassed_by_jobs.saturating_add(e.bypassed_by_jobs);
-            }
-            if let Some(mib) = e.tail_released_mib {
-                s.tail_released_runs += 1;
-                s.max_tail_released_mib = s.max_tail_released_mib.max(Some(mib));
-            }
-            s.tail_violation_runs += u64::from(e.tail_violation);
-            s.admissions_with_tail_release +=
-                u64::from(e.released_reservation_mib_at_start.is_some());
-            if let Some(reason) = &e.tail_release_counterfactual_block {
-                *s.tail_release_counterfactual_blocks
-                    .entry(reason.clone())
-                    .or_default() += 1;
-            }
-            if let Some(ms) = e.tail_release_remaining_ms {
-                s.tail_release_remaining_ms.push(ms);
             }
             if let Some(credit) = e.live_reservation_credit_mib {
                 s.live_reservation_credit_runs += 1;
@@ -678,8 +649,6 @@ pub fn report(root: &Path, since_hours: Option<u64>) -> io::Result<()> {
             "observed_runs": s.broker_evidence_runs,
             "backfilled_runs": s.backfilled_runs,
             "backfill_cache_vetoed_runs": s.backfill_cache_vetoed_runs,
-            "parallel_overrun_runs":s.parallel_overrun_runs,
-            "parallel_overrun_max_elapsed_ms":s.parallel_overrun_max_elapsed_ms,
             "memory_adaptation_events": s.memory_adaptation_events,
             "automatic_learning_events":s.automatic_learning_events,
             "reservation_observation_bases":s.reservation_observation_bases,
@@ -710,12 +679,6 @@ pub fn report(root: &Path, since_hours: Option<u64>) -> io::Result<()> {
             "bypassed_by_jobs": s.bypassed_by_jobs,
             "backfill_over_estimate_runs": s.backfill_over_estimate_runs,
             "live_reservation_credit_runs": s.live_reservation_credit_runs,
-            "tail_released_runs":s.tail_released_runs,
-            "tail_violation_runs":s.tail_violation_runs,
-            "max_tail_released_mib":s.max_tail_released_mib,
-            "admissions_with_tail_release":s.admissions_with_tail_release,
-            "tail_release_counterfactual_blocks":s.tail_release_counterfactual_blocks,
-            "tail_release_remaining_ms":distribution(&mut s.tail_release_remaining_ms),
             "max_live_reservation_credit_mib": s.max_live_reservation_credit_mib,
             "reservations": s.reservations.iter().map(|((class,mib), evidence)| serde_json::json!({
                 "class": class, "declared_peak_mib": mib, "evidence": evidence

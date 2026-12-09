@@ -244,112 +244,13 @@ fn telemetry_streams_samples_without_requiring_gpu_counters() {
     assert!(rows[0].contains("\"cpu_busy_pct\":null"));
 }
 
-#[cfg(target_os = "macos")]
 #[test]
-fn batch_parallel_group_and_validation() {
+fn obsolete_execution_commands_are_rejected() {
     let s = Scratch::new();
-    let path = s.0.join("manifest.json");
-    let manifest = serde_json::json!({
-        "memory_budget_mib": 200,
-        "profiles": {"a": {"solo_ms": 100, "peak_mib": 100}},
-        "groups": [{"classes":["a","a"],"wall_ms":110}],
-        "jobs": [
-            {"id":"a","class":"a","argv":["/bin/sh","-c","touch \"$1\"; i=0; while [ ! -e \"$2\" ]; do i=$((i+1)); [ $i -lt 100 ] || exit 9; sleep .01; done","sh",s.0.join("a"),s.0.join("b")]},
-            {"id":"b","class":"a","argv":["/bin/sh","-c","touch \"$1\"; i=0; while [ ! -e \"$2\" ]; do i=$((i+1)); [ $i -lt 100 ] || exit 9; sleep .01; done","sh",s.0.join("b"),s.0.join("a")]}
-        ]
-    });
-    fs::write(&path, serde_json::to_vec(&manifest).unwrap()).unwrap();
-    let plan = s.cmd().arg("plan").arg(&path).output().unwrap();
-    assert!(plan.status.success());
-    assert_eq!(
-        serde_json::from_slice::<serde_json::Value>(&plan.stdout).unwrap()["waves"],
-        serde_json::json!([["a", "b"]])
-    );
-    assert!(!s.0.join("a").exists());
-    assert!(
-        s.cmd()
-            .arg("batch")
-            .arg(&path)
-            .output()
-            .unwrap()
-            .status
-            .success()
-    );
-    assert!(s.0.join("a").exists() && s.0.join("b").exists());
-    assert_eq!(s.status(), "idle");
-}
-
-#[cfg(target_os = "macos")]
-#[test]
-fn batch_failure_stops_next_wave() {
-    let s = Scratch::new();
-    let path = s.0.join("manifest.json");
-    let manifest = serde_json::json!({
-        "memory_budget_mib": 100,
-        "profiles": {"a": {"solo_ms": 100, "peak_mib": 100}},
-        "groups": [],
-        "jobs": [
-            {"id":"a","class":"a","argv":["/bin/sh","-c","exit 42"]},
-            {"id":"b","class":"a","argv":["/usr/bin/touch",s.0.join("must_not_exist")]}
-        ]
-    });
-    fs::write(&path, serde_json::to_vec(&manifest).unwrap()).unwrap();
-    for rolling in [false, true] {
-        let mut cmd = s.cmd();
-        cmd.arg("batch");
-        if rolling {
-            cmd.arg("--rolling");
-        }
-        assert_eq!(cmd.arg(&path).output().unwrap().status.code(), Some(42));
-        assert!(!s.0.join("must_not_exist").exists());
-        assert_eq!(s.status(), "idle");
+    for command in ["plan", "batch", "dispatch"] {
+        assert_eq!(
+            s.cmd().arg(command).output().unwrap().status.code(),
+            Some(2)
+        );
     }
-}
-
-#[cfg(target_os = "macos")]
-#[test]
-fn rolling_refills_before_long_job_finishes() {
-    let s = Scratch::new();
-    let path = s.0.join("manifest.json");
-    let marker = s.0.join("overlap");
-    let manifest = serde_json::json!({
-        "memory_budget_mib": 200,
-        "profiles": {
-            "a": {"solo_ms": 1000, "peak_mib": 100},
-            "b": {"solo_ms": 100, "peak_mib": 100},
-            "c": {"solo_ms": 100, "peak_mib": 100}
-        },
-        "groups": [
-            {"classes":["a","b"],"wall_ms":1000},
-            {"classes":["a","c"],"wall_ms":1010}
-        ],
-        "jobs": [
-            {"id":"a","class":"a","argv":["/bin/sh","-c","i=0; while [ ! -e \"$1\" ]; do i=$((i+1)); [ $i -lt 100 ] || exit 9; sleep .02; done","sh",marker]},
-            {"id":"b","class":"b","argv":["/bin/sleep",".1"]},
-            {"id":"c","class":"c","argv":["/usr/bin/touch",marker]}
-        ]
-    });
-    // This test exercises the policy with a normal-pressure injected sample
-    // separately in planner tests. The CLI uses the actual host state.
-    if !Command::new("/usr/sbin/sysctl")
-        .args(["-n", "kern.memorystatus_vm_pressure_level"])
-        .output()
-        .is_ok_and(|r| r.status.success() && String::from_utf8_lossy(&r.stdout).trim() == "1")
-    {
-        return;
-    }
-    fs::write(&path, serde_json::to_vec(&manifest).unwrap()).unwrap();
-    let result = s
-        .cmd()
-        .args(["batch", "--rolling"])
-        .arg(&path)
-        .output()
-        .unwrap();
-    assert!(
-        result.status.success(),
-        "{}",
-        String::from_utf8_lossy(&result.stderr)
-    );
-    assert!(marker.exists());
-    assert_eq!(s.status(), "idle");
 }

@@ -293,8 +293,6 @@ impl Policy {
                                 .is_some_and(|n| n >= 1 && n <= p.config.max_gpu_jobs)
                             || !profile.cache_files.is_empty()
                             || profile.cache_timing.is_some()
-                            || profile.tail_peak_mib.is_some()
-                            || profile.parallel_overrun_ms.is_some()
                         {
                             return Err(invalid("invalid automatic profile"));
                         }

@@ -203,8 +203,6 @@ impl Policy {
                 max_cohort_jobs: Some(2.min(self.config.max_gpu_jobs)),
                 cache_files: vec![],
                 cache_timing: None,
-                parallel_overrun_ms: None,
-                tail_peak_mib: None,
             },
         );
         Some("parallel_trial_ready")

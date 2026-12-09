@@ -1,4 +1,4 @@
-//! CLI request construction, synchronous dispatch and output streaming.
+//! CLI request construction, synchronous run and output streaming.
 use super::{
     MAX_RESPONSE_FRAME, Request, Resource, SOCKET, SignalGuard, invalid, read_frame, same_user,
     send_frame, serve,
@@ -64,9 +64,9 @@ pub(crate) fn command(action: &str, args: Vec<std::ffi::OsString>) -> io::Result
         }
         args[0].parse().map_err(|_| invalid("invalid job ID"))
     };
-    let synchronous = matches!(action, "run" | "dispatch");
+    let synchronous = action == "run";
     let request = match action {
-        "submit" | "run" | "dispatch" => {
+        "submit" | "run" => {
             let mut resource = Resource::Gpu;
             let mut priority = 0;
             let mut class = None;
@@ -139,7 +139,7 @@ pub(crate) fn command(action: &str, args: Vec<std::ffi::OsString>) -> io::Result
         _ => return Err(invalid("invalid broker command")),
     };
     if synchronous {
-        return dispatch(request);
+        return run(request);
     }
     let result = client(request)?;
     println!("{}", serde_json::to_string(&result)?);
@@ -157,7 +157,7 @@ pub(crate) fn command(action: &str, args: Vec<std::ffi::OsString>) -> io::Result
 // The synchronous client preserves caller environment and exit status,
 // and follows the private logs while waiting for completion.
 static DISPATCH_SIGNAL: AtomicI32 = AtomicI32::new(0);
-extern "C" fn dispatch_signal(sig: i32) {
+extern "C" fn run_signal(sig: i32) {
     DISPATCH_SIGNAL.store(sig, Ordering::Relaxed);
 }
 fn terminal_row(row: &Value) -> bool {
@@ -199,10 +199,10 @@ impl OutputTail {
         dest.flush()
     }
 }
-fn dispatch(request: Request) -> io::Result<u8> {
+fn run(request: Request) -> io::Result<u8> {
     let mut signals = SignalGuard::default();
     for sig in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
-        signals.install(sig, dispatch_signal, libc::SA_RESTART)?;
+        signals.install(sig, run_signal, libc::SA_RESTART)?;
     }
     // Never retry a submission after an ambiguous transport error.
     let mut row = client(request)?;
@@ -243,7 +243,7 @@ fn dispatch(request: Request) -> io::Result<u8> {
                 if e.kind() == io::ErrorKind::Interrupted {
                     continue;
                 }
-                return Err(io::Error::other(format!("dispatch poll: {e}")));
+                return Err(io::Error::other(format!("run poll: {e}")));
             }
             if ready == 0 {
                 continue;

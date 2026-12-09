@@ -21,7 +21,7 @@ use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Command, ExitCode};
 
-const USAGE: &str = "Usage: ai-runtime run [--resource gpu|cpu|cooperative] [--priority 0..9] [--record LABEL] -- COMMAND [ARGS...]\n       ai-runtime direct [--resource gpu|cpu|cooperative] [--try] [--supervise] [--record LABEL] -- COMMAND [ARGS...]\n       ai-runtime --version\n       ai-runtime status\n       ai-runtime history [--since-hours N]\n       ai-runtime serve [--policy PROFILE.json] | jobs | policy | reload | shutdown\n       ai-runtime submit [--resource gpu|cpu|cooperative] [--priority 0..9] [--class CLASS] [--record LABEL] -- COMMAND [ARGS...]\n       ai-runtime job|wait|cancel ID\n       ai-runtime plan MANIFEST.json\n       ai-runtime batch [--rolling] MANIFEST.json\n       ai-runtime cache FILE [FILE...]\n       ai-runtime metrics [--samples N] [--interval-ms MS]\n\nGPU jobs share one per-user advisory lock; CPU jobs bypass it.\nAI_RUNTIME_STATE_DIR overrides the private state directory.";
+const USAGE: &str = "Usage: ai-runtime run [--resource gpu|cpu|cooperative] [--priority 0..9] [--record LABEL] -- COMMAND [ARGS...]\n       ai-runtime direct [--resource gpu|cpu|cooperative] [--try] [--supervise] [--record LABEL] -- COMMAND [ARGS...]\n       ai-runtime --version\n       ai-runtime status\n       ai-runtime history [--since-hours N]\n       ai-runtime serve [--policy PROFILE.json] | jobs | policy | reload | shutdown\n       ai-runtime submit [--resource gpu|cpu|cooperative] [--priority 0..9] [--class CLASS] [--record LABEL] -- COMMAND [ARGS...]\n       ai-runtime job|wait|cancel ID\n       ai-runtime cache FILE [FILE...]\n       ai-runtime metrics [--samples N] [--interval-ms MS]\n\nGPU jobs share one per-user advisory lock; CPU jobs bypass it.\nAI_RUNTIME_STATE_DIR overrides the private state directory.";
 
 enum Action {
     Run {
@@ -35,11 +35,6 @@ enum Action {
     Cache(Vec<PathBuf>),
     History {
         since_hours: Option<u64>,
-    },
-    Batch {
-        manifest: PathBuf,
-        dry_run: bool,
-        rolling: bool,
     },
     Metrics {
         samples: u32,
@@ -85,24 +80,6 @@ fn parse(args: Vec<OsString>) -> Result<Action, String> {
         }
         Some("--version" | "-V") if iter.next().is_none() => Ok(Action::Version),
         Some("--help" | "-h" | "help") if iter.next().is_none() => Ok(Action::Help),
-        Some("plan" | "batch") => {
-            let mut manifest = iter.next().ok_or("missing manifest")?;
-            let rolling = manifest == "--rolling";
-            if rolling {
-                if action.as_deref() != Some(OsStr::new("batch")) {
-                    return Err("--rolling requires batch".into());
-                }
-                manifest = iter.next().ok_or("missing manifest")?;
-            }
-            if iter.next().is_some() {
-                return Err("unexpected extra arguments".into());
-            }
-            Ok(Action::Batch {
-                manifest: PathBuf::from(manifest),
-                dry_run: action.as_deref() == Some(OsStr::new("plan")),
-                rolling,
-            })
-        }
         Some("metrics") => {
             let mut samples = 1u32;
             let mut interval_ms = 250u64;
@@ -215,58 +192,6 @@ fn execute(action: Action) -> io::Result<u8> {
         Action::Status => {
             let lease = GpuLease::open(&state_dir()?)?;
             println!("{}", if lease.acquire(true)? { "idle" } else { "busy" });
-            Ok(0)
-        }
-        Action::Batch {
-            manifest,
-            dry_run,
-            rolling,
-        } => {
-            let manifest = planner::Manifest::load(&manifest)?;
-            let plan = manifest.schedule()?;
-            if dry_run {
-                println!("{}", serde_json::to_string(&plan)?);
-                return Ok(0);
-            }
-            let lease = GpuLease::open(&state_dir()?)?;
-            lease.acquire(false)?;
-            eprintln!(
-                "ai-runtime {}: {}",
-                if rolling {
-                    "rolling seed plan"
-                } else {
-                    "wave plan"
-                },
-                serde_json::to_string(&plan)?
-            );
-            if rolling {
-                let commands: Vec<Vec<OsString>> = manifest
-                    .jobs
-                    .iter()
-                    .map(|job| job.argv.iter().map(OsString::from).collect())
-                    .collect();
-                let order = manifest.rolling_order(&plan);
-                let statuses =
-                    supervisor::run_scheduled(&commands, Resource::Gpu, |pending, active| {
-                        #[cfg(target_os = "macos")]
-                        let normal = telemetry::pressure_normal();
-                        #[cfg(not(target_os = "macos"))]
-                        let normal = false;
-                        manifest.admit(&order, pending, active, normal)
-                    })?;
-                if let Some(status) = statuses.into_iter().find(|s| !s.success()) {
-                    drop(lease);
-                    return Ok(supervisor::exit_like(status));
-                }
-                return Ok(0);
-            }
-            for wave in &plan.waves {
-                let statuses = supervisor::run_wave(&manifest.commands(wave), Resource::Gpu)?;
-                if let Some(status) = statuses.into_iter().find(|s| !s.success()) {
-                    drop(lease);
-                    return Ok(supervisor::exit_like(status));
-                }
-            }
             Ok(0)
         }
         Action::Metrics {
@@ -406,8 +331,8 @@ fn main() -> ExitCode {
     let args: Vec<_> = env::args_os().skip(1).collect();
     #[cfg(target_os = "macos")]
     if let Some(
-        action @ ("serve" | "submit" | "run" | "dispatch" | "jobs" | "job" | "wait" | "cancel"
-        | "policy" | "reload" | "shutdown"),
+        action @ ("serve" | "submit" | "run" | "jobs" | "job" | "wait" | "cancel" | "policy"
+        | "reload" | "shutdown"),
     ) = args.first().and_then(|s| s.to_str())
     {
         return match broker::command(action, args[1..].to_vec()) {

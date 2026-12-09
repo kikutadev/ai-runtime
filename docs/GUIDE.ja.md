@@ -52,49 +52,6 @@ python3 benchmarks/compare.py --runtime target/release/ai-runtime --metal-probe 
 
 実際の Metal compute kernel を用います。2種類の演算負荷（64 MiB の入力と出力、各64 dispatch、FMA 1回/64回）について、直列、無制御並列、exec lease、supervisor lease を比較します。各ジョブはウォームアップ後の GPU command buffer 時間と出力のサンプル検証結果を記録します。コマンド全体の時間には起動、初期化、パイプライン構築、バッファ確保も含まれます。GPU の時間区間は他のジョブと重なる場合があるため、その合計を実 GPU 占有時間とみなさないでください。モデル推論の性能・品質や物理的なメモリ帯域の測定ではありません。外部 GPU 負荷が低く安定した環境で反復してください。
 
-### プロファイルによるバッチ計画（実験機能）
-
-`plan` はジョブを実行せず JSON のスケジュールを返し、`batch` は計画に従って直接の子プロセスを起動します。
-
-```json
-{
-  "memory_budget_mib": 1024,
-  "profiles": {
-    "example": {"solo_ms": 100, "peak_mib": 256}
-  },
-  "groups": [
-    {"classes": ["example", "example"], "wall_ms": 140}
-  ],
-  "jobs": [
-    {"id": "a", "class": "example", "argv": ["/usr/bin/true"]},
-    {"id": "b", "class": "example", "argv": ["/usr/bin/true"]}
-  ]
-}
-```
-
-```sh
-target/release/ai-runtime plan manifest.json
-target/release/ai-runtime batch manifest.json
-target/release/ai-runtime batch --rolling manifest.json
-```
-
-例のプロファイル数値は説明用であり測定結果ではありません。実際には同一環境で測定した単独・同時実行の wall time とピークメモリの推定値を使用してください。独立して同時実行できるジョブだけを渡してください。ジョブ数は1〜20件、同時実行数は1〜3件です。未知の組み合わせは直列に実行します。標準の batch は各 wave の終了後に次の wave を開始します。`--rolling` は終了イベントごとに、計測済みの許容グループ、申告メモリ予算、現在のメモリ圧力から追加で実行するジョブを選びます。正常な圧力を確認できない場合は並列追加を抑えます。予算は利用者の申告値を用いた判定で、OS のメモリ制限ではありません。計画は実測時間の合計を最小化しますが、真の最短実行を保証するものではありません。
-
-Metal の計測プロファイルを作成して別の6ジョブで比較できます。
-
-```sh
-python3 benchmarks/matrix.py --runtime target/release/ai-runtime \
-  --probe target/benchmarks/metal-probe --repeats 5 --memory-first
-```
-
-3種の kernel について単独・2並列・3並列の全19組を測定し、直列、全並列、固定ペア・固定トリプル、プロファイル誘導方式、rolling 方式を比較します。予算の数値はバッファサイズからの推定であり、実際のピーク RSS や GPU メモリとは異なります。外部 GPU 負荷の影響を受けるため、試行の分布と各試行前後の telemetry を確認してください。GPU 使用率は自ジョブと外部ジョブを分離できません。
-
-長短ジョブの空きスロット再利用だけを検証する制御試験です（GPU 推論ではありません）。
-
-```sh
-python3 benchmarks/rolling_control.py --runtime target/release/ai-runtime --repeats 5
-```
-
 ## 常駐broker
 
 別の端末からジョブを送信できます。serve はフォアグラウンドで動作します。
@@ -109,9 +66,14 @@ target/release/ai-runtime wait 1
 target/release/ai-runtime shutdown
 ```
 
-`submit` が返す ID は現在の broker セッション内で有効です。標準出力・標準エラーは個別ログに保存され、job / wait がパスと終了状態を返します。cancel ID で待機中または実行中のジョブを取り消せます。stdin は閉じられ、環境変数は serve 側から継承します。対話コマンドには従来の run を使ってください。
+`submit` が返す ID は現在の broker セッション内で有効です。標準出力・標準エラーは個別ログに保存され、job / wait がパスと終了状態を返します。cancel ID で待機中または実行中のジョブを取り消せます。stdin は閉じられ、環境変数は serve 側から継承します。対話コマンドには明示的な direct を使ってください。
 
-GPU ジョブの同時実行数はデフォルトで1件です。計測済みプロファイルを利用するには、上記マニフェストから jobs を除いた JSON を用意してください。
+GPU ジョブの同時実行数はデフォルトで1件です。計測済みプロファイルを利用する場合は、例えば次のJSONを profile.json に保存します。値は説明用です。
+
+```json
+{"memory_budget_mib":1024,"profiles":{"example":{"solo_ms":100,"peak_mib":256}},"groups":[{"classes":["example","example"],"wall_ms":140}]}
+```
+
 
 ```sh
 target/release/ai-runtime serve --policy profile.json
@@ -346,8 +308,6 @@ I/O・CPU観測の確認: `python3 benchmarks/sampled_work.py --runtime target/r
 
 並列数ごとの実モデル比較は、既存engine benchmarkと同じ形式で1ジョブのmanifestを作り、`python3 benchmarks/cohort.py --runtime target/release/ai-runtime --manifest manifest.json --sizes 1 2 3 4 --repeats 3 --output evidence.json` を実行します。現行brokerを利用し、他のジョブやメモリ圧力、成果物不一致が観測された場合は中断します。投入数と実同時数を区別します。出力ファイルは新規パスを指定してください。
 
-時間超過による受付停止を制御試験で比較するには `python3 benchmarks/overrun.py --runtime target/release/ai-runtime` を使用します。CPU sleepをGPUタグで受付させるスケジューラー試験であり、GPU推論は行いません。profileのparallel_overrun_msは同一構成の実GPUで待機コストと競合軽減を比較した後に設定してください。
-
 ### LLMの実生成と異種ベンチマーク
 
 llama.cppのllama-completionを使う例（モデルは[公式GGUF](https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF)のQ4_K_Mを別途取得）。
@@ -366,11 +326,9 @@ GPU使用率が高い場合は `ai-runtime status` と `ai-runtime metrics --sam
 
 共有ホスト観測の比較は `python3 benchmarks/shared_sampling.py --before /path/to/old/ai-runtime --after target/release/ai-runtime` で再現できます。GPUタグ付きCPU sleepの6並列を各3回比較し、スレッド数・RSS・記録の観測数を確認します。実GPUの推論速度比較ではありません。稼働中のコホートで確認されたホストリスクは `ai-runtime policy` のobserved_host_riskと後続の待機理由を確認してください。
 
-終盤予約減額の制御試験は `python3 benchmarks/tail_reservation.py --runtime target/release/ai-runtime --output evidence.json` で再現できます。CPU mmap/sleepを用いるためGPU推論性能の比較ではありません。実エンジンで使う場合はSPECの不可逆な終盤契約に従い、工程別のメモリ上限を校正してください。
-
 P-Imageの工程別観測を比較するには `python3 benchmarks/phase_memory.py --before OLD_BINARY --after NEW_BINARY --components COMPONENT_DIR --checkpoint Q4_DIR --latent INPUT_F32 --source-width W --source-height H --output evidence.json` を使用します。元latentの縦横比を維持した小さい1-step refinementを通常brokerで実行し、画像・latentのハッシュと工程境界のfootprint/Metal割当、後続の累積ピーク増分を区別します。単独比較に外部ジョブが混ざった場合は採用せず、空き512MiB未満・圧力異常では開始しません。予約減額は実行しません。境界と完了step/layerのサンプルは真のピークの下限に過ぎず、この計測だけで上限契約を保証できません。
 
-工程別計測ではencode_start_memoryとencode_seconds（対応エンジンのみ）も比較します。VAE終了時からのfootprint減少はGPU割当の減少と同じ量ではありません。CPU終盤がwatchdogより短ければ予約減額通知の効果は限定的です。historyのtail_release_counterfactual_blocksとtail_release_remaining_msを使い、減額の存在と受付への寄与を区別してください。
+工程別計測ではencode_start_memoryとencode_seconds（対応エンジンのみ）も比較します。VAE終了時からのfootprint減少はGPU割当の減少と同じ量ではありません。工程別ピークや割当の観測を次の協調実行設計に利用します。
 
 対応エンジンではhistoryのbroker_evidence.reservation_observation_bases、engine_allocation_peak_bytes、solo_host_gpu_growth_bytesを比較できます。engine_and_treeはエンジンの明示割当高水位と完全ツリー観測を用いた予約根拠であり、ホスト割当の増分は別の診断値です。
 

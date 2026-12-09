@@ -265,7 +265,6 @@ impl Runtime {
                                 ..Default::default()
                             },
                             waiting: Some(("scheduling", submitted)),
-                            tail_seen: None,
                             unknown_blocker: None,
                         };
                         let view = job.view();
@@ -400,8 +399,6 @@ impl Runtime {
                     let AdmissionGrant {
                         id,
                         allocated_credit,
-                        released_mib,
-                        tail_counterfactual_block,
                     } = match select_next(
                         jobs,
                         resource,
@@ -440,13 +437,6 @@ impl Runtime {
                         job.evidence.declared_peak_mib = policy
                             .and_then(|p| p.profiles().get(job.evidence.class.as_deref()?))
                             .map(|profile| profile.peak_mib);
-                        job.evidence.tail_peak_mib = policy
-                            .and_then(|p| p.profiles().get(job.evidence.class.as_deref()?))
-                            .and_then(|p| p.tail_peak_mib);
-                        job.evidence.released_reservation_mib_at_start =
-                            (released_mib > 0).then_some(released_mib);
-                        job.evidence.tail_release_counterfactual_block =
-                            tail_counterfactual_block.map(str::to_owned);
                         job.evidence.cache_at_start = policy
                             .and_then(|p| p.profiles().get(job.evidence.class.as_deref()?))
                             .filter(|p| !p.cache_files.is_empty())

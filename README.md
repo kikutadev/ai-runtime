@@ -119,7 +119,6 @@ History excludes arguments, prompts, environment values and engine outputs. Brok
 | `run --record LABEL -- ...` | Standard synchronous broker client |
 | `submit` | Asynchronous submission to the same broker |
 | `direct` | Explicit standalone benchmark or interactive terminal command |
-| `plan` / `batch --rolling` | Measured profiles; up to three GPU jobs |
 | `StageGate` / C ABI | Engine-level GPU stage coordination |
 
 ### Broker

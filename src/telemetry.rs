@@ -422,9 +422,6 @@ impl Sampler {
 pub(crate) fn memory_pressure_raw() -> Option<u32> {
     sysctl::<u32>(c"kern.memorystatus_vm_pressure_level")
 }
-pub fn pressure_normal() -> bool {
-    memory_pressure_raw() == Some(1)
-}
 pub fn stream(samples: u32, interval_ms: u64) -> io::Result<()> {
     use std::io::Write;
     let mut sampler = Sampler::new();
