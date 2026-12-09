@@ -17,6 +17,8 @@ def main():
     for name in ("baseline", "candidate", "engine", "model", "output"):
         p.add_argument("--" + name, type=Path, required=True)
     p.add_argument("--repeats", type=int, choices=range(1, 9), default=3)
+    p.add_argument("--host-ceiling", action="store_true",
+                   help="Compare the fixed 6912 MiB ceiling with host-derived admission")
     a = p.parse_args()
     if os.environ.get("AI_RUNTIME_GPU_LEASE_HELD") != "1":
         p.error("run under the shared GPU lease: ai-run LABEL -- python3 ...")
@@ -32,10 +34,15 @@ def main():
               "reserve_free_mib": 1024, "cache_credit_pct": 25,
               "live_reservation_credit_pct": 25,
               "profiles": {"text": {"solo_ms": 1500, "peak_mib": 1024}}}
+    policies = {mode: dict(policy) for mode in binaries}
+    if a.host_ceiling:
+        policies["baseline"].update(memory_budget_mib=6912, live_reservation_credit_pct=0)
+        policies["candidate"].pop("memory_budget_mib")
+        policies["candidate"].pop("live_reservation_credit_pct")
     prompts = ("A blue ceramic cup", "A red fox in a forest")
     data = {"workload": "P-Image text conditioning, two fixed independent prompts",
             "runtime_sha256": {k: file_digest(v) for k, v in binaries.items()},
-            "engine_sha256": file_digest(engine), "policy": policy,
+            "engine_sha256": file_digest(engine), "policies": policies,
             "external_gpu_load_controlled": False, "trials": [], "stopped_reason": None}
     def save():
         a.output.write_text(json.dumps(data, indent=2) + "\n")
@@ -54,7 +61,7 @@ def main():
                     outputs = [Path(temp) / f"{j}.f32" for j in range(2)]
                     commands = [[str(engine), "condition", str(model), prompt, str(out)]
                                 for prompt, out in zip(prompts, outputs)]
-                    with server(str(runtime), policy) as (sock, _, _):
+                    with server(str(runtime), policies[mode]) as (sock, _, _):
                         wall, _, jobs = broker_batch(sock, commands, ["text"] * 2)
                         records = [json.loads(f.read_text()) for f in
                                    (sock.parent / "history").glob("*.json")]

@@ -772,6 +772,43 @@ mod tests {
     }
 
     #[test]
+    fn larger_host_ceiling_still_requires_fresh_headroom() {
+        let mut p: Policy = serde_json::from_str(
+            r#"{"admission":"memory_first","max_gpu_jobs":6,
+            "memory_budget_mib":6912,"reserve_free_mib":1024,
+            "profiles":{"a":{"solo_ms":1000,"peak_mib":4096}}}"#,
+        )
+        .unwrap();
+        let headroom = |free_mib| {
+            Some(MemoryHeadroom {
+                free_mib,
+                cache_proxy_mib: 0,
+                swap_bytes: 10,
+                swapouts: 10,
+            })
+        };
+        let check = |p: &Policy, initial, current, credit| {
+            p.admission_policy().block_reason(
+                &["a", "a"],
+                headroom(initial),
+                headroom(current),
+                credit,
+            )
+        };
+        assert_eq!(check(&p, 10000, 10000, 0), Some("memory_budget"));
+        p.config.memory_budget_mib = 24576;
+        p.config.live_reservation_credit_pct = 25;
+        assert_eq!(check(&p, 10000, 10000, 0), None);
+        assert_eq!(check(&p, 10000, 4000, 0), Some("outstanding_reservation"));
+        assert_eq!(check(&p, 10000, 8192, 0), Some("outstanding_reservation"));
+        assert_eq!(check(&p, 10000, 8192, 1024), None);
+        assert_eq!(
+            check(&p, 10000, 8191, 1024),
+            Some("outstanding_reservation")
+        );
+    }
+
+    #[test]
     fn outstanding_reservations_use_fresh_headroom_and_discounted_allocations() {
         let mut p: Policy = serde_json::from_str(
             r#"{
