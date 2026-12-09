@@ -200,6 +200,12 @@ struct Summary {
     automatic_learning_events: BTreeMap<String, u64>,
     reservation_observation_bases: BTreeMap<String, u64>,
     engine_allocation_peaks: Vec<u64>,
+    engine_command_counts: Vec<u64>,
+    engine_encode_us: Vec<u64>,
+    engine_commit_us: Vec<u64>,
+    engine_host_wait_us: Vec<u64>,
+    engine_gpu_us: Vec<u64>,
+    engine_max_gpu_us: Vec<u64>,
     solo_gpu_growth: Vec<u64>,
     automatic_scale_events: BTreeMap<String, u64>,
     cohort_adaptation_events: BTreeMap<String, u64>,
@@ -303,6 +309,17 @@ pub fn report(root: &Path, since_hours: Option<u64>) -> io::Result<()> {
             }
             if let Some(report) = &e.engine_allocation {
                 s.engine_allocation_peaks.push(report.peak_allocated_bytes);
+                if let Some(t) = &report.command_timing {
+                    let us = |ms: f64| (ms * 1000.0).round() as u64;
+                    s.engine_command_counts.push(t.completed);
+                    s.engine_encode_us.push(us(t.encode_ms));
+                    s.engine_commit_us.push(us(t.commit_ms));
+                    s.engine_host_wait_us.push(us(t.host_wait_ms));
+                    if t.missing_gpu_times == 0 {
+                        s.engine_gpu_us.push(us(t.gpu_ms));
+                        s.engine_max_gpu_us.push(us(t.max_gpu_ms));
+                    }
+                }
             }
             if let Some(bytes) = e.solo_host_gpu_growth_bytes {
                 s.solo_gpu_growth.push(bytes);
@@ -647,6 +664,14 @@ pub fn report(root: &Path, since_hours: Option<u64>) -> io::Result<()> {
             "automatic_learning_events":s.automatic_learning_events,
             "reservation_observation_bases":s.reservation_observation_bases,
             "engine_allocation_peak_bytes":counter_distribution(&mut s.engine_allocation_peaks),
+            "engine_command_timing":{
+                "completed":counter_distribution(&mut s.engine_command_counts),
+                "encode_us":counter_distribution(&mut s.engine_encode_us),
+                "commit_us":counter_distribution(&mut s.engine_commit_us),
+                "host_wait_us":counter_distribution(&mut s.engine_host_wait_us),
+                "gpu_execution_interval_sum_us":counter_distribution(&mut s.engine_gpu_us),
+                "max_command_gpu_interval_us":counter_distribution(&mut s.engine_max_gpu_us)
+            },
             "solo_host_gpu_growth_bytes":counter_distribution(&mut s.solo_gpu_growth),
             "automatic_scale_events":s.automatic_scale_events,
             "cohort_adaptation_events": s.cohort_adaptation_events,

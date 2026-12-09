@@ -108,6 +108,34 @@ impl Aggregate {
         self.max_swapout_pages = self.max_swapout_pages.max(s.swapout_pages);
     }
 }
+/// Optional command-buffer timing, collected inside the engine after completion.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct EngineCommandTiming {
+    pub completed: u64,
+    pub missing_gpu_times: u64,
+    pub encode_ms: f64,
+    pub commit_ms: f64,
+    pub host_wait_ms: f64,
+    pub gpu_ms: f64,
+    pub max_gpu_ms: f64,
+}
+impl EngineCommandTiming {
+    fn valid(&self) -> bool {
+        self.completed > 0
+            && self.missing_gpu_times <= self.completed
+            && [
+                self.encode_ms,
+                self.commit_ms,
+                self.host_wait_ms,
+                self.gpu_ms,
+                self.max_gpu_ms,
+            ]
+            .into_iter()
+            .all(|x| x.is_finite() && x >= 0.0)
+            && self.max_gpu_ms <= self.gpu_ms
+    }
+}
 /// Opt-in engine-side high-water observation of explicit Metal allocations.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -116,6 +144,8 @@ pub(crate) struct EngineAllocation {
     pub pid: u32,
     pub peak_allocated_bytes: u64,
     pub allocation_samples: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command_timing: Option<EngineCommandTiming>,
 }
 impl EngineAllocation {
     pub(crate) fn read(path: &Path, pid: u32) -> io::Result<Self> {
@@ -143,6 +173,7 @@ impl EngineAllocation {
             || r.pid != pid
             || r.peak_allocated_bytes == 0
             || r.allocation_samples == 0
+            || r.command_timing.as_ref().is_some_and(|t| !t.valid())
         {
             return Err(io::Error::other("invalid engine allocation counters"));
         }

@@ -1674,7 +1674,7 @@ fn automatic_learning_measures_rolling_queue_without_barriers() {
 #[test]
 fn engine_allocation_report_is_attributed_to_direct_child() {
     let mut b = Broker::new(None);
-    let script = "import json,os,time; p=os.environ['AI_RUNTIME_METAL_REPORT']; fd=os.open(p,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600); f=os.fdopen(fd,'w'); json.dump(dict(version=1,pid=os.getpid(),peak_allocated_bytes=268435456,allocation_samples=8),f); f.close(); time.sleep(.6)";
+    let script = "import json,os,time; p=os.environ['AI_RUNTIME_METAL_REPORT']; fd=os.open(p,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600); f=os.fdopen(fd,'w'); json.dump(dict(version=1,pid=os.getpid(),peak_allocated_bytes=268435456,allocation_samples=8,command_timing=dict(completed=3,missing_gpu_times=0,encode_ms=1.25,commit_ms=.5,host_wait_ms=2.5,gpu_ms=2.0,max_gpu_ms=1.0)),f); f.close(); time.sleep(.6)";
     let id = b.submit(&[
         "--record",
         "engine-report",
@@ -1689,6 +1689,25 @@ fn engine_allocation_report_is_attributed_to_direct_child() {
     assert_eq!(
         r["broker_evidence"]["engine_allocation"]["peak_allocated_bytes"],
         268435456
+    );
+    assert_eq!(
+        r["broker_evidence"]["engine_allocation"]["command_timing"]["completed"],
+        3
+    );
+    let h = b.get(&["history"]);
+    let g = h["groups"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|g| g["label"] == "engine-report")
+        .unwrap();
+    assert_eq!(
+        g["broker_evidence"]["engine_command_timing"]["host_wait_us"]["median"],
+        2500
+    );
+    assert_eq!(
+        g["broker_evidence"]["engine_command_timing"]["gpu_execution_interval_sum_us"]["median"],
+        2000
     );
     let bad = script.replace("pid=os.getpid()", "pid=1");
     let id = b.submit(&[

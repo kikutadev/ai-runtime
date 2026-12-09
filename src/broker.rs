@@ -885,7 +885,7 @@ fn serve(dir: &Path, policy_path: Option<&Path>) -> io::Result<()> {
                     Some(p) => {
                         json!({"policy_generation":policy_generation,"adaptive_memory":p.adaptive_memory,
                         "drain_after_risk":p.drain_after_risk,"checkpoint_error":p.checkpoint_error,"observed_host_risk":host_risk.reason(),"max_gpu_jobs":p.max_gpu_jobs,
-                        "memory_budget_mib":p.memory_budget_mib,"profiles":p.profiles,"automatic":p.automatic})
+                        "memory_budget_mib":p.memory_budget_mib,"reserve_free_mib":p.reserve_free_mib,"cache_credit_pct":p.cache_credit_pct,"profiles":p.profiles,"automatic":p.automatic})
                     }
                     None => Value::Null,
                 }),

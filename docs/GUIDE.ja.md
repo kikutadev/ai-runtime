@@ -373,3 +373,13 @@ P-Imageの工程別観測を比較するには `python3 benchmarks/phase_memory.
 工程別計測ではencode_start_memoryとencode_seconds（対応エンジンのみ）も比較します。VAE終了時からのfootprint減少はGPU割当の減少と同じ量ではありません。CPU終盤がwatchdogより短ければ予約減額通知の効果は限定的です。historyのtail_release_counterfactual_blocksとtail_release_remaining_msを使い、減額の存在と受付への寄与を区別してください。
 
 対応エンジンではhistoryのbroker_evidence.reservation_observation_bases、engine_allocation_peak_bytes、solo_host_gpu_growth_bytesを比較できます。engine_and_treeはエンジンの明示割当高水位と完全ツリー観測を用いた予約根拠であり、ホスト割当の増分は別の診断値です。
+
+### Metalの非同期重みロード比較
+
+P-Imageの対応バイナリを使用し、通常のai-run経由でthreaded prefetchと最大2 command buffer・重みバッファ再利用を交互に比較します。モデルのコピーやglobal policyの変更は行いません。出力hash、予約根拠、GPU実行区間、ホスト待ち、footprint、メモリ圧力とswapを記録します。他のbrokerジョブや不足したheadroomがある場合は中止します。
+
+```sh
+python3 benchmarks/text_pipeline.py --engine "$ENGINE" --model "$MODEL_ROOT" --output text-pipeline.json --repeats 3
+```
+
+GPUのない制御テストと実GPU速度比較を区別してください。
