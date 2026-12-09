@@ -92,3 +92,5 @@ Qwen2.5-0.5B Q4_K_MのGPU単独3試行では、プロセスツリーの観測ピ
 追補: 自動学習後の固定2枠を廃止し、実完了率を使う段階的な探索へ移行する。[Netflix concurrency-limits](https://github.com/Netflix/concurrency-limits/blob/main/README.md)の負荷フィードバック、[Triton Model Analyzer](https://github.com/triton-inference-server/model_analyzer/blob/main/docs/config_search.md)の制約付きhill climbing、[CONCUR](https://proceedings.mlr.press/v306/chen26fs.html)の容量枯渇前の性能退行という観点を参考にした。独立コホート・同負荷帯の実完了率を用い、GPU利用率だけで増減しない。連続補充で観測不能になる場合に限り観測境界を設け、通常のrolling補充を挟む。GPUカーネル制御やKVキャッシュ信号を実装したという意味ではない。
 
 追補（観測方式の置換）: 観測のための同種受付保留は24件CPU対照で全完了を悪化させた。実処理を意図的に待たせる方式を廃止し、[Littleの法則と処理率・滞在時間の関係](https://www.cs.cmu.edu/~osogami/thesis/html/node77.html)を参考に、起動・終了イベントから実行中の平均稼働枠と処理時間を得る。小さい並列数の参照がない場合は強制直列化せず、安定した観測と余力があれば次の1枠を探索する。過去の独立組wallは新しい等価処理時間と混ぜない。過去の計測結果は実測JSONとGit履歴に残す。
+
+追補（帰属の分離）: Appleの[Metal Performance HUD metrics](https://developer.apple.com/documentation/xcode/understanding-metal-performance-hud-metrics)はプロセスのメモリとMTLDevice.currentAllocatedSizeを区別する。実機IORegistryのAGXDeviceUserClientにはAppUsageの実行時間情報はあるが直接のプロセス割当値は確認できなかった。ホストの割当増分を個別推論に帰属せず、対応エンジンの明示確保時の高水位とツリーfootprintの最大を使用する。GPU内部の暗黙割当や物理常駐を網羅するものではない。未対応プロセスへの注入や非公開API依存は採用しない。

@@ -371,3 +371,5 @@ GPU使用率が高い場合は `ai-runtime status` と `ai-runtime metrics --sam
 P-Imageの工程別観測を比較するには `python3 benchmarks/phase_memory.py --before OLD_BINARY --after NEW_BINARY --components COMPONENT_DIR --checkpoint Q4_DIR --latent INPUT_F32 --source-width W --source-height H --output evidence.json` を使用します。元latentの縦横比を維持した小さい1-step refinementを通常brokerで実行し、画像・latentのハッシュと工程境界のfootprint/Metal割当、後続の累積ピーク増分を区別します。単独比較に外部ジョブが混ざった場合は採用せず、空き512MiB未満・圧力異常では開始しません。予約減額は実行しません。境界と完了step/layerのサンプルは真のピークの下限に過ぎず、この計測だけで上限契約を保証できません。
 
 工程別計測ではencode_start_memoryとencode_seconds（対応エンジンのみ）も比較します。VAE終了時からのfootprint減少はGPU割当の減少と同じ量ではありません。CPU終盤がwatchdogより短ければ予約減額通知の効果は限定的です。historyのtail_release_counterfactual_blocksとtail_release_remaining_msを使い、減額の存在と受付への寄与を区別してください。
+
+対応エンジンではhistoryのbroker_evidence.reservation_observation_bases、engine_allocation_peak_bytes、solo_host_gpu_growth_bytesを比較できます。engine_and_treeはエンジンの明示割当高水位と完全ツリー観測を用いた予約根拠であり、ホスト割当の増分は別の診断値です。

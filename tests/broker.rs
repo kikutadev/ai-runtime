@@ -1542,13 +1542,16 @@ fn automatic_learning_without_profiles_survives_restart_and_engine_change() {
         metrics["gpu_allocated_bytes"].as_u64().is_some(),
         "requires Metal host telemetry"
     );
-    let script = b.dir.join("engine.sh");
-    fs::write(&script, "sleep 1.2; printf ok").unwrap();
+    let script = b.dir.join("engine.py");
+    // Synthetic allocation evidence isolates scheduler behavior from other
+    // applications' GPU allocations; no actual GPU work is claimed.
+    let source = "import json, os, time\nwith os.fdopen(os.open(os.environ['AI_RUNTIME_METAL_REPORT'],os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600),'w') as f: json.dump(dict(version=1,pid=os.getpid(),peak_allocated_bytes=33554432,allocation_samples=8),f)\ntime.sleep(1.2)\nprint('ok')\n";
+    fs::write(&script, source).unwrap();
     let args = [
         "--record",
         "auto-integration",
         "--",
-        "/bin/sh",
+        "/usr/bin/python3",
         script.to_str().unwrap(),
     ];
     let first = b.submit(&args);
@@ -1598,7 +1601,7 @@ fn automatic_learning_without_profiles_survives_restart_and_engine_change() {
         b.get(&["wait", &c])["broker_evidence"]["peak_gpu_children"],
         2
     );
-    fs::write(&script, "sleep 1.2; printf updated").unwrap();
+    fs::write(&script, source.replace("print('ok')", "print('updated')")).unwrap();
     let next = b.submit(&args);
     let r = b.get(&["wait", &next]);
     assert!(r["class"].is_null());

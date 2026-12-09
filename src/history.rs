@@ -157,11 +157,13 @@ fn reservation_observation(
 ) -> (Option<u64>, &'static str) {
     if let Some(engine) = engine.filter(|_| single_process) {
         (tree.map(|b| b.max(engine)), "engine_and_tree")
-    } else {
+    } else if host.is_some() {
         (
             tree.zip(host).map(|(b, g)| b.max(g)),
             "host_growth_and_tree",
         )
+    } else {
+        (None, "tree_only")
     }
 }
 #[derive(Clone, Default, Serialize, Deserialize)]

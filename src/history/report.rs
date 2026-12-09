@@ -198,6 +198,9 @@ struct Summary {
     parallel_overrun_max_elapsed_ms: Option<u64>,
     memory_adaptation_events: BTreeMap<String, u64>,
     automatic_learning_events: BTreeMap<String, u64>,
+    reservation_observation_bases: BTreeMap<String, u64>,
+    engine_allocation_peaks: Vec<u64>,
+    solo_gpu_growth: Vec<u64>,
     automatic_scale_events: BTreeMap<String, u64>,
     cohort_adaptation_events: BTreeMap<String, u64>,
     cohort_adaptation_rejections: BTreeMap<String, u64>,
@@ -293,6 +296,17 @@ pub fn report(root: &Path, since_hours: Option<u64>) -> io::Result<()> {
             && let Some(e) = &r.broker_evidence
         {
             s.broker_evidence_runs += 1;
+            if let Some(basis) = &e.reservation_observation_basis {
+                *s.reservation_observation_bases
+                    .entry(basis.clone())
+                    .or_default() += 1;
+            }
+            if let Some(report) = &e.engine_allocation {
+                s.engine_allocation_peaks.push(report.peak_allocated_bytes);
+            }
+            if let Some(bytes) = e.solo_host_gpu_growth_bytes {
+                s.solo_gpu_growth.push(bytes);
+            }
             if let Some(event) = &e.automatic_scale {
                 *s.automatic_scale_events
                     .entry(event.reason.clone())
@@ -631,6 +645,9 @@ pub fn report(root: &Path, since_hours: Option<u64>) -> io::Result<()> {
             "parallel_overrun_max_elapsed_ms":s.parallel_overrun_max_elapsed_ms,
             "memory_adaptation_events": s.memory_adaptation_events,
             "automatic_learning_events":s.automatic_learning_events,
+            "reservation_observation_bases":s.reservation_observation_bases,
+            "engine_allocation_peak_bytes":counter_distribution(&mut s.engine_allocation_peaks),
+            "solo_host_gpu_growth_bytes":counter_distribution(&mut s.solo_gpu_growth),
             "automatic_scale_events":s.automatic_scale_events,
             "cohort_adaptation_events": s.cohort_adaptation_events,
             "cohort_adaptation_rejections": s.cohort_adaptation_rejections,
