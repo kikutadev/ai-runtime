@@ -47,7 +47,7 @@ pub(super) struct Recovery {
 }
 
 /// A single uninterrupted GPU cohort; no per-job collection or history scan.
-/// Rolling and mixed cohorts cannot qualify for homogeneous recovery or exploration.
+/// Tracks occupancy at launch/exit events and isolated waves for explicit-profile recovery.
 #[derive(Default)]
 pub(crate) struct RecoveryCohort {
     class: Option<String>,
@@ -60,7 +60,8 @@ pub(crate) struct RecoveryCohort {
     isolated: bool,
     homogeneous: bool,
     initial_gpu_pct: Option<u64>,
-    pub(crate) auto_event: Option<super::ScaleEvent>,
+    last_change: Option<Instant>,
+    occupied_us: u128,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -96,9 +97,11 @@ impl RecoveryCohort {
                 isolated: class.is_some(),
                 homogeneous: class.is_some(),
                 initial_gpu_pct: None,
-                auto_event: None,
+                last_change: Some(now),
+                occupied_us: 0,
             };
         } else {
+            self.advance(now);
             self.count = self.count.saturating_add(1);
             self.last = Some(now);
             self.homogeneous &= self.class.as_deref() == class;
@@ -106,26 +109,49 @@ impl RecoveryCohort {
                 self.finished == 0 && self.count <= 8 && self.class.as_deref() == class;
         }
     }
-    /// Under a continuous queue, finish a bounded observation wave instead
-    /// of invalidating every measurement by immediately replacing a member.
-    /// A different-class head is never held just for an observation.
-    pub(crate) fn probe_boundary(&self, policy: &Policy, candidate: Option<&str>) -> bool {
-        let Some(class) = candidate.filter(|c| self.class.as_deref() == Some(*c)) else {
-            return false;
-        };
-        let Some(e) = policy.automatic.get(class) else {
-            return false;
-        };
-        let Some(cap) = policy.profiles.get(class).and_then(|p| p.max_cohort_jobs) else {
-            return false;
-        };
-        self.homogeneous
-            && self.finished > 0
-            && self.finished < self.count
-            && self.count >= cap
-            && cap > 1
-            && e.probe_cooldown == 0
-            && !policy.recovery.contains_key(class)
+    fn advance(&mut self, now: Instant) {
+        if let Some(last) = self.last_change {
+            self.occupied_us += now.saturating_duration_since(last).as_micros()
+                * (self.count - self.finished) as u128;
+        }
+        self.last_change = Some(now);
+    }
+    pub(crate) fn stamp(&self) -> Option<(Instant, u128)> {
+        self.last_change.map(|t| (t, self.occupied_us))
+    }
+    pub(crate) fn set_initial_gpu(&mut self, pct: Option<u64>) {
+        if self.count == 1 {
+            self.initial_gpu_pct = pct;
+        }
+    }
+    pub(crate) fn service(
+        &mut self,
+        stamp: Option<(Instant, u128)>,
+        peak: Option<usize>,
+        now: Instant,
+    ) -> Option<(usize, u64, Option<u64>)> {
+        self.advance(now);
+        if !self.homogeneous {
+            return None;
+        }
+        let (started, occupied) = stamp?;
+        let n = peak?;
+        let elapsed = now.saturating_duration_since(started).as_micros();
+        if n == 0 || elapsed == 0 {
+            return None;
+        }
+        let exposure = self.occupied_us.saturating_sub(occupied);
+        if exposure * 10 < elapsed * n as u128 * 9 {
+            return None;
+        }
+        // Adjust for the small amount of time below n. n / equivalent
+        // service time estimates mean occupancy / observed service time.
+        let wall = elapsed
+            .saturating_mul(elapsed)
+            .saturating_mul(n as u128)
+            .div_ceil(exposure.max(1))
+            .div_ceil(1000);
+        Some((n, wall.min(u64::MAX as u128) as u64, self.initial_gpu_pct))
     }
 
     pub(crate) fn finish(
@@ -134,23 +160,12 @@ impl RecoveryCohort {
         clean: bool,
         peak_children: Option<usize>,
         run_ms: Option<u64>,
-        initial_gpu_pct: Option<u64>,
     ) -> Option<CohortAdaptation> {
         if self.finished >= self.count {
             return None;
         }
+        self.advance(Instant::now());
         self.finished += 1;
-        if self.homogeneous
-            && let Some(e) = self
-                .class
-                .as_deref()
-                .and_then(|c| policy.automatic.get_mut(c))
-        {
-            e.probe_cooldown = e.probe_cooldown.saturating_sub(1);
-        }
-        if initial_gpu_pct.is_some() {
-            self.initial_gpu_pct = initial_gpu_pct;
-        }
         self.clean &= clean && peak_children == Some(self.count);
         self.shortest_ms = self.shortest_ms.min(run_ms.unwrap_or(0));
         if self.finished != self.count || !self.isolated {
@@ -162,16 +177,7 @@ impl RecoveryCohort {
         }
         let wall = self.first?.elapsed().as_millis() as u64;
         let class = self.class.as_deref()?;
-        if policy.automatic.contains_key(class) {
-            self.auto_event = policy.observe_auto_cohort(
-                class,
-                self.count,
-                wall,
-                self.clean,
-                self.initial_gpu_pct,
-            );
-            None
-        } else if self.count >= 2 {
+        if self.count >= 2 && !policy.automatic.contains_key(class) {
             policy.observe_cohort(class, self.count, wall, self.clean)
         } else {
             None
@@ -250,13 +256,18 @@ impl Policy {
                 if saved.automatic.len() > 1024 {
                     return Err(invalid("too many automatic profiles"));
                 }
-                for (key, auto) in saved.automatic {
+                for (key, mut auto) in saved.automatic {
+                    if auto.evidence.rate_model == 0 {
+                        auto.evidence.bands.clear();
+                        auto.evidence.rate_model = 1;
+                    }
                     if !key.starts_with("auto-")
                         || !crate::history::valid_label(&key)
                         || !crate::history::valid_label(&auto.evidence.label)
                         || !(1..=2).contains(&auto.evidence.clean_solos)
                         || auto.evidence.peak_bytes == 0
                         || auto.evidence.solo_ms == 0
+                        || auto.evidence.rate_model != 1
                         || auto
                             .evidence
                             .bands
@@ -265,6 +276,13 @@ impl Policy {
                         || p.profiles.contains_key(&key)
                     {
                         return Err(invalid("invalid automatic checkpoint"));
+                    }
+                    if auto.profile.is_none()
+                        && trial_reservation_mib(auto.evidence.peak_bytes) > p.memory_budget_mib
+                    {
+                        // Prior discovery could retain an unfunded observation
+                        // forever. Keep no unqualified reservation on upgrade.
+                        continue;
                     }
                     if let Some(profile) = auto.profile {
                         if profile.peak_mib == 0
@@ -539,7 +557,7 @@ impl Policy {
             && let Some(e) = class.and_then(|c| self.automatic.get_mut(c))
         {
             e.bands.clear();
-            e.probe_cooldown = 0;
+            e.clear_pending();
         }
         let profile = class.and_then(|c| self.profiles.get_mut(c));
         let mut event = MemoryAdaptation {
@@ -700,57 +718,33 @@ mod tests {
         let now = Instant::now();
         c.start(Some("a"), now);
         c.start(Some("b"), now);
-        assert!(
-            c.finish(&mut p, true, Some(2), Some(1000), Some(10))
-                .is_none()
-        );
-        assert!(
-            c.finish(&mut p, true, Some(2), Some(1000), Some(10))
-                .is_none()
-        );
+        assert!(c.finish(&mut p, true, Some(2), Some(1000)).is_none());
+        assert!(c.finish(&mut p, true, Some(2), Some(1000)).is_none());
         c.start(Some("a"), now);
         c.start(Some("a"), now);
-        assert!(
-            c.finish(&mut p, true, Some(2), Some(1000), Some(10))
-                .is_none()
-        );
+        assert!(c.finish(&mut p, true, Some(2), Some(1000)).is_none());
         c.start(Some("a"), now);
-        assert!(
-            c.finish(&mut p, true, Some(2), Some(1000), Some(10))
-                .is_none()
-        );
-        assert!(
-            c.finish(&mut p, true, Some(2), Some(1000), Some(10))
-                .is_none()
-        );
+        assert!(c.finish(&mut p, true, Some(2), Some(1000)).is_none());
+        assert!(c.finish(&mut p, true, Some(2), Some(1000)).is_none());
         assert_eq!(p.recovery["a"].clean_cohorts, 0);
     }
     #[test]
-    fn backlog_probe_drains_only_homogeneous_waves_when_due() {
-        let mut p:Policy=serde_json::from_value(serde_json::json!({"admission":"memory_first","adaptive_memory":true,"max_gpu_jobs":4,"memory_budget_mib":1024})).unwrap();
-        for _ in 0..2 {
-            p.discover(
-                "auto-a",
-                "a",
-                true,
-                Some(32 * 1048576),
-                Some(1000),
-                Some(10),
-            );
-        }
+    fn rolling_exposure_excludes_mixed_and_underfilled_jobs() {
         let mut c = RecoveryCohort::default();
-        let now = Instant::now();
-        c.start(Some("auto-a"), now);
-        c.start(Some("auto-a"), now);
-        assert!(!c.probe_boundary(&p, Some("auto-a")));
-        c.finish(&mut p, true, Some(2), Some(1000), Some(10));
-        assert!(c.probe_boundary(&p, Some("auto-a")));
-        assert!(!c.probe_boundary(&p, Some("other")));
-        p.automatic.get_mut("auto-a").unwrap().probe_cooldown = 8;
-        assert!(!c.probe_boundary(&p, Some("auto-a")));
-        c.start(Some("other"), now);
-        p.automatic.get_mut("auto-a").unwrap().probe_cooldown = 0;
-        assert!(!c.probe_boundary(&p, Some("auto-a")));
+        let t = Instant::now();
+        c.start(Some("a"), t);
+        c.set_initial_gpu(Some(10));
+        let first = c.stamp();
+        c.start(Some("a"), t + std::time::Duration::from_millis(10));
+        let second = c.stamp();
+        let done = t + std::time::Duration::from_millis(1010);
+        assert!(c.service(first, Some(2), done).is_some());
+        assert_eq!(c.service(second, Some(2), done), Some((2, 1000, Some(10))));
+        c.start(Some("b"), done);
+        assert!(
+            c.service(first, Some(3), done + std::time::Duration::from_secs(1))
+                .is_none()
+        );
     }
 
     #[test]

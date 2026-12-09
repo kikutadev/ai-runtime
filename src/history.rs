@@ -123,6 +123,8 @@ pub(crate) struct BrokerEvidence {
     pub automatic_learning: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub automatic_scale: Option<crate::planner::ScaleEvent>,
+    #[serde(skip)]
+    pub(crate) occupancy_stamp: Option<(Instant, u128)>,
     #[serde(default)]
     pub declared_peak_mib: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -545,6 +547,9 @@ impl Recorder {
         self.persist()
     }
     /// Broker-owned host samples; no per-job telemetry thread.
+    pub(crate) fn start_gpu_pct(&self) -> Option<u64> {
+        self.record.at_start.as_ref().and_then(|s| s.gpu_busy_pct)
+    }
     pub(crate) fn start_broker(&mut self, snapshot: Snapshot) -> io::Result<()> {
         self.begin(snapshot)?;
         self.last_host_checkpoint = Some(Instant::now());
@@ -732,22 +737,27 @@ impl Recorder {
                 clean_solo,
                 evidence.declared_peak_mib,
             );
+            let qualified = complete
+                && clean == Some(true)
+                && adaptive_peak
+                    .zip(evidence.declared_peak_mib)
+                    .is_some_and(|(b, m)| b > 0 && b <= m.saturating_mul(1024 * 1024));
+            if let Some((n, wall, gpu_pct)) = cohort.service(
+                evidence.occupancy_stamp,
+                evidence.peak_gpu_children,
+                Instant::now(),
+            ) && let Some(key) = evidence.class.as_deref()
+                && policy.automatic.contains_key(key)
+            {
+                evidence.automatic_scale =
+                    policy.observe_auto_service(key, n, wall, qualified, gpu_pct);
+            }
             evidence.cohort_adaptation = cohort.finish(
                 policy,
-                complete
-                    && clean == Some(true)
-                    && adaptive_peak
-                        .zip(evidence.declared_peak_mib)
-                        .is_some_and(|(b, m)| b > 0 && b <= m.saturating_mul(1024 * 1024)),
+                qualified,
                 evidence.peak_gpu_children,
                 self.record.run_ms,
-                self.record
-                    .at_start
-                    .as_ref()
-                    .and_then(|s| s.gpu_busy_pct)
-                    .filter(|_| evidence.gpu_children_at_start == Some(1)),
             );
-            evidence.automatic_scale = cohort.auto_event.take();
             if evidence.automatic_scale.is_some()
                 || evidence.automatic_learning.is_some()
                 || evidence.memory_adaptation.is_some()

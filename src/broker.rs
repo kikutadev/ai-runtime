@@ -206,6 +206,26 @@ struct Job {
     tail_seen: Option<Instant>,
 }
 impl Job {
+    fn refresh_identity(&mut self, policy: Option<&Policy>) -> bool {
+        if self.evidence.automatic_key.is_none() && self.class.is_some() {
+            return false;
+        }
+        if self.label == "unclassified" || !policy.is_some_and(|p| p.adaptive_memory) {
+            return false;
+        }
+        let key = crate::planner::workload_key(
+            &self.label,
+            &self.argv,
+            &self.cwd,
+            self.environment.as_ref(),
+        );
+        let class = key.as_deref().and_then(|k| policy?.learned_class(k));
+        let changed = self.class != class;
+        self.class = class;
+        self.evidence.automatic_key = key;
+        changed
+    }
+
     fn reservation_exceeded(&self, policy: &Policy) -> bool {
         self.resource == Resource::Gpu
             && self.child.is_some()
@@ -911,18 +931,8 @@ fn serve(dir: &Path, policy_path: Option<&Path>) -> io::Result<()> {
         let policy = active_policy.as_ref();
         // A completion can promote jobs that were already queued.
         for j in jobs.values_mut().filter(|j| j.state == State::Queued) {
-            if j.evidence.automatic_key.is_some() {
-                let key = j.evidence.automatic_key.clone();
-                let key = if key
-                    .as_deref()
-                    .is_some_and(|k| policy.is_some_and(|p| p.learned_class(k).is_some()))
-                {
-                    crate::planner::workload_key(&j.label, &j.argv, &j.cwd, j.environment.as_ref())
-                } else {
-                    key
-                };
-                j.class = key.as_deref().and_then(|k| policy?.learned_class(k));
-                j.evidence.automatic_key = key;
+            if let Some(key) = j.evidence.automatic_key.as_deref() {
+                j.class = policy.and_then(|p| p.learned_class(key));
             }
         }
         let mut blocked = false;
@@ -998,6 +1008,13 @@ fn serve(dir: &Path, policy_path: Option<&Path>) -> io::Result<()> {
                             break;
                         }
                     }
+                    // Only the candidate being considered for admission needs
+                    // filesystem revalidation; no repeated stats on the queue.
+                    if resource == Resource::Gpu
+                        && jobs.get_mut(&id).unwrap().refresh_identity(policy)
+                    {
+                        continue;
+                    }
                     let mut allocated_credit = None;
                     let mut released_mib = 0u64;
                     let mut tail_counterfactual_block = None;
@@ -1046,12 +1063,6 @@ fn serve(dir: &Path, policy_path: Option<&Path>) -> io::Result<()> {
                         }
                         if policy.is_some_and(|p| parallel_overrun(&mut jobs, p, Instant::now())) {
                             mark_waiting(&mut jobs, resource, id, "parallel_overrun", true);
-                            break;
-                        }
-                        if policy.is_some_and(|p| {
-                            recovery_cohort.probe_boundary(p, jobs[&id].class.as_deref())
-                        }) {
-                            mark_waiting(&mut jobs, resource, id, "adaptive_probe_boundary", false);
                             break;
                         }
                         let running_classes: Option<Vec<&str>> = jobs
@@ -1174,6 +1185,11 @@ fn serve(dir: &Path, policy_path: Option<&Path>) -> io::Result<()> {
                                     .backfill_cache_vetoed = true;
                             }
                             if let Some((next, evidence)) = backfill.selected {
+                                let job = jobs.get_mut(&next).unwrap();
+                                if job.refresh_identity(policy) {
+                                    continue;
+                                }
+
                                 jobs.get_mut(&id).unwrap().evidence.bypassed_by_jobs += 1;
                                 jobs.get_mut(&next).unwrap().evidence.backfilled = Some(evidence);
                                 id = next;
@@ -1199,19 +1215,6 @@ fn serve(dir: &Path, policy_path: Option<&Path>) -> io::Result<()> {
                     }
                     let job = jobs.get_mut(&id).unwrap();
                     if resource == Resource::Gpu {
-                        // Reidentify an unclassified job at launch, not just submit:
-                        // its executable may have changed while waiting.
-                        if job.class.is_none()
-                            && job.label != "unclassified"
-                            && policy.is_some_and(|p| p.adaptive_memory)
-                        {
-                            job.evidence.automatic_key = crate::planner::workload_key(
-                                &job.label,
-                                &job.argv,
-                                &job.cwd,
-                                job.environment.as_ref(),
-                            );
-                        }
                         job.evidence.policy_generation = policy.map(|_| policy_generation);
                         job.evidence.live_reservation_credit_mib = allocated_credit;
                         job.evidence.class = job.class.as_ref().filter(|c| valid_label(c)).cloned();
@@ -1259,6 +1262,10 @@ fn serve(dir: &Path, policy_path: Option<&Path>) -> io::Result<()> {
                                     job.recorder.as_ref().and(job.class.as_deref()),
                                     job.started.unwrap_or_else(Instant::now),
                                 );
+                                recovery_cohort.set_initial_gpu(
+                                    job.recorder.as_ref().and_then(Recorder::start_gpu_pct),
+                                );
+                                job.evidence.occupancy_stamp = recovery_cohort.stamp();
                             }
                             for active in jobs
                                 .values_mut()

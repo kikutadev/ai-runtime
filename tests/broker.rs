@@ -1608,7 +1608,7 @@ fn automatic_learning_without_profiles_survives_restart_and_engine_change() {
 }
 
 #[test]
-fn automatic_probe_can_measure_a_continuously_backlogged_queue() {
+fn automatic_learning_measures_rolling_queue_without_barriers() {
     let mut b = Broker::new(Some(
         json!({"admission":"memory_first","adaptive_memory":true,
         "max_gpu_jobs":4,"memory_budget_mib":1024,"reserve_free_mib":0,"cache_credit_pct":25}),
@@ -1655,9 +1655,9 @@ fn automatic_probe_can_measure_a_continuously_backlogged_queue() {
         .iter()
         .filter(|r| !r["broker_evidence"]["automatic_scale"].is_null())
         .count();
-    assert!(probes >= 3, "{rows:?}");
+    assert!(probes >= 2, "{rows:?}");
     assert!(
-        rows.iter().any(
+        !rows.iter().any(
             |r| r["broker_evidence"]["queue_reason_us"]["adaptive_probe_boundary"]
                 .as_u64()
                 .unwrap_or(0)

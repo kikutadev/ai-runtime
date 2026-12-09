@@ -17,7 +17,9 @@ pub(crate) struct AutoEvidence {
     #[serde(default)]
     pub bands: BTreeMap<u8, ScaleBand>,
     #[serde(skip)]
-    pub(super) probe_cooldown: u8,
+    pending: BTreeMap<(u8, usize), (usize, u64)>,
+    #[serde(default)]
+    pub(super) rate_model: u8,
 }
 
 // Bounded rolling observations of completed, independent homogeneous waves.
@@ -35,6 +37,8 @@ pub(crate) struct ScaleEvent {
     pub gpu_band: u8,
     pub concurrency: usize,
     pub wall_ms: u64,
+    #[serde(default)]
+    pub rolling_service: bool,
     pub samples: usize,
     pub jobs_per_second: Option<f64>,
     pub reference_concurrency: Option<usize>,
@@ -47,6 +51,11 @@ pub(crate) struct ScaleEvent {
 
 fn band(pct: u64) -> u8 {
     (pct.min(99) / 20) as u8
+}
+impl AutoEvidence {
+    pub(super) fn clear_pending(&mut self) {
+        self.pending.clear();
+    }
 }
 impl ScaleBand {
     fn add(&mut self, n: usize, wall: u64) {
@@ -105,8 +114,7 @@ pub(crate) fn workload_key(
     let mut h = std::collections::hash_map::DefaultHasher::new();
     "auto-workload-v1".hash(&mut h);
     label.hash(&mut h);
-    fn metadata(p: &Path, h: &mut impl Hasher) -> Option<()> {
-        let m = std::fs::metadata(p).ok()?;
+    fn metadata(m: &std::fs::Metadata, h: &mut impl Hasher) {
         (
             m.dev(),
             m.ino(),
@@ -117,9 +125,8 @@ pub(crate) fn workload_key(
             m.ctime_nsec(),
         )
             .hash(h);
-        Some(())
     }
-    metadata(&exe, &mut h)?;
+    metadata(&std::fs::metadata(&exe).ok()?, &mut h);
     // Ignore nonexistent paths (usually output targets). Limit filesystem
     // work and skip plain words/options. A label must distinguish settings.
     for a in argv.iter().skip(1).take(128) {
@@ -130,7 +137,7 @@ pub(crate) fn workload_key(
             && let Ok(m) = std::fs::metadata(resolve(&p))
             && m.is_file()
         {
-            metadata(&resolve(&p), &mut h)?;
+            metadata(&m, &mut h);
         }
     }
     Some(format!("auto-{:016x}", h.finish()))
@@ -161,7 +168,12 @@ impl Policy {
         if !self.automatic.contains_key(key) && self.automatic.len() >= 1024 {
             return Some("learning_capacity");
         }
+        if trial_reservation_mib(peak) > self.memory_budget_mib {
+            self.automatic.remove(key);
+            return Some("unfunded");
+        }
         let e = self.automatic.entry(key.into()).or_default();
+        e.rate_model = 1;
         e.label = label.into();
         e.peak_bytes = e.peak_bytes.max(peak);
         e.solo_ms = e.solo_ms.max(duration);
@@ -173,9 +185,7 @@ impl Policy {
         if e.clean_solos < 2 {
             return Some("observing");
         }
-        if reservation > self.memory_budget_mib {
-            return Some("unfunded");
-        }
+
         self.profiles.insert(
             key.into(),
             Profile {
@@ -193,6 +203,48 @@ impl Policy {
 }
 
 impl Policy {
+    /// Collect non-overlapping sets of n completed requests, with each
+    /// request observing mean occupancy of at least 90% of peak n.
+    /// Estimate steady-state throughput as n / mean service time, not
+    /// a synchronized batch makespan. Never delay admission to measure it.
+    pub(crate) fn observe_auto_service(
+        &mut self,
+        key: &str,
+        n: usize,
+        ms: u64,
+        clean: bool,
+        gpu_pct: Option<u64>,
+    ) -> Option<ScaleEvent> {
+        if self.drain_after_risk
+            || self.checkpoint_error
+            || self.recovery.contains_key(key)
+            || n == 0
+            || n > self.profiles.get(key)?.max_cohort_jobs?
+        {
+            return None;
+        }
+        let gpu_pct = gpu_pct?;
+        let e = self.automatic.get_mut(key)?;
+        if e.rate_model != 1 {
+            e.bands.clear();
+            e.pending.clear();
+            e.rate_model = 1;
+        }
+        let k = (band(gpu_pct), n);
+        if !clean || ms == 0 {
+            e.pending.remove(&k);
+            return None;
+        }
+        let row = e.pending.entry(k).or_default();
+        row.0 += 1;
+        row.1 = row.1.saturating_add(ms);
+        if row.0 < n {
+            return None;
+        }
+        let mean = row.1.div_ceil(row.0 as u64);
+        e.pending.remove(&k);
+        self.observe_auto_cohort(key, n, mean, true, Some(gpu_pct))
+    }
     /// Explore one additional slot at a time, using actual completed work.
     /// A slower larger wave retreats to the best observed smaller wave.
     pub(crate) fn observe_auto_cohort(
@@ -222,6 +274,7 @@ impl Policy {
                 gpu_band,
                 concurrency: n,
                 wall_ms: wall,
+                rolling_service: true,
                 samples: 0,
                 jobs_per_second: None,
                 reference_concurrency: None,
@@ -272,28 +325,25 @@ impl Policy {
                     reason = "expand_probe";
                 }
             } else {
-                // The current load band may never see a smaller wave
-                // under sustained demand. Calibrate it without requiring
-                // the operator to submit separate solo experiments.
-                next = n - 1;
-                b.walls.remove(&next);
-                reason = "reference_probe";
+                // The reference is missing, not evidence of regression.
+                // A bounded next-slot trial gives an adjacent comparison
+                // without deliberately reducing utilization for calibration.
+                if funded(n + 1) {
+                    b.walls.remove(&(n + 1));
+                    next = n + 1;
+                    reason = "expand_without_reference";
+                } else {
+                    reason = "budget_or_slot_limit";
+                }
             }
         }
-        // A measured plateau or exhausted budget does not turn every future
-        // request into a wave barrier. Recheck after useful rolling work.
-        e.probe_cooldown = match reason {
-            "budget_or_slot_limit" => 16,
-            "plateau_hold" => 8,
-            "collecting" if b.walls[&n].len() == 3 && rate.is_none() => 8,
-            _ => 0,
-        };
         p.max_cohort_jobs = Some(next);
         Some(ScaleEvent {
             reason: reason.into(),
             gpu_band,
             concurrency: n,
             wall_ms: wall,
+            rolling_service: true,
             samples: b.walls[&n].len(),
             jobs_per_second: rate,
             reference_concurrency: best.map(|v| v.0),
@@ -399,16 +449,44 @@ mod tests {
     }
 
     #[test]
-    fn unmatched_or_unstable_context_does_not_expand() {
+    fn unfunded_observation_does_not_poison_future_discovery() {
+        let mut p = policy();
+        assert_eq!(
+            p.discover(
+                "auto-new",
+                "new",
+                true,
+                Some(2 * 1024 * 1048576),
+                Some(1000),
+                Some(10)
+            ),
+            Some("unfunded")
+        );
+        assert!(!p.automatic.contains_key("auto-new"));
+        for reason in ["observing", "parallel_trial_ready"] {
+            assert_eq!(
+                p.discover(
+                    "auto-new",
+                    "new",
+                    true,
+                    Some(32 * 1048576),
+                    Some(1000),
+                    Some(10)
+                ),
+                Some(reason)
+            );
+        }
+        assert_eq!(p.profiles["auto-new"].peak_mib, 128);
+    }
+
+    #[test]
+    fn missing_reference_allows_one_probe_but_unstable_data_does_not() {
         let mut p = policy();
         for _ in 0..3 {
             p.observe_auto_cohort("auto-test", 2, 1100, true, Some(70));
         }
-        assert_eq!(p.profiles["auto-test"].max_cohort_jobs, Some(1));
-        for _ in 0..2 {
-            p.observe_auto_cohort("auto-test", 1, 1000, true, Some(70));
-        }
-        assert_eq!(p.profiles["auto-test"].max_cohort_jobs, Some(2));
+        assert_eq!(p.profiles["auto-test"].max_cohort_jobs, Some(3));
+        let mut p = policy();
         for wall in [1000, 1000, 3000] {
             p.observe_auto_cohort("auto-test", 2, wall, true, Some(10));
         }
