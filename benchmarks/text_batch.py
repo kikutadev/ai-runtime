@@ -64,7 +64,9 @@ def main():
         headroom = (pre["memory_free_bytes"] // mib
                     + min(pre["memory_inactive_bytes"], pre["memory_file_backed_bytes"])
                     // mib * policy["cache_credit_pct"] // 100)
-        required = policy["reserve_free_mib"] + (len(PROMPTS) * 1536 if mode == "parallel" else 1536)
+        # The queue may hold more work than fits at once. The broker
+        # applies the actual reservation and pressure constraints.
+        required = policy["reserve_free_mib"] + 1536
         if pre["memory_pressure_raw"] != 1 or headroom < required:
             return f"insufficient_headroom:{headroom}/{required}"
         old = {j["id"] for j in cli("jobs")}
