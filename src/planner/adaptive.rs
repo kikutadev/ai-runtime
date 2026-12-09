@@ -58,6 +58,7 @@ pub(crate) struct RecoveryCohort {
     shortest_ms: u64,
     clean: bool,
     isolated: bool,
+    homogeneous: bool,
     initial_gpu_pct: Option<u64>,
     pub(crate) auto_event: Option<super::ScaleEvent>,
 }
@@ -93,16 +94,40 @@ impl RecoveryCohort {
                 shortest_ms: u64::MAX,
                 clean: true,
                 isolated: class.is_some(),
+                homogeneous: class.is_some(),
                 initial_gpu_pct: None,
                 auto_event: None,
             };
         } else {
             self.count = self.count.saturating_add(1);
             self.last = Some(now);
+            self.homogeneous &= self.class.as_deref() == class;
             self.isolated &=
                 self.finished == 0 && self.count <= 8 && self.class.as_deref() == class;
         }
     }
+    /// Under a continuous queue, finish a bounded observation wave instead
+    /// of invalidating every measurement by immediately replacing a member.
+    /// A different-class head is never held just for an observation.
+    pub(crate) fn probe_boundary(&self, policy: &Policy, candidate: Option<&str>) -> bool {
+        let Some(class) = candidate.filter(|c| self.class.as_deref() == Some(*c)) else {
+            return false;
+        };
+        let Some(e) = policy.automatic.get(class) else {
+            return false;
+        };
+        let Some(cap) = policy.profiles.get(class).and_then(|p| p.max_cohort_jobs) else {
+            return false;
+        };
+        self.homogeneous
+            && self.finished > 0
+            && self.finished < self.count
+            && self.count >= cap
+            && cap > 1
+            && e.probe_cooldown == 0
+            && !policy.recovery.contains_key(class)
+    }
+
     pub(crate) fn finish(
         &mut self,
         policy: &mut Policy,
@@ -115,6 +140,14 @@ impl RecoveryCohort {
             return None;
         }
         self.finished += 1;
+        if self.homogeneous
+            && let Some(e) = self
+                .class
+                .as_deref()
+                .and_then(|c| policy.automatic.get_mut(c))
+        {
+            e.probe_cooldown = e.probe_cooldown.saturating_sub(1);
+        }
         if initial_gpu_pct.is_some() {
             self.initial_gpu_pct = initial_gpu_pct;
         }
@@ -506,6 +539,7 @@ impl Policy {
             && let Some(e) = class.and_then(|c| self.automatic.get_mut(c))
         {
             e.bands.clear();
+            e.probe_cooldown = 0;
         }
         let profile = class.and_then(|c| self.profiles.get_mut(c));
         let mut event = MemoryAdaptation {
@@ -691,6 +725,34 @@ mod tests {
         );
         assert_eq!(p.recovery["a"].clean_cohorts, 0);
     }
+    #[test]
+    fn backlog_probe_drains_only_homogeneous_waves_when_due() {
+        let mut p:Policy=serde_json::from_value(serde_json::json!({"admission":"memory_first","adaptive_memory":true,"max_gpu_jobs":4,"memory_budget_mib":1024})).unwrap();
+        for _ in 0..2 {
+            p.discover(
+                "auto-a",
+                "a",
+                true,
+                Some(32 * 1048576),
+                Some(1000),
+                Some(10),
+            );
+        }
+        let mut c = RecoveryCohort::default();
+        let now = Instant::now();
+        c.start(Some("auto-a"), now);
+        c.start(Some("auto-a"), now);
+        assert!(!c.probe_boundary(&p, Some("auto-a")));
+        c.finish(&mut p, true, Some(2), Some(1000), Some(10));
+        assert!(c.probe_boundary(&p, Some("auto-a")));
+        assert!(!c.probe_boundary(&p, Some("other")));
+        p.automatic.get_mut("auto-a").unwrap().probe_cooldown = 8;
+        assert!(!c.probe_boundary(&p, Some("auto-a")));
+        c.start(Some("other"), now);
+        p.automatic.get_mut("auto-a").unwrap().probe_cooldown = 0;
+        assert!(!c.probe_boundary(&p, Some("auto-a")));
+    }
+
     #[test]
     fn launch_reservation_excess_is_not_hidden_by_a_siblings_correction() {
         let mut p:Policy=serde_json::from_value(serde_json::json!({

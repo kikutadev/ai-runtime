@@ -1606,3 +1606,64 @@ fn automatic_learning_without_profiles_survives_restart_and_engine_change() {
     assert_eq!(r["broker_evidence"]["automatic_learning"], "observing");
     b.shutdown();
 }
+
+#[test]
+fn automatic_probe_can_measure_a_continuously_backlogged_queue() {
+    let mut b = Broker::new(Some(
+        json!({"admission":"memory_first","adaptive_memory":true,
+        "max_gpu_jobs":4,"memory_budget_mib":1024,"reserve_free_mib":0,"cache_credit_pct":25}),
+    ));
+    let m = b.get(&["metrics"]);
+    assert_eq!(m["memory_pressure_raw"], 1);
+    let args = ["--record", "auto-backlog", "--", "/bin/sleep", "1.2"];
+    let id = b.submit(&args);
+    let r = b.get(&["wait", &id]);
+    assert_eq!(
+        r["broker_evidence"]["automatic_learning"], "observing",
+        "{r}"
+    );
+    let key = r["broker_evidence"]["automatic_key"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let id = b.submit(&args);
+    let r = b.get(&["wait", &id]);
+    assert_eq!(
+        r["broker_evidence"]["automatic_learning"], "parallel_trial_ready",
+        "{r}"
+    );
+    let ids = (0..10)
+        .map(|i| {
+            b.submit(&[
+                "--record",
+                "auto-backlog",
+                "--",
+                "/bin/sleep",
+                if i % 2 == 0 { "1.0" } else { "1.2" },
+            ])
+        })
+        .collect::<Vec<_>>();
+    let rows = ids
+        .iter()
+        .map(|id| b.get(&["wait", id]))
+        .collect::<Vec<_>>();
+    assert!(
+        rows.iter()
+            .all(|r| r["state"] == "succeeded" && r["class"] == key)
+    );
+    let probes = rows
+        .iter()
+        .filter(|r| !r["broker_evidence"]["automatic_scale"].is_null())
+        .count();
+    assert!(probes >= 3, "{rows:?}");
+    assert!(
+        rows.iter().any(
+            |r| r["broker_evidence"]["queue_reason_us"]["adaptive_probe_boundary"]
+                .as_u64()
+                .unwrap_or(0)
+                > 0
+        ),
+        "{rows:?}"
+    );
+    b.shutdown();
+}

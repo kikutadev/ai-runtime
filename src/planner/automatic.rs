@@ -16,6 +16,8 @@ pub(crate) struct AutoEvidence {
     pub solo_ms: u64,
     #[serde(default)]
     pub bands: BTreeMap<u8, ScaleBand>,
+    #[serde(skip)]
+    pub(super) probe_cooldown: u8,
 }
 
 // Bounded rolling observations of completed, independent homogeneous waves.
@@ -278,6 +280,14 @@ impl Policy {
                 reason = "reference_probe";
             }
         }
+        // A measured plateau or exhausted budget does not turn every future
+        // request into a wave barrier. Recheck after useful rolling work.
+        e.probe_cooldown = match reason {
+            "budget_or_slot_limit" => 16,
+            "plateau_hold" => 8,
+            "collecting" if b.walls[&n].len() == 3 && rate.is_none() => 8,
+            _ => 0,
+        };
         p.max_cohort_jobs = Some(next);
         Some(ScaleEvent {
             reason: reason.into(),
@@ -345,6 +355,49 @@ mod tests {
         }
         assert_eq!(p.profiles["auto-test"].max_cohort_jobs, Some(6));
     }
+    #[test]
+    fn expanded_limit_and_observations_survive_checkpoint() {
+        let root = std::env::temp_dir().join(format!("air-auto-scale-{}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        struct Cleanup(std::path::PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(root.clone());
+        let file = root.join("policy.json");
+        std::fs::write(&file,r#"{"admission":"memory_first","adaptive_memory":true,"max_gpu_jobs":6,"memory_budget_mib":1024}"#).unwrap();
+        let mut p = Policy::load_for_broker(&file, &root).unwrap();
+        for _ in 0..2 {
+            p.discover(
+                "auto-test",
+                "test",
+                true,
+                Some(32 * 1048576),
+                Some(1000),
+                Some(10),
+            );
+        }
+        for n in 2..=3 {
+            for _ in 0..3 {
+                p.observe_auto_cohort("auto-test", n, 1100, true, Some(10));
+            }
+        }
+        p.save_checkpoint().unwrap();
+        let mut p = Policy::load_for_broker(&file, &root).unwrap();
+        assert_eq!(p.profiles["auto-test"].max_cohort_jobs, Some(4));
+        assert_eq!(p.automatic["auto-test"].bands[&0].walls[&3], vec![1100; 3]);
+        for _ in 0..3 {
+            p.observe_auto_cohort("auto-test", 4, 3000, true, Some(10));
+        }
+        assert_eq!(p.profiles["auto-test"].max_cohort_jobs, Some(3));
+        p.save_checkpoint().unwrap();
+        let p = Policy::load_for_broker(&file, &root).unwrap();
+        assert_eq!(p.profiles["auto-test"].max_cohort_jobs, Some(3));
+        assert_eq!(p.automatic["auto-test"].bands[&0].retry_at, Some(4));
+    }
+
     #[test]
     fn unmatched_or_unstable_context_does_not_expand() {
         let mut p = policy();

@@ -1048,6 +1048,12 @@ fn serve(dir: &Path, policy_path: Option<&Path>) -> io::Result<()> {
                             mark_waiting(&mut jobs, resource, id, "parallel_overrun", true);
                             break;
                         }
+                        if policy.is_some_and(|p| {
+                            recovery_cohort.probe_boundary(p, jobs[&id].class.as_deref())
+                        }) {
+                            mark_waiting(&mut jobs, resource, id, "adaptive_probe_boundary", false);
+                            break;
+                        }
                         let running_classes: Option<Vec<&str>> = jobs
                             .values()
                             .filter(|j| j.resource == Resource::Gpu && j.child.is_some())
