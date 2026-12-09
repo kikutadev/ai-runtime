@@ -3849,7 +3849,7 @@
   "weight_payload_model": {
     "text_layer_bytes": 201861632,
     "layers": 36,
-    "final_norm_and_connector_bytes": 262289408,
+    "final_norm_and_connector_bytes": 262312960,
     "total_shared_weight_payload_bytes_per_forward_excluding_embeddings": 7529331712,
     "four_separate_forwards_payload_bytes": 30117326848,
     "one_packed_forward_payload_bytes": 7529331712,
