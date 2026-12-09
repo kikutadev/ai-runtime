@@ -18,6 +18,34 @@ impl ContextEvidence {
             self.recent.remove(0);
         }
     }
+    pub(super) fn counts(&self) -> (usize, usize) {
+        (
+            self.recent.len(),
+            self.recent.iter().filter(|r| r.2).count(),
+        )
+    }
+    pub(super) fn clean_median(&self) -> Option<u64> {
+        let mut walls = self
+            .recent
+            .iter()
+            .filter(|r| r.2)
+            .map(|r| r.1)
+            .collect::<Vec<_>>();
+        median_optional(&mut walls)
+    }
+    pub(super) fn stable_median(&self) -> Option<u64> {
+        let mut walls = self
+            .recent
+            .iter()
+            .filter(|r| r.2)
+            .map(|r| r.1)
+            .collect::<Vec<_>>();
+        if walls.len() < 3 || walls.len() != self.recent.len() {
+            return None;
+        }
+        let median = median_optional(&mut walls)?;
+        (walls[0] > 0 && walls.last().copied()? as f64 <= walls[0] as f64 * 1.25).then_some(median)
+    }
 }
 #[derive(Serialize)]
 pub(super) struct ContextReport {

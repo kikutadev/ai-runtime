@@ -775,6 +775,11 @@ fn interference_uses_isolated_pairs_and_matched_solo_baselines() {
     assert_eq!(evidence["other_cohorts"], 1);
     let pair = &evidence["pairs"][0];
     assert_eq!(pair["labels"], serde_json::json!(["a", "b"]));
+    let mixed = &evidence["recent_mixed_cohorts"][0];
+    assert_eq!(mixed["members"][0]["label"], "a");
+    assert_eq!(mixed["members"][1]["label"], "b");
+    assert_eq!(mixed["recent_cohorts"], 3);
+    assert!(mixed["observed_speedup"].is_null());
     assert_eq!(pair["pair_runs"], 3);
     assert_eq!(pair["clean_pair_runs"], 3);
     assert_eq!(pair["clean_solo_runs"], serde_json::json!([3, 3]));

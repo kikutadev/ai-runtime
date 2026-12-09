@@ -136,6 +136,39 @@ struct HomogeneousReport {
     throughput_ratio_vs_best_smaller: Option<f64>,
 }
 
+// Per-member read and cache context is retained, including repeated members.
+#[derive(Clone, Eq, PartialEq, Ord, PartialOrd, Serialize)]
+struct MixedMember {
+    label: String,
+    workload_key: Option<String>,
+    sampled_read_band: u8,
+    start_cache_decile: Option<u8>,
+}
+impl From<&Run> for MixedMember {
+    fn from(r: &Run) -> Self {
+        Self {
+            label: r.workload.label.clone(),
+            workload_key: r.workload.key.clone(),
+            sampled_read_band: r.read_band,
+            start_cache_decile: r.cache_decile,
+        }
+    }
+}
+#[derive(Serialize)]
+struct MixedReport {
+    members: Vec<MixedMember>,
+    runtime_version: String,
+    runtime_revision: String,
+    start_gpu_band: &'static str,
+    recent_cohorts: usize,
+    clean_cohorts: usize,
+    median_clean_wall_ms: Option<u64>,
+    matched_serial_ms: Option<u64>,
+    observed_speedup: Option<f64>,
+}
+type MixedSoloKey = (Revision, u8, MixedMember);
+type MixedKey = (Revision, u8, Vec<MixedMember>);
+
 #[derive(Default, Serialize)]
 pub(super) struct Report {
     rejected_records: u64,
@@ -145,6 +178,7 @@ pub(super) struct Report {
     staggered_pairs: Vec<StaggeredReport>,
     homogeneous_cohorts: Vec<HomogeneousReport>,
     recent_contextual_cohorts: Vec<ContextReport>,
+    recent_mixed_cohorts: Vec<MixedReport>,
 }
 
 fn band(r: &Record) -> u8 {
@@ -260,6 +294,8 @@ impl Interference {
         let mut staggered = BTreeMap::<PairKey, StaggeredEvidence>::new();
         let mut homogeneous = BTreeMap::<(SoloKey, usize), CohortEvidence>::new();
         let mut contexts = BTreeMap::<ContextKey, ContextEvidence>::new();
+        let mut mixed = BTreeMap::<MixedKey, ContextEvidence>::new();
+        let mut mixed_solos = BTreeMap::<MixedSoloKey, ContextEvidence>::new();
         for ((_, _, revision), mut runs) in self.sessions {
             runs.sort_unstable_by_key(|r| (r.start, r.end));
             let mut i = 0;
@@ -280,16 +316,33 @@ impl Interference {
                 let start_gap = cohort[n - 1].start - first.start;
                 let shortest = cohort.iter().map(|r| r.duration).min().unwrap();
                 let full_overlap = cohort.iter().all(|r| r.end > cohort[n - 1].start);
-                let same_class = (1..=8).contains(&n)
-                    && valid_label(&first.workload.label)
-                    && first.workload.label != "unclassified"
+                let independent = (1..=8).contains(&n)
+                    && cohort.iter().all(|r| {
+                        valid_label(&r.workload.label) && r.workload.label != "unclassified"
+                    })
                     && end != u64::MAX
                     && full_overlap
                     && start_gap <= 100
                     && start_gap <= shortest / 10
-                    && cohort
-                        .iter()
-                        .all(|r| r.workload == first.workload && r.peak == Some(n));
+                    && cohort.iter().all(|r| r.peak == Some(n));
+                let same_class = independent && cohort.iter().all(|r| r.workload == first.workload);
+                if independent && n == 1 {
+                    mixed_solos
+                        .entry((revision.clone(), first.band, MixedMember::from(first)))
+                        .or_default()
+                        .add(end, first.duration, first.baseline_clean);
+                } else if independent && !same_class {
+                    let mut members = cohort.iter().map(MixedMember::from).collect::<Vec<_>>();
+                    members.sort_unstable();
+                    mixed
+                        .entry((revision.clone(), first.band, members))
+                        .or_default()
+                        .add(
+                            end,
+                            end - first.start,
+                            cohort.iter().all(|r| r.baseline_clean),
+                        );
+                }
                 if same_class {
                     let e = homogeneous
                         .entry(((revision.clone(), first.workload.clone(), first.band), n))
@@ -519,6 +572,37 @@ impl Interference {
                 observed_jobs_per_second: rate,
                 best_smaller_concurrency: baseline.map(|(n, _)| n),
                 throughput_ratio_vs_best_smaller: ratio,
+            });
+        }
+        for (((version, revision), band, members), e) in mixed {
+            let (recent, clean) = e.counts();
+            // No extrapolation across identity, runtime revision, read
+            // context or external GPU load. Missing read evidence is not a
+            // performance reference. Cache probe absence stays explicit.
+            let serial = if band < 3 && members.iter().all(|m| m.sampled_read_band < 3) {
+                members.iter().try_fold(0u64, |sum, m| {
+                    sum.checked_add(
+                        mixed_solos
+                            .get(&((version.clone(), revision.clone()), band, m.clone()))?
+                            .stable_median()?,
+                    )
+                })
+            } else {
+                None
+            };
+            let ratio = serial
+                .zip(e.stable_median())
+                .map(|(s, w)| s as f64 / w as f64);
+            report.recent_mixed_cohorts.push(MixedReport {
+                members,
+                runtime_version: version,
+                runtime_revision: revision,
+                start_gpu_band: band_name(band),
+                recent_cohorts: recent,
+                clean_cohorts: clean,
+                median_clean_wall_ms: e.clean_median(),
+                matched_serial_ms: serial,
+                observed_speedup: ratio,
             });
         }
         report.recent_contextual_cohorts = contextual_reports(contexts);
