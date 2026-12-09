@@ -19,7 +19,7 @@ SchedulingJob は順位・クラス・時刻・backfill履歴だけを借用し�
 
 ## 設定・完了・実行経路の境界
 
-PolicyConfig はオペレーターの設定を保持し、学習は LearningState の有効profile・回復状態を更新する。非適応policyではprofileを複製しない。AdmissionPolicy は設定・有効profileの借用だけを持ち、学習状態やcheckpointを操作できない。checkpointは設定との一致を検証し、従来のschema 1を維持する。
+PolicyConfig はオペレーターの設定を保持し、学習は LearningState の有効profile・回復状態を更新する。設定profileは適応policyでも通常は借用し、補正が必要になったprofileと自動発見profileのみLearningStateが所有する。AdmissionPolicy は設定・有効profileの借用だけを持ち、学習状態やcheckpointを操作できない。checkpointは設定との一致を検証し、従来のschema 1を維持する。
 
 Recorder は観測・完了記録を担当し、CompletionObservation を作成する。Policy の完了判断は固定された時刻と観測を入力に更新を返し、書込みは別メソッドで行う。保存失敗による追加受付停止と、子回収→制御更新→履歴保存の順序は維持する。原子的なJSON永続化は storage に集約した。
 
