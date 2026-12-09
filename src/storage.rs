@@ -26,16 +26,40 @@ pub(crate) fn read_json<T: serde::de::DeserializeOwned>(
     Ok(serde_json::from_slice(&bytes)?)
 }
 
+// Bound the serialized buffer while encoding, not after allocating a
+// potentially oversized JSON document. The newline counts toward the limit.
+pub(crate) fn encode_json(record: &impl Serialize, limit: usize) -> io::Result<Vec<u8>> {
+    struct Bounded {
+        bytes: Vec<u8>,
+        limit: usize,
+    }
+    impl Write for Bounded {
+        fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+            if data.len() > self.limit.saturating_sub(self.bytes.len()) {
+                return Err(io::Error::other("JSON too large"));
+            }
+            self.bytes.extend_from_slice(data);
+            Ok(data.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut out = Bounded {
+        bytes: Vec::new(),
+        limit,
+    };
+    serde_json::to_writer(&mut out, record)?;
+    out.write_all(b"\n")?;
+    Ok(out.bytes)
+}
+
 pub(crate) fn persist_json(path: &Path, record: &impl Serialize, limit: usize) -> io::Result<()> {
     // Private sibling temp + atomic rename for every state transition.
     // One writer at a time per record; the sampler joins before final write.
     // serde_json::to_writer emits many tiny writes. Serialize once, before
     // opening the file, then write the complete record in one operation.
-    let mut bytes = serde_json::to_vec(record)?;
-    bytes.push(b'\n');
-    if bytes.len() > limit {
-        return Err(io::Error::other("state JSON too large"));
-    }
+    let bytes = encode_json(record, limit)?;
     // A crash may leave the previous writer's temporary file. Use a
     // process/sequence-specific sibling rather than blocking future writes.
     static WRITE_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -63,6 +87,27 @@ pub(crate) fn persist_json(path: &Path, record: &impl Serialize, limit: usize) -
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn bounded_encoding_stops_during_serialization() {
+        use serde::ser::SerializeSeq;
+        use std::cell::Cell;
+        struct Many<'a>(&'a Cell<usize>);
+        impl Serialize for Many<'_> {
+            fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+                let mut seq = s.serialize_seq(None)?;
+                for _ in 0..10000 {
+                    self.0.set(self.0.get() + 1);
+                    seq.serialize_element("0123456789")?;
+                }
+                seq.end()
+            }
+        }
+        let calls = Cell::new(0);
+        assert!(encode_json(&Many(&calls), 64).is_err());
+        assert!(calls.get() < 10);
+        assert_eq!(encode_json(&123, 4).unwrap(), b"123\n");
+        assert!(encode_json(&123, 3).is_err());
+    }
     #[test]
     fn bounded_json_read_rejects_trailing_bytes_beyond_limit() {
         let valid = b"1234";

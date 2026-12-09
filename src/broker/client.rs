@@ -156,9 +156,9 @@ pub(crate) fn command(action: &str, args: Vec<std::ffi::OsString>) -> io::Result
 
 // The synchronous client preserves caller environment and exit status,
 // and follows the private logs while waiting for completion.
-static DISPATCH_SIGNAL: AtomicI32 = AtomicI32::new(0);
+static RUN_SIGNAL: AtomicI32 = AtomicI32::new(0);
 extern "C" fn run_signal(sig: i32) {
-    DISPATCH_SIGNAL.store(sig, Ordering::Relaxed);
+    RUN_SIGNAL.store(sig, Ordering::Relaxed);
 }
 fn terminal_row(row: &Value) -> bool {
     matches!(
@@ -218,7 +218,7 @@ fn run(request: Request) -> io::Result<u8> {
         // Poll only this local FD so signals can still request cancellation.
         // The broker's wait capacity is bounded; retain a polling fallback
         // for saturation without ever resubmitting the command.
-        let stream = request_stream(&Request::Wait { id })?;
+        let mut stream = Some(request_stream(&Request::Wait { id })?);
         loop {
             if output_error.is_none() {
                 output_error = stdout
@@ -226,58 +226,43 @@ fn run(request: Request) -> io::Result<u8> {
                     .and_then(|_| stderr.drain(&mut io::stderr().lock(), false, false))
                     .err();
             }
-            if !cancelled
-                && (DISPATCH_SIGNAL.load(Ordering::Relaxed) != 0 || output_error.is_some())
-            {
+            if !cancelled && (RUN_SIGNAL.load(Ordering::Relaxed) != 0 || output_error.is_some()) {
                 client(Request::Cancel { id })?;
                 cancelled = true;
             }
-            let mut fd = libc::pollfd {
-                fd: stream.as_raw_fd(),
-                events: libc::POLLIN,
-                revents: 0,
-            };
-            let ready = unsafe { libc::poll(&mut fd, 1, 200) };
-            if ready < 0 {
-                let e = io::Error::last_os_error();
-                if e.kind() == io::ErrorKind::Interrupted {
+            if let Some(wait) = &stream {
+                let mut fd = libc::pollfd {
+                    fd: wait.as_raw_fd(),
+                    events: libc::POLLIN,
+                    revents: 0,
+                };
+                let ready = unsafe { libc::poll(&mut fd, 1, 200) };
+                if ready < 0 {
+                    let e = io::Error::last_os_error();
+                    if e.kind() == io::ErrorKind::Interrupted {
+                        continue;
+                    }
+                    return Err(io::Error::other(format!("run poll: {e}")));
+                }
+                if ready == 0 {
                     continue;
                 }
-                return Err(io::Error::other(format!("run poll: {e}")));
-            }
-            if ready == 0 {
-                continue;
-            }
-            match response(&stream) {
-                Ok(result) => {
-                    row = result;
-                    break;
-                }
-                Err(e) if e.to_string() == "too many outstanding waits" => {
-                    drop(stream);
-                    loop {
-                        if output_error.is_none() {
-                            output_error = stdout
-                                .drain(&mut io::stdout().lock(), false, false)
-                                .and_then(|_| stderr.drain(&mut io::stderr().lock(), false, false))
-                                .err();
-                        }
-                        if !cancelled
-                            && (DISPATCH_SIGNAL.load(Ordering::Relaxed) != 0
-                                || output_error.is_some())
-                        {
-                            client(Request::Cancel { id })?;
-                            cancelled = true;
-                        }
-                        row = client(Request::Job { id })?;
-                        if terminal_row(&row) {
-                            break;
-                        }
-                        std::thread::sleep(Duration::from_millis(200));
+                match response(wait) {
+                    Ok(result) => {
+                        row = result;
+                        break;
                     }
+                    Err(e) if e.to_string() == "too many outstanding waits" => {
+                        stream = None;
+                    }
+                    Err(e) => return Err(e),
+                }
+            } else {
+                row = client(Request::Job { id })?;
+                if terminal_row(&row) {
                     break;
                 }
-                Err(e) => return Err(e),
+                std::thread::sleep(Duration::from_millis(200));
             }
         }
     }

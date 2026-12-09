@@ -815,14 +815,27 @@ fn run_signal_cancels_managed_job() {
 
 #[test]
 fn run_uses_one_completion_wait() {
+    run_completion_protocol(false);
+}
+
+#[test]
+fn run_falls_back_to_job_query_without_resubmitting() {
+    run_completion_protocol(true);
+}
+
+fn run_completion_protocol(saturated: bool) {
     use std::io::{BufRead, BufReader, Write};
     use std::os::unix::net::UnixListener;
-    let dir = PathBuf::from(format!("/tmp/air-run-wait-{}", std::process::id()));
+    let dir = PathBuf::from(format!(
+        "/tmp/air-run-wait-{}-{}",
+        std::process::id(),
+        saturated
+    ));
     fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
     let listener = UnixListener::bind(dir.join("broker.sock")).unwrap();
     let worker = std::thread::spawn(move || {
         let mut ops = Vec::new();
-        for i in 0..2 {
+        for i in 0..if saturated { 3 } else { 2 } {
             let (mut stream, _) = listener.accept().unwrap();
             stream
                 .set_read_timeout(Some(Duration::from_secs(2)))
@@ -833,6 +846,15 @@ fn run_uses_one_completion_wait() {
             ops.push(request["op"].as_str().unwrap().to_owned());
             if i == 1 {
                 std::thread::sleep(Duration::from_millis(350));
+                if saturated {
+                    writeln!(
+                        stream,
+                        "{}",
+                        json!({"ok":false,"error":"too many outstanding waits"})
+                    )
+                    .unwrap();
+                    continue;
+                }
             }
             let row = json!({"ok":true,"result":{"id":1,
                 "state":if i == 0 {"running"} else {"succeeded"},
@@ -848,7 +870,14 @@ fn run_uses_one_completion_wait() {
     let ops = worker.join().unwrap();
     fs::remove_dir_all(&dir).unwrap();
     assert!(out.status.success(), "{:?}", out);
-    assert_eq!(ops, ["submit", "wait"]);
+    assert_eq!(
+        ops,
+        if saturated {
+            vec!["submit", "wait", "job"]
+        } else {
+            vec!["submit", "wait"]
+        }
+    );
 }
 
 #[test]

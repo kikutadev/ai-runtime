@@ -312,11 +312,7 @@ fn read_band(r: &Record) -> u8 {
     {
         return 3;
     }
-    match w.disk_read_bytes {
-        0 => 0,
-        1..=67_108_863 => 1,
-        _ => 2,
-    }
+    crate::statistics::read_band(w.disk_read_bytes)
 }
 
 fn exceeds_reservation(peak_bytes: u64, declared_mib: u64) -> bool {
@@ -577,9 +573,6 @@ impl Recorder {
             .as_ref()
             .and_then(TreeEvidence::observed_peak_bytes)
             .is_some_and(|peak| exceeds_reservation(peak, declared_mib))
-    }
-    pub(crate) fn label(&self) -> &str {
-        &self.record.label
     }
     pub(crate) fn set_broker_evidence(&mut self, evidence: BrokerEvidence) {
         self.record.broker_evidence = Some(evidence);

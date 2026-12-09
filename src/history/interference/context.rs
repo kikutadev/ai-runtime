@@ -43,8 +43,7 @@ impl ContextEvidence {
         if walls.len() < 3 || walls.len() != self.recent.len() {
             return None;
         }
-        let median = median_optional(&mut walls)?;
-        (walls[0] > 0 && walls.last().copied()? as f64 <= walls[0] as f64 * 1.25).then_some(median)
+        crate::statistics::stable_median(&mut walls)
     }
 }
 #[derive(Serialize)]

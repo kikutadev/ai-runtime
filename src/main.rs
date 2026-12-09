@@ -8,6 +8,7 @@ mod history;
 #[cfg(target_os = "macos")]
 mod kernel;
 mod planner;
+mod statistics;
 mod storage;
 mod supervisor;
 use execution::Resource;
@@ -24,7 +25,7 @@ use std::process::{Command, ExitCode};
 const USAGE: &str = "Usage: ai-runtime run [--resource gpu|cpu|cooperative] [--priority 0..9] [--record LABEL] -- COMMAND [ARGS...]\n       ai-runtime direct [--resource gpu|cpu|cooperative] [--try] [--supervise] [--record LABEL] -- COMMAND [ARGS...]\n       ai-runtime --version\n       ai-runtime status\n       ai-runtime history [--since-hours N]\n       ai-runtime serve [--policy PROFILE.json] | jobs | policy | reload | shutdown\n       ai-runtime submit [--resource gpu|cpu|cooperative] [--priority 0..9] [--class CLASS] [--record LABEL] -- COMMAND [ARGS...]\n       ai-runtime job|wait|cancel ID\n       ai-runtime cache FILE [FILE...]\n       ai-runtime metrics [--samples N] [--interval-ms MS]\n\nGPU jobs share one per-user advisory lock; CPU jobs bypass it.\nAI_RUNTIME_STATE_DIR overrides the private state directory.";
 
 enum Action {
-    Run {
+    Direct {
         resource: Resource,
         nonblocking: bool,
         supervise: bool,
@@ -137,7 +138,7 @@ fn parse(args: Vec<OsString>) -> Result<Action, String> {
                         if nonblocking && resource == Resource::Cooperative {
                             return Err("--try is not a stage-level option".into());
                         }
-                        return Ok(Action::Run {
+                        return Ok(Action::Direct {
                             resource,
                             nonblocking,
                             supervise,
@@ -209,7 +210,7 @@ fn execute(action: Action) -> io::Result<u8> {
                 Err(io::Error::other("metrics requires macOS"))
             }
         }
-        Action::Run {
+        Action::Direct {
             resource,
             nonblocking,
             supervise,

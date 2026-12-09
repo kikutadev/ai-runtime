@@ -71,15 +71,14 @@ impl ScaleBand {
         rows.push(wall);
     }
     fn rate(&self, n: usize) -> Option<f64> {
-        let mut rows = self.walls.get(&n)?.clone();
-        if rows.len() < if n == 1 { 2 } else { 3 } {
+        let rows = self.walls.get(&n)?;
+        if rows.len() < if n == 1 { 2 } else { 3 } || rows.len() > 3 {
             return None;
         }
-        rows.sort_unstable();
-        if rows[0] == 0 || rows.last().copied()? as f64 > rows[0] as f64 * 1.25 {
-            return None;
-        }
-        Some(n as f64 * 1000.0 / rows[(rows.len() - 1) / 2].midpoint(rows[rows.len() / 2]) as f64)
+        let mut scratch = [0; 3];
+        let values = &mut scratch[..rows.len()];
+        values.copy_from_slice(rows);
+        Some(n as f64 * 1000.0 / crate::statistics::stable_median(values)? as f64)
     }
     pub(crate) fn valid(&self, max: usize) -> bool {
         self.walls.iter().all(|(n, rows)| {
@@ -232,11 +231,6 @@ impl Policy {
         }
         let context = context?;
         let e = self.learning.automatic.get_mut(key)?;
-        if e.rate_model != 2 {
-            e.bands.clear();
-            e.pending.clear();
-            e.rate_model = 2;
-        }
         let k = (context, n);
         if !clean || ms == 0 {
             e.pending.remove(&k);

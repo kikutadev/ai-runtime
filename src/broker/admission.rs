@@ -239,22 +239,14 @@ pub(super) fn mark_waiting(
 ) {
     let now = Instant::now();
     let blocker = if reason == "unknown_class" {
-        let label = |j: &Job| {
-            j.recorder
-                .as_ref()
-                .map(|r| r.label())
-                .filter(|s| crate::execution::valid_label(s))
-                .unwrap_or("unclassified")
-                .to_owned()
-        };
         Some(
             if let Some(active) = jobs
                 .values()
                 .find(|j| j.resource == Resource::Gpu && j.child.is_some() && j.class.is_none())
             {
-                format!("running:{}", label(active))
+                format!("running:{}", active.label)
             } else {
-                format!("queued:{}", label(&jobs[&head]))
+                format!("queued:{}", jobs[&head].label)
             },
         )
     } else {

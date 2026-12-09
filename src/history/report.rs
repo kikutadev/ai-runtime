@@ -112,11 +112,7 @@ impl WorkSummary {
         }
         if let Some((last, run)) = t.last_work_sample_run_ms.zip(run_ms) {
             self.last_sample_gap_ms.push(run.saturating_sub(last));
-            let band = match w.disk_read_bytes {
-                0 => 0,
-                1..=67_108_863 => 1,
-                _ => 2,
-            };
+            let band = usize::from(crate::statistics::read_band(w.disk_read_bytes));
             self.run_by_read_band[band].push(run);
         }
     }
@@ -228,12 +224,8 @@ struct Summary {
     successful_by_peak_gpu_children_ms: BTreeMap<usize, Vec<u64>>,
 }
 fn quantiles(v: &mut [u64]) -> (Option<u64>, Option<u64>) {
-    v.sort_unstable();
-    if v.is_empty() {
-        return (None, None);
-    }
-    let median = v[(v.len() - 1) / 2].midpoint(v[v.len() / 2]);
-    (Some(median), Some(v[(v.len() * 95).div_ceil(100) - 1]))
+    let median = crate::statistics::median(v);
+    (median, median.map(|_| v[(v.len() * 95).div_ceil(100) - 1]))
 }
 fn distribution(v: &mut [u64]) -> serde_json::Value {
     let (median, p95) = quantiles(v);

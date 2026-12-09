@@ -142,12 +142,7 @@ fn read_frame<T: serde::de::DeserializeOwned>(stream: &UnixStream, limit: u64) -
     serde_json::from_slice(&bytes).map_err(|e| invalid(&e.to_string()))
 }
 fn encode_frame(value: &impl Serialize, limit: u64) -> io::Result<Vec<u8>> {
-    let mut data = serde_json::to_vec(value)?;
-    if data.len() as u64 >= limit {
-        return Err(invalid("frame too large"));
-    }
-    data.push(b'\n');
-    Ok(data)
+    crate::storage::encode_json(value, limit as usize)
 }
 fn send_frame(stream: &mut UnixStream, value: &impl Serialize) -> io::Result<()> {
     stream.write_all(&encode_frame(value, MAX_REQUEST_FRAME)?)

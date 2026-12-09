@@ -191,12 +191,11 @@ fn band(r: &Record) -> u8 {
 }
 
 fn median(values: &mut [u64]) -> u64 {
-    values.sort_unstable();
-    values[(values.len() - 1) / 2].midpoint(values[values.len() / 2])
+    crate::statistics::median(values).expect("nonempty observed cohort")
 }
 
 fn median_optional(values: &mut [u64]) -> Option<u64> {
-    (!values.is_empty()).then(|| median(values))
+    crate::statistics::median(values)
 }
 
 fn band_name(band: u8) -> &'static str {

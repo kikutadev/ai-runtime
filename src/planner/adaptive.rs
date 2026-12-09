@@ -196,20 +196,23 @@ struct LearnedProfile {
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct AutomaticCheckpoint {
-    evidence: super::AutoEvidence,
-    profile: Option<Profile>,
-    recovery: Option<Recovery>,
+struct AutomaticCheckpoint<E = super::AutoEvidence, P = Profile, R = Recovery> {
+    evidence: E,
+    profile: Option<P>,
+    recovery: Option<R>,
 }
 
 #[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct AdaptiveCheckpoint {
+#[serde(
+    deny_unknown_fields,
+    bound(deserialize = "B: Deserialize<'de>, A: Deserialize<'de>")
+)]
+struct AdaptiveCheckpoint<B = serde_json::Value, A = AutomaticCheckpoint> {
     schema: u32,
-    base: serde_json::Value,
+    base: B,
     learned: BTreeMap<String, LearnedProfile>,
     #[serde(default)]
-    automatic: BTreeMap<String, AutomaticCheckpoint>,
+    automatic: BTreeMap<String, A>,
 }
 
 pub(super) struct Checkpoint {
@@ -399,7 +402,7 @@ impl Policy {
             }
             let snapshot = AdaptiveCheckpoint {
                 schema: 1,
-                base: serde_json::to_value(&self.config)?,
+                base: &self.config,
                 learned,
                 automatic: self
                     .learning
@@ -409,9 +412,9 @@ impl Policy {
                         (
                             key.clone(),
                             AutomaticCheckpoint {
-                                evidence: e.clone(),
-                                profile: self.profiles().get(key).cloned(),
-                                recovery: self.learning.recovery.get(key).cloned(),
+                                evidence: e,
+                                profile: self.profiles().get(key),
+                                recovery: self.learning.recovery.get(key),
                             },
                         )
                     })
