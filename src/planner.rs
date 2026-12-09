@@ -120,6 +120,15 @@ pub struct MemoryHeadroom {
     pub swapouts: u64,
 }
 
+/// One admission observation, shared by the head, backfill and diagnostics.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct ReservationSnapshot {
+    pub initial: Option<MemoryHeadroom>,
+    pub current: Option<MemoryHeadroom>,
+    pub allocated_credit_mib: u64,
+    pub released_mib: u64,
+}
+
 /// The reservation gap at a rejected admission, in the policy's units.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub struct MemoryShortfall {
@@ -298,11 +307,14 @@ impl Policy {
     pub fn admission_block(
         &self,
         classes: &[&str],
-        initial: Option<MemoryHeadroom>,
-        current: Option<MemoryHeadroom>,
-        allocated_credit_mib: u64,
-        released_mib: u64,
+        memory: ReservationSnapshot,
     ) -> Option<AdmissionBlock> {
+        let ReservationSnapshot {
+            initial,
+            current,
+            allocated_credit_mib,
+            released_mib,
+        } = memory;
         if classes.is_empty() || classes.len() > self.max_gpu_jobs {
             return Some("slot_limit".into());
         }
@@ -434,8 +446,16 @@ impl Policy {
         current: Option<MemoryHeadroom>,
         credit: u64,
     ) -> Option<&'static str> {
-        self.admission_block(classes, initial, current, credit, 0)
-            .map(|b| b.reason)
+        self.admission_block(
+            classes,
+            ReservationSnapshot {
+                initial,
+                current,
+                allocated_credit_mib: credit,
+                released_mib: 0,
+            },
+        )
+        .map(|b| b.reason)
     }
     /// Repeated identical workloads have comparable work per job. Avoid
     /// a measured extra slot that fails to improve throughput by 5% over
@@ -831,7 +851,14 @@ mod tests {
             Some("swap_growth")
         );
         let blocked = p
-            .admission_block(&["a", "a", "a"], m(4000), m(1100), 0, 0)
+            .admission_block(
+                &["a", "a", "a"],
+                ReservationSnapshot {
+                    initial: m(4000),
+                    current: m(1100),
+                    ..Default::default()
+                },
+            )
             .unwrap();
         assert_eq!(blocked.reason, "outstanding_reservation");
         let gap = blocked.shortfall.unwrap();
@@ -1060,7 +1087,15 @@ mod tests {
         };
         let block = |current, release| {
             policy
-                .admission_block(&["a", "b"], m(4096), m(current), 0, release)
+                .admission_block(
+                    &["a", "b"],
+                    ReservationSnapshot {
+                        initial: m(4096),
+                        current: m(current),
+                        released_mib: release,
+                        ..Default::default()
+                    },
+                )
                 .map(|b| b.reason)
         };
         assert_eq!(block(4096, 0), Some("memory_budget"));
