@@ -91,6 +91,8 @@ def main():
                        "queue_ms": [j["queue_ms"] for j in jobs],
                        "learning": [j["broker_evidence"].get("automatic_learning") for j in jobs],
                        "job_peak_parallel": [j["broker_evidence"].get("peak_gpu_children") for j in jobs],
+                       "queue_reasons_us": [j["broker_evidence"].get("queue_reason_us") for j in jobs],
+                       "declared_peak_mib": [j["broker_evidence"].get("declared_peak_mib") for j in jobs],
                        "peak_single_tree_bytes": max(peaks),
                        "peak_single_metal_bytes": max(allocations),
                        "clean": all(clean(pre, post, r) for r in records),
