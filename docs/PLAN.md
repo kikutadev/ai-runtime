@@ -13,6 +13,8 @@
 
 実装済み: 同一workerで逐次要求を受け付け、終了指示・期限・競合GPU要求・不正報告を既存brokerのwatchdog/reapに統合。常駐中は保守的な排他lease。合成制御4試験（再利用/競合、idle/close/失敗/取消、broker異常終了後lease回収、worker終了後の子孫回収）成功。P-Image実GPU 416×608・1step refinementの2要求で同一PID、応答10.219/8.569秒、競合要求のqueue143ms、worker exit後の受付、追加1要求のidle期限で終了（worker 11.497秒）、3組の画像・latent完全一致、正常圧力・swap/swapout増分なし。Metalピーク879.7MiB、全ホストGPU割当before/resident/afterは競合2680/3075/2674MiB、idle2674/3075/2674MiB（外部割当含む）。各1回であり速度向上・物理メモリの内訳は断定しない。[実測](assets/resident-render.json)。常駐はtokenizer・mapped core・実行器の再利用であり、GPU重み層キャッシュやLLM KV共有は未接続。 本番f9a1cffの正常再起動、既存automatic72・実効profile12を引継ぎ、checkpointエラーなし。新CLI session-open/sendによる本番実GPU2要求、応答10.728/9.563秒、実行20.358秒、初期待機22ms、容量到達で正常終了、対応画像・latent完全一致。[本番受入](assets/resident-production.json)。最終全回帰Rust106件、Python16件、P-Image58件（任意21件未実行）、Clippy/fmt/release成功。
 
+**第3段階: LLMセッション実接続。** 既存session-open/send/closeと要求進捗の契約を使い、llama-serverの実行グループを既存GPU leaseの寿命に従わせる。workerはprivate UNIX socketのみで接続、入力は呼出側のJSONファイル、SSE応答は呼出側のprivate部分ファイルへ逐次記録し、正常完了時のみ最終出力へ確定。brokerに会話内容を保存しない。実Qwen4のsystem prompt・全履歴・tool schema・実tool結果を保持したwarm/cold比較、実測cache_n/prompt_n/TTFT、競合GPU時の回収・終了・残留なしを検証する。モデル内部のKVアルゴリズムは既存エンジンに任せ、汎用HTTPサーバーの二重管理を作らない。単独セッションの実機結果なしに異種同時実行を有効にしない。
+
 ## 実行基盤の整理と公開準備
 
 通常のrun/submitは単一brokerに統合済み。旧独立batch/rolling、offline DP、dispatch別名、未実証の終盤予約減額・固定時間超過停止を削除し、設定・学習・実行・観測・永続化の所有権を分離した。完了結果の最小化、履歴の逐次JSON出力、foregroundの単一監視ループ、子へのlease継承統一も実装済み。採用理由は[ADR 0008](adr/0008-runtime-ownership.md)・[ADR 0009](adr/0009-single-broker.md)、詳細な変更と比較はGit履歴・下記実測索引を参照する。
