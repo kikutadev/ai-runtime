@@ -22,7 +22,7 @@ use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Command, ExitCode};
 
-const USAGE: &str = "Usage: ai-runtime run [--resource gpu|cpu|cooperative] [--priority 0..9] [--record LABEL] -- COMMAND [ARGS...]\n       ai-runtime direct [--resource gpu|cpu|cooperative] [--try] [--supervise] [--record LABEL] -- COMMAND [ARGS...]\n       ai-runtime --version\n       ai-runtime status\n       ai-runtime history [--since-hours N]\n       ai-runtime serve [--policy PROFILE.json] | jobs | policy | reload | shutdown\n       ai-runtime submit [--resource gpu|cpu|cooperative] [--priority 0..9] [--class CLASS] [--record LABEL] -- COMMAND [ARGS...]\n       ai-runtime job|wait|cancel ID\n       ai-runtime cache FILE [FILE...]\n       ai-runtime metrics [--samples N] [--interval-ms MS]\n\nGPU jobs share one per-user advisory lock; CPU jobs bypass it.\nAI_RUNTIME_STATE_DIR overrides the private state directory.";
+const USAGE: &str = "Usage: ai-runtime run [--resource gpu|cpu|cooperative] [--priority 0..9] [--record LABEL] -- COMMAND [ARGS...]\n       ai-runtime direct [--resource gpu|cpu|cooperative] [--try] [--supervise] [--record LABEL] -- COMMAND [ARGS...]\n       ai-runtime --version\n       ai-runtime status\n       ai-runtime history [--since-hours N]\n       ai-runtime serve [--policy PROFILE.json] | jobs | policy | reload | shutdown\n       ai-runtime submit [--resource gpu|cpu|cooperative] [--priority 0..9] [--class CLASS] [--record LABEL] -- COMMAND [ARGS...]\n       ai-runtime job|wait|cancel ID\n       ai-runtime session-open --record LABEL --input FILE [--count N] [--idle-ms MS] -- WORKER [ARGS...]\n       ai-runtime session-send ID FILE | session-close ID\n       ai-runtime cache FILE [FILE...]\n       ai-runtime metrics [--samples N] [--interval-ms MS]\n\nGPU jobs share one per-user advisory lock; CPU jobs bypass it.\nAI_RUNTIME_STATE_DIR overrides the private state directory.";
 
 enum Action {
     Direct {
@@ -341,7 +341,7 @@ fn main() -> ExitCode {
     #[cfg(target_os = "macos")]
     if let Some(
         action @ ("serve" | "submit" | "run" | "jobs" | "job" | "wait" | "cancel" | "policy"
-        | "reload" | "shutdown"),
+        | "reload" | "shutdown" | "session-open" | "session-send" | "session-close"),
     ) = args.first().and_then(|s| s.to_str())
     {
         return match broker::command(action, args[1..].to_vec()) {

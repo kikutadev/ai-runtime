@@ -259,17 +259,29 @@ impl Summary {
             )
         {
             self.request_progress_runs += 1;
-            self.request_progress_partial_runs +=
-                u64::from(progress.completed.len() < usize::from(progress.total_requests));
-            self.request_progress_planned += u64::from(progress.total_requests);
+            let planned = e
+                .resident_session
+                .as_ref()
+                .map_or(usize::from(progress.total_requests), |s| {
+                    s.submitted_us.len()
+                });
+            self.request_progress_partial_runs += u64::from(progress.completed.len() < planned);
+            self.request_progress_planned += planned as u64;
             self.request_progress_completed += progress.completed.len() as u64;
             if let Some(queue) = r.queue_ms {
-                self.request_response_us.extend(
-                    progress
-                        .completed
-                        .iter()
-                        .map(|c| queue.saturating_mul(1000).saturating_add(c.elapsed_us)),
-                );
+                self.request_response_us
+                    .extend(progress.completed.iter().map(|c| {
+                        queue
+                            .saturating_mul(1000)
+                            .saturating_add(c.elapsed_us)
+                            .saturating_sub(
+                                e.resident_session
+                                    .as_ref()
+                                    .and_then(|s| s.submitted_us.get(usize::from(c.index)))
+                                    .copied()
+                                    .unwrap_or(0),
+                            )
+                    }));
             }
         }
         if let Some(report) = &e.engine_allocation {

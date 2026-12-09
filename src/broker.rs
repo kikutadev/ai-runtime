@@ -32,6 +32,8 @@ mod admission;
 use admission::{AdmissionGrant, HostRisk, Selection, mark_waiting, select_next};
 mod runtime;
 use runtime::Runtime;
+mod session;
+use session::{Session, SessionSpec};
 mod client;
 pub(crate) use client::command;
 
@@ -98,6 +100,15 @@ enum Request {
         record: Option<String>,
         #[serde(default)]
         environment: Option<BTreeMap<String, String>>,
+        #[serde(default)]
+        resident_session: Option<SessionSpec>,
+    },
+    SessionSend {
+        id: u64,
+        payload: Value,
+    },
+    SessionClose {
+        id: u64,
     },
     Jobs,
     Job {
@@ -207,6 +218,7 @@ struct Job {
     recorder: Option<Recorder>,
     peak_rss: Option<u64>,
     unknown_blocker: Option<String>,
+    session: Option<Session>,
 }
 impl JobRow {
     fn view(&self) -> Value {
@@ -225,7 +237,9 @@ impl JobRow {
 }
 impl Job {
     fn refresh_identity(&mut self, policy: Option<&Policy>) -> bool {
-        if self.row.evidence.automatic_key.is_none() && self.row.class.is_some() {
+        if self.session.is_some()
+            || (self.row.evidence.automatic_key.is_none() && self.row.class.is_some())
+        {
             return false;
         }
         if self.row.label == "unclassified" || !policy.is_some_and(|p| p.config.adaptive_memory) {
@@ -318,6 +332,15 @@ impl Job {
         message: Option<String>,
         adaptation: Option<(&mut Policy, &mut RecoveryCohort)>,
     ) {
+        let mut state = state;
+        let mut code = code;
+        let mut message = message;
+        if self.session.is_some() && state == State::Succeeded && !self.session_idle() {
+            state = State::Failed;
+            code = 1;
+            message = Some("worker exited before completing accepted requests".into());
+        }
+        self.finish_session();
         self.close_wait(Instant::now());
         self.row.state = state;
         self.row.exit_code = Some(code);
@@ -374,7 +397,35 @@ impl Job {
             self.row.evidence.request_progress.as_ref(),
         ) {
             Ok(progress) => {
-                let complete = progress.completed.len() == usize::from(progress.total_requests);
+                let planned = self
+                    .row
+                    .evidence
+                    .resident_session
+                    .as_ref()
+                    .map_or(usize::from(progress.total_requests), |s| {
+                        s.submitted_us.len()
+                    });
+                if self
+                    .row
+                    .evidence
+                    .resident_session
+                    .as_ref()
+                    .is_some_and(|s| {
+                        progress.total_requests != s.capacity
+                            || progress.completed.len() > planned
+                            || progress
+                                .completed
+                                .iter()
+                                .enumerate()
+                                .any(|(i, c)| usize::from(c.index) != i)
+                    })
+                {
+                    self.row.evidence.request_progress_status = Some("invalid".into());
+                    return;
+                }
+                let complete = progress.completed.len() == planned
+                    && (terminal
+                        || progress.completed.len() == usize::from(progress.total_requests));
                 self.row.evidence.request_progress = Some(progress);
                 self.row.evidence.request_progress_status = Some(
                     if complete {
@@ -408,7 +459,7 @@ impl Job {
             }
             let Some((status, peak_rss)) = crate::kernel::reap_group(
                 self.child.as_ref().unwrap(),
-                self.row.state == State::Cancelling,
+                self.row.state == State::Cancelling || self.session.is_some(),
             )?
             else {
                 return Ok(());
@@ -518,6 +569,7 @@ fn launch(
             job.row.log_dir.join("request-progress.json"),
         );
     }
+    job.prepare_session(&mut command)?;
     if let Some(recorder) = &mut job.recorder {
         recorder.set_broker_evidence(job.row.evidence.clone());
         if let Err(e) = recorder.start(sampler.sample()) {

@@ -1912,3 +1912,257 @@ else:
     );
     b.shutdown();
 }
+
+const SESSION_WORKER: &str = r#"
+import json,os,pathlib,tempfile,time,sys
+root=pathlib.Path(os.environ["AI_RUNTIME_SESSION_DIR"])
+capacity=int(os.environ["AI_RUNTIME_SESSION_CAPACITY"])
+start=time.monotonic_ns()
+completed=[]
+def report():
+    fd,p=tempfile.mkstemp(dir=root)
+    with os.fdopen(fd,"w") as f:
+        json.dump(dict(version=1,pid=os.getpid(),total_requests=capacity,completed=completed),f)
+    os.replace(p,os.environ["AI_RUNTIME_REQUEST_REPORT"])
+report()
+for i in range(capacity):
+    path=root/"session-request.json"
+    deadline=time.monotonic()+int(os.environ["AI_RUNTIME_SESSION_IDLE_MS"])/1000+2
+    while not path.exists():
+        if (root/"session-close.json").exists() or time.monotonic()>deadline:sys.exit(0)
+        time.sleep(.02)
+    obj=json.loads(path.read_text());path.unlink()
+    assert obj["index"]==i
+    time.sleep(obj["payload"].get("delay",.05))
+    if obj["payload"].get("fail"):sys.exit(3)
+    if obj["payload"].get("unreported"):sys.exit(0)
+    completed.append(dict(index=i,elapsed_us=(time.monotonic_ns()-start)//1000))
+    report()
+"#;
+
+fn open_session(b: &Broker, input: &str, count: &str, idle: &str) -> String {
+    b.get(&[
+        "session-open",
+        "--record",
+        "resident-test",
+        "--count",
+        count,
+        "--idle-ms",
+        idle,
+        "--input",
+        input,
+        "--",
+        "/usr/bin/python3",
+        "-c",
+        SESSION_WORKER,
+    ])["id"]
+        .as_u64()
+        .unwrap()
+        .to_string()
+}
+fn wait_session_progress(b: &Broker, id: &str, count: usize) -> Value {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let row = b.get(&["job", id]);
+        if row["broker_evidence"]["request_progress"]["completed"]
+            .as_array()
+            .is_some_and(|a| a.len() == count)
+        {
+            return row;
+        }
+        assert!(
+            Instant::now() < deadline && row["state"] == "running",
+            "{row}"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn resident_session_reuses_process_and_yields_to_queued_gpu() {
+    let mut b = Broker::new(Some(
+        json!({"admission":"memory_first","memory_budget_mib":4096,
+        "max_gpu_jobs":4,"profiles":{"resident-test":{"solo_ms":100,"peak_mib":128,"max_cohort_jobs":4}}}),
+    ));
+    let input = b.dir.join("input.json");
+    fs::write(&input, r#"{"delay":0.3}"#).unwrap();
+    let input = input.to_str().unwrap();
+    let id = open_session(&b, input, "8", "5000");
+    b.until(&id, "running");
+    assert!(!b.call(&["session-send", &id, input]).status.success());
+    let first = wait_session_progress(&b, &id, 1);
+    assert!(first["class"].is_null());
+    assert!(first["broker_evidence"]["automatic_key"].is_null());
+    b.get(&["session-send", &id, input]);
+    let second = wait_session_progress(&b, &id, 2);
+    assert_eq!(
+        first["broker_evidence"]["request_progress"]["pid"],
+        second["broker_evidence"]["request_progress"]["pid"]
+    );
+    let next = b.submit(&["--", "/usr/bin/true"]);
+    let row = b.get(&["wait", &id]);
+    assert_eq!(row["state"], "succeeded");
+    assert_eq!(
+        row["broker_evidence"]["resident_session"]["close_reason"],
+        "competing_gpu_job"
+    );
+    assert_eq!(
+        row["broker_evidence"]["request_progress_status"],
+        "complete"
+    );
+    assert_eq!(b.get(&["wait", &next])["state"], "succeeded");
+    assert!(!b.call(&["session-send", &id, input]).status.success());
+    let h = b.get(&["history"]);
+    let g = h["groups"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|g| g["label"] == "resident-test")
+        .unwrap();
+    assert_eq!(
+        g["broker_evidence"]["request_progress"]["planned_requests"],
+        2
+    );
+    assert_eq!(
+        g["broker_evidence"]["request_progress"]["completed_requests"],
+        2
+    );
+    assert_eq!(g["broker_evidence"]["request_progress"]["partial_runs"], 0);
+    b.shutdown();
+}
+
+#[test]
+fn resident_session_idle_close_failure_and_cancel_are_bounded() {
+    let mut b = Broker::new(None);
+    let input = b.dir.join("input.json");
+    let p = input.to_str().unwrap();
+    fs::write(&input, "{}").unwrap();
+    let id = open_session(&b, p, "4", "1000");
+    wait_session_progress(&b, &id, 1);
+    let row = b.get(&["wait", &id]);
+    assert_eq!(
+        row["broker_evidence"]["resident_session"]["close_reason"],
+        "idle_timeout"
+    );
+    assert_eq!(
+        row["broker_evidence"]["request_progress_status"],
+        "complete"
+    );
+
+    let id = open_session(&b, p, "4", "5000");
+    wait_session_progress(&b, &id, 1);
+    b.get(&["session-close", &id]);
+    let row = b.get(&["wait", &id]);
+    assert_eq!(
+        row["broker_evidence"]["resident_session"]["close_reason"],
+        "client_close"
+    );
+
+    let id = open_session(&b, p, "4", "5000");
+    wait_session_progress(&b, &id, 1);
+    fs::write(&input, r#"{"fail":true}"#).unwrap();
+    b.get(&["session-send", &id, p]);
+    let out = b.call(&["wait", &id]);
+    assert_eq!(out.status.code(), Some(3));
+    let row: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(row["broker_evidence"]["request_progress_status"], "partial");
+    assert_eq!(
+        row["broker_evidence"]["request_progress"]["completed"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+
+    fs::write(&input, r#"{"unreported":true}"#).unwrap();
+    let id = open_session(&b, p, "4", "5000");
+    let out = b.call(&["wait", &id]);
+    assert_eq!(out.status.code(), Some(1));
+    let row: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(row["state"], "failed");
+
+    fs::write(&input, "{}").unwrap();
+    let id = open_session(&b, p, "4", "5000");
+    wait_session_progress(&b, &id, 1);
+    fs::write(&input, r#"{"delay":20}"#).unwrap();
+    b.get(&["session-send", &id, p]);
+    b.get(&["cancel", &id]);
+    let out = b.call(&["wait", &id]);
+    let row: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(row["state"], "cancelled");
+    assert_eq!(
+        row["broker_evidence"]["request_progress"]["completed"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    let log = Path::new(row["stdout"].as_str().unwrap()).parent().unwrap();
+    assert!(!log.join("session-request.json").exists());
+    b.shutdown();
+}
+
+#[test]
+fn resident_session_crash_releases_lease_at_worker_idle_deadline() {
+    let mut b = Broker::new(None);
+    let input = b.dir.join("input.json");
+    fs::write(&input, "{}").unwrap();
+    let id = open_session(&b, input.to_str().unwrap(), "4", "1000");
+    wait_session_progress(&b, &id, 1);
+    b.child.kill().unwrap();
+    b.child.wait().unwrap();
+    assert_eq!(
+        b.call(&["direct", "--try", "--", "/usr/bin/true"])
+            .status
+            .code(),
+        Some(75)
+    );
+    let deadline = Instant::now() + Duration::from_secs(6);
+    loop {
+        if b.call(&["direct", "--try", "--", "/usr/bin/true"])
+            .status
+            .success()
+        {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "orphan session held GPU lease beyond idle deadline"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+#[test]
+fn resident_session_reaps_unexpected_descendants_on_worker_exit() {
+    let mut b = Broker::new(None);
+    let input = b.dir.join("input.json");
+    fs::write(&input, "{}").unwrap();
+    let marker = b.dir.join("escaped-child");
+    let script=SESSION_WORKER.replace("completed.append(dict(index=i,elapsed_us=(time.monotonic_ns()-start)//1000))",
+        "if os.fork()==0:\n        time.sleep(1.2)\n        pathlib.Path(sys.argv[1]).touch()\n        os._exit(0)\n    completed.append(dict(index=i,elapsed_us=(time.monotonic_ns()-start)//1000))");
+    let id = b.get(&[
+        "session-open",
+        "--record",
+        "resident-drain",
+        "--count",
+        "1",
+        "--input",
+        input.to_str().unwrap(),
+        "--",
+        "/usr/bin/python3",
+        "-c",
+        &script,
+        marker.to_str().unwrap(),
+    ])["id"]
+        .as_u64()
+        .unwrap()
+        .to_string();
+    assert_eq!(b.get(&["wait", &id])["state"], "succeeded");
+    std::thread::sleep(Duration::from_millis(1400));
+    assert!(
+        !marker.exists(),
+        "worker descendant continued after session exit"
+    );
+    b.shutdown();
+}

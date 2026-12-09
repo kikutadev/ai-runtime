@@ -65,12 +65,19 @@ pub(crate) fn command(action: &str, args: Vec<std::ffi::OsString>) -> io::Result
         args[0].parse().map_err(|_| invalid("invalid job ID"))
     };
     let synchronous = action == "run";
+    let resident = action == "session-open";
+    let read_payload = |path: &str| {
+        crate::storage::read_json::<Value>(File::open(path)?, super::session::MAILBOX_LIMIT - 128)
+    };
     let request = match action {
-        "submit" | "run" => {
+        "submit" | "run" | "session-open" => {
             let mut resource = Resource::Gpu;
             let mut priority = 0;
             let mut class = None;
             let mut record = None;
+            let mut capacity = 8;
+            let mut idle_ms = 5000;
+            let mut first = None;
             let mut iter = args.into_iter();
             let argv = loop {
                 match iter.next().as_deref() {
@@ -91,6 +98,23 @@ pub(crate) fn command(action: &str, args: Vec<std::ffi::OsString>) -> io::Result
                     Some("--record") => {
                         record = Some(iter.next().ok_or_else(|| invalid("missing record label"))?)
                     }
+                    Some("--count") if resident => {
+                        capacity = iter
+                            .next()
+                            .and_then(|s| s.parse().ok())
+                            .ok_or_else(|| invalid("invalid session count"))?;
+                    }
+                    Some("--idle-ms") if resident => {
+                        idle_ms = iter
+                            .next()
+                            .and_then(|s| s.parse().ok())
+                            .ok_or_else(|| invalid("invalid idle time"))?;
+                    }
+                    Some("--input") if resident => {
+                        first = Some(read_payload(
+                            &iter.next().ok_or_else(|| invalid("missing input file"))?,
+                        )?);
+                    }
                     Some("--") => break iter.collect(),
                     _ => {
                         return Err(invalid(
@@ -99,7 +123,7 @@ pub(crate) fn command(action: &str, args: Vec<std::ffi::OsString>) -> io::Result
                     }
                 }
             };
-            let environment = if synchronous {
+            let environment = if synchronous || resident {
                 if std::env::var_os("AI_RUNTIME_GPU_LEASE_HELD").as_deref()
                     == Some(std::ffi::OsStr::new("1"))
                 {
@@ -127,8 +151,23 @@ pub(crate) fn command(action: &str, args: Vec<std::ffi::OsString>) -> io::Result
                 class,
                 record,
                 environment,
+                resident_session: if resident {
+                    Some(super::SessionSpec {
+                        capacity,
+                        idle_ms,
+                        first: first
+                            .ok_or_else(|| invalid("session-open requires --input FILE"))?,
+                    })
+                } else {
+                    None
+                },
             }
         }
+        "session-send" if args.len() == 2 => Request::SessionSend {
+            id: args[0].parse().map_err(|_| invalid("invalid job ID"))?,
+            payload: read_payload(&args[1])?,
+        },
+        "session-close" => Request::SessionClose { id: id()? },
         "jobs" if args.is_empty() => Request::Jobs,
         "job" => Request::Job { id: id()? },
         "wait" => Request::Wait { id: id()? },

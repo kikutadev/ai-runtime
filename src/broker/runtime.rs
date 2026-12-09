@@ -166,6 +166,7 @@ impl Runtime {
                 class,
                 record,
                 environment,
+                resident_session,
             } => {
                 if *stopping {
                     error("broker stopping")
@@ -181,6 +182,10 @@ impl Runtime {
                     })
                 {
                     error("invalid job")
+                } else if resident_session.as_ref().is_some_and(|s| {
+                    !s.valid() || resource != Resource::Gpu || class.is_some() || record.is_none()
+                }) {
+                    error("invalid resident session")
                 } else if record.as_ref().is_some_and(|r| !valid_label(r)) {
                     error("invalid record label")
                 } else if class.as_ref().is_some_and(|c| {
@@ -197,7 +202,7 @@ impl Runtime {
                         // Explicit policy profiles override automatic learning.
                         // Unobserved configurations start with solo observation.
                         let class = class.or_else(|| {
-                            if resource != Resource::Gpu {
+                            if resource != Resource::Gpu || resident_session.is_some() {
                                 return None;
                             }
                             record
@@ -211,6 +216,7 @@ impl Runtime {
                                 .cloned()
                         });
                         let automatic_key = if resource == Resource::Gpu
+                            && resident_session.is_none()
                             && class.is_none()
                             && policy.is_some_and(|p| p.config.adaptive_memory)
                         {
@@ -264,6 +270,14 @@ impl Runtime {
                                 log_dir: session.join(id.to_string()),
                                 evidence: BrokerEvidence {
                                     automatic_key,
+                                    resident_session: resident_session.as_ref().map(|s| {
+                                        crate::history::ResidentSessionEvidence {
+                                            capacity: s.capacity,
+                                            idle_ms: s.idle_ms,
+                                            submitted_us: vec![0],
+                                            close_reason: None,
+                                        }
+                                    }),
                                     ..Default::default()
                                 },
                                 waiting: Some(("scheduling", submitted)),
@@ -277,6 +291,7 @@ impl Runtime {
                             recorder: Some(recorder),
                             peak_rss: None,
                             unknown_blocker: None,
+                            session: resident_session.map(Session::new),
                         };
                         let view = job.view();
                         if jobs.len() + completed.len() >= MAX_JOBS {
@@ -287,6 +302,29 @@ impl Runtime {
                     }
                 }
             }
+            Request::SessionSend { id, payload } => {
+                let competing = jobs.values().any(|j| {
+                    j.row.id != id
+                        && j.row.resource == Resource::Gpu
+                        && j.row.state == State::Queued
+                });
+                match jobs.get_mut(&id) {
+                    Some(j) => {
+                        match j.session_send(payload, competing || host_risk.reason().is_some()) {
+                            Ok(()) => ok(j.view()),
+                            Err(e) => error(e),
+                        }
+                    }
+                    None => error("unknown or finished session"),
+                }
+            }
+            Request::SessionClose { id } => match jobs.get_mut(&id) {
+                Some(j) => match j.session_close("client_close") {
+                    Ok(()) => ok(j.view()),
+                    Err(e) => error(e),
+                },
+                None => error("unknown or finished session"),
+            },
             Request::Jobs => {
                 let mut rows: Vec<_> = jobs
                     .values()
@@ -404,6 +442,12 @@ impl Runtime {
             ..
         } = self;
         let policy = active_policy.as_ref();
+        let competing = jobs
+            .values()
+            .any(|j| j.row.resource == Resource::Gpu && j.row.state == State::Queued);
+        for j in jobs.values_mut().filter(|j| j.child.is_some()) {
+            j.tick_session(competing, host_risk.reason().is_some());
+        }
         // A completion can promote jobs that were already queued.
         for j in jobs.values_mut().filter(|j| j.row.state == State::Queued) {
             if let Some(key) = j.row.evidence.automatic_key.as_deref() {

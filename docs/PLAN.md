@@ -11,6 +11,8 @@
 
 **第2段階: bounded resident session.** 既存brokerのJobを唯一のlease/process-group所有者とし、明示session-openで最初のJSON要求と固定最大件数・idle期限を受け付ける。常駐中は未知の排他GPU構成とし、通常の自動profile学習から除外（idleを含む実行時間を推論速度に混ぜない）。session-sendは前の完了を確認してから次の一件を原子的なprivate mailboxへ渡す。完了報告は既存request_progress契約を再利用。session-close・idle期限・他GPU要求の到着は、未完了の要求を壊さず境界で終了を指示する。終了指示に応じないidle workerは既存cancel/reapで回収する。現段階は逐次会話/対話要求用、独立jobの暗黙結合や複数pending queueを増設しない。直接子workerの異常終了、個別要求完了、待ち仕事による回収、broker停止時のlease維持を試験。P-Imageの同一render経路で実workerを実装し、Qwenの既存HTTP serverとの接続は独立した評価とする。既存GPU仕事を中断しない。実機検証なしに常駐による速度優位は主張しない。
 
+実装済み: 同一workerで逐次要求を受け付け、終了指示・期限・競合GPU要求・不正報告を既存brokerのwatchdog/reapに統合。常駐中は保守的な排他lease。合成制御4試験（再利用/競合、idle/close/失敗/取消、broker異常終了後lease回収、worker終了後の子孫回収）成功。P-Image実GPU 416×608・1step refinementの2要求で同一PID、応答10.219/8.569秒、競合要求のqueue143ms、worker exit後の受付、追加1要求のidle期限で終了（worker 11.497秒）、3組の画像・latent完全一致、正常圧力・swap/swapout増分なし。Metalピーク879.7MiB、全ホストGPU割当before/resident/afterは競合2680/3075/2674MiB、idle2674/3075/2674MiB（外部割当含む）。各1回であり速度向上・物理メモリの内訳は断定しない。[実測](assets/resident-render.json)。常駐はtokenizer・mapped core・実行器の再利用であり、GPU重み層キャッシュやLLM KV共有は未接続。
+
 ## 実行基盤の整理と公開準備
 
 通常のrun/submitは単一brokerに統合済み。旧独立batch/rolling、offline DP、dispatch別名、未実証の終盤予約減額・固定時間超過停止を削除し、設定・学習・実行・観測・永続化の所有権を分離した。完了結果の最小化、履歴の逐次JSON出力、foregroundの単一監視ループ、子へのlease継承統一も実装済み。採用理由は[ADR 0008](adr/0008-runtime-ownership.md)・[ADR 0009](adr/0009-single-broker.md)、詳細な変更と比較はGit履歴・下記実測索引を参照する。

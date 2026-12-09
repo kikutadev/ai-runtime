@@ -94,14 +94,14 @@ pub(crate) fn signal_group(child: &std::process::Child, signal: i32) {
     }
 }
 
-/// The broker is the only reaper. Preserve per-child rusage and, on
-/// cancellation, kill remaining group members before releasing the PID.
+/// The broker is the only reaper. Preserve per-child rusage and, when
+/// draining a group, kill remaining group members before releasing the PID.
 pub(crate) fn reap_group(
     child: &std::process::Child,
-    cancelling: bool,
+    drain_group: bool,
 ) -> io::Result<Option<(std::process::ExitStatus, Option<u64>)>> {
     use std::os::unix::process::ExitStatusExt;
-    if cancelling {
+    if drain_group {
         if !exit_pending(child.id())? {
             return Ok(None);
         }

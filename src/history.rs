@@ -274,6 +274,14 @@ fn reservation_observation(
         (None, "tree_only")
     }
 }
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(crate) struct ResidentSessionEvidence {
+    pub capacity: u16,
+    pub idle_ms: u64,
+    /// Offsets from broker submission, not request content.
+    pub submitted_us: Vec<u64>,
+    pub close_reason: Option<String>,
+}
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub(crate) struct BrokerEvidence {
     pub queue_reason_us: std::collections::BTreeMap<String, u64>,
@@ -295,6 +303,8 @@ pub(crate) struct BrokerEvidence {
     pub request_progress: Option<RequestProgress>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub request_progress_status: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resident_session: Option<ResidentSessionEvidence>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reservation_observation_basis: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
