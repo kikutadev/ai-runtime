@@ -2,33 +2,15 @@
 
 ゴールと現行仕様は [SPEC](SPEC.md)、再現手順は [技術ガイド](GUIDE.ja.md)、採用理由は [ADR](adr/) を参照してください。計画は日程・達成率ではなく、次の検証と通過条件を示します。
 
-## 最優先: 実行基盤の簡素化
+## 実行基盤の整理と公開準備
 
-通常のrun/submitを単一brokerに統一し、実運用で必要な自動学習・メモリ制御・履歴・GPU lease・エンジン協調を残す。旧実験のためだけに製品の第二のスケジューラや互換エイリアスを維持しない。利用箇所を確認し、独立batch/rolling・offline DP・dispatch別名を削除し、directの監督を単一子向けに縮小する。実運用791件に非ゼロの使用記録がなくCPU制御試験のみの終盤予約減額・固定時間超過による受付停止も削除する。現用policyのcache_timing、backfill、明示profile、自動学習は実際に使われるため維持する。旧実験の再現は当時のGit revisionに委ね、現行ガイド・README・テストと揃える。既存の実測資料は削除しない。完了条件は通常のrun/submit・direct・適応制御の回帰試験、Clippy、release build、実装行数と利用箇所の差分確認、可能なら実GPU出力比較。
+通常のrun/submitは単一brokerに統合済み。旧独立batch/rolling、offline DP、dispatch別名、未実証の終盤予約減額・固定時間超過停止を削除し、設定・学習・実行・観測・永続化の所有権を分離した。完了結果の最小化、履歴の逐次JSON出力、foregroundの単一監視ループ、子へのlease継承統一も実装済み。採用理由は[ADR 0008](adr/0008-runtime-ownership.md)・[ADR 0009](adr/0009-single-broker.md)、詳細な変更と比較はGit履歴・下記実測索引を参照する。
 
-**完了:** Rustソース（単体テスト含む）10,274→9,387行、887行削減。旧専用ベンチ5本を削除。全90件の回帰試験、Clippy、release build成功。実運用policyとcheckpointのコピーでautomatic 29件・実効profile 11件が復元され、学習内容を変えずCPU runの出力・historyを確認。実GPUは別のLLMジョブ稼働と余力不足のため再比較なし。後続版に統合済み。[ADR 0009](adr/0009-single-broker.md)。
+- 旧新版で966件の履歴（全期間/1時間/24時間）および現用checkpoint・policy応答の一致を確認。履歴CLI最大RSS中央値は44.4→24.0→11.0 MiB（履歴件数は各回で若干異なる）。記録付きdirectの監視スレッド2→1、同じ1.3秒のCPUコマンドでhost sample 3、child sample 6。
+- 実GPU P-Image条件生成の旧新版各3回・全12要求の出力一致、2並列、swap/swapout増加なし。wall中央値1359→1355ms、Metalピーク386.6 MiB不変。外部負荷非統制につき高速化は主張しない。
+- revision 9a83afdの常駐broker切替を正常shutdown・launchctl起動・ai-runの成功履歴で確認済み。Rust 97件、Python 14件、Clippy・releaseビルド成功。
 
-以前の状態所有権、受付入力、設定と学習状態、完了観測、lease寿命、容量制限の整理は [ADR 0008](adr/0008-runtime-ownership.md) とGit履歴を参照。旧版との性能比較は下記実測索引に残す。
-
-### 常駐時の負担と稼働版への反映
-
-**実装・検証・インストール済み:** 受付・観測の走査対象を未完了ジョブに限定し、合計256件の保持枠内で完了結果を別管理する。起動時にargv・環境・cwdを解放し、実測グループ比較の一時割当を削減。257件の受付・完了履歴追い出し試験を含むRust 91件、Python 14件、Clippy、release build成功。現用policy/checkpointのコピーで自動学習29件・実効profile11件の復元、runとhistory、revisionを確認。revision f8b562bをインストールし、バイナリSHA-256一致を確認。旧brokerの未完了ジョブの終了後に正常shutdown・launchctl起動を実施。ai-runの成功履歴でf8b562bの稼働を確認。実GPU比較は他ジョブ稼働中につき未実施。
-
-### 状態・IPC・統計の再整理
-
-JSONのサイズ上限をシリアライズ中にも適用し、checkpointの学習データを借用して保存する。オンライン学習と履歴分析の中央値・安定性・読み込み帯の定義、CLIの待機・取消・出力ループを共通化した。Rust全93件と追加の待機上限試験1件、Python14件、Clippy、release build成功。現用checkpointの内容と941件の履歴集計JSONは旧新版で完全一致。revision 97b7960の配備先ハッシュ一致を確認。Qwen4実行完了後に正常shutdown・launchctl起動を実施。ai-runの成功履歴で97b7960の本番稼働、自動学習29件・実効profile11件の復元、配備先バイナリの一致を確認。今回の実GPU再比較は未実施。
-
-### 受付・学習・履歴の統合
-
-**実装・本番反映済み:** 起動時の設定profile全複製を廃止し、適応で変更したものと自動発見分のみ別所有。head/backfillの候補判定とmeasured/memory_firstのグループ照合を共通化。候補クラス列は最大8件のstack領域。履歴は型付き集計値からinsightsを直接作成し、待機上位5件のみ保持、全出力文字列の一括確保を廃止。実運用953件・330グループの全期間と1/24時間集計JSON、checkpointとpolicy応答が旧新版で完全一致（automatic 31、実効profile 11、設定profile補正0件）。同一履歴コピー、stdout破棄、交互順各3回の履歴CLI最大RSS bytes: 旧46481408/46596096/46612480、新25182208/25083904/25149440。中央値44.4→24.0 MiB（46.0%減）。wall秒: 旧0.08/0.13/0.19、新0.10/0.06/0.07。負荷非統制につき速度の一般化はしない。Rust 96件・Python 14件、Clippy、release成功。正常shutdown後にff857afを配備しai-run成功履歴で本番revisionを照合。新規GPUベンチは未実施。
-
-### 実効状態の最小化と履歴出力の逐次化
-
-**実装・本番反映済み:** 学習profileは予約・並列上限と自動発見分のsolo baselineだけ保持。明示設定のキャッシュ情報・時間推定は借用する。完了ジョブはJobRowのみ保持し、Recorder・子プロセス・起動入力・取消状態・waiterの領域を解放。履歴グループは一件ずつJSON出力して解放する。期間指定の旧記録との重複と破損件数を正確に扱うため、全件の読み込みは維持し、ファイル時刻による省略や追加インデックスは採用しない。実運用957件・333グループの全期間/1時間/24時間の集計、checkpoint、policy応答が旧新版で一致（automatic 33、実効profile 11）。同一履歴・交互各5回の最大RSS bytes: 旧25214976/25182208/25182208/25280512/25165824、新11517952/11419648/11583488/11517952/11534336。中央値24.0→11.0 MiB（54.3%減）、wall中央値は両者40ms。Rust 96件・Python 14件、Clippy、release成功。実GPU P-Image条件生成の旧新版各3回・全12要求の出力一致、全試行2並列、swap/swapout増加なし。wall中央値1359→1355ms、Metalピーク386.6 MiB不変。外部負荷非統制につき推論高速化は主張しない。[実測](assets/refactor-compact-state-gpu.json)。正常shutdown後に6558e69の本番稼働をai-run成功履歴で確認、自動学習34件（比較ベンチの観測追加）・実効profile11件復元。
-
-### 実行基盤リファクタリングの完了条件
-
-**実装・検証・配備済み／常駐broker切替未完了:** foreground観測を既存kqueue監督ループへ統合し、専用telemetry thread・Record全複製・終了時joinを廃止。監督付きGPU子へのlease継承をspawn_inheritingに統一し、記録なしの親SIGKILL後も子のleaseを保護する。受付中のクラス更新は変更時のみ割当、起動時のprofile照会を共通化、CLI wait/runの終了コードとJSON出力、エンコード容量の上限を整理。現行仕様と公開パッケージの内容を照合。Rust 97件・Python 14件、Clippy、release成功。966件・341グループの履歴（全期間/1時間/24時間）とcheckpoint・policy応答完全一致（automatic 34、実効profile 11）。記録付きCPUコマンド（1.3秒）で監視スレッド2→1、host sample 3、child sample 6は一致。前回の実GPU比較に加えて今回の再比較は画像生成ジョブ稼働中のため実施せず。revision 9a83afdの配備先バイナリ一致とdirectの実行履歴を確認済み。brokerは実行中1件・待機3件のため正常shutdownを拒否し旧版6558e69のまま。全ジョブ終了後に正常shutdown・launchctl kickstart・ai-runのrevision照合が必要。構造整理の実装範囲はここで閉じ、必要な判定・観測を残す。常駐モデル、異種GPU工程、KV cache等はロードマップの新機能として扱う。
+**今回の完了条件:** 検証用スクリプト間の実行・比較共通部品を整理し、巨大成果物を一括メモリに読み込まずに同一性を検証する。現行仕様・計画・公開パッケージの参照を照合し、テスト成功後に不要な再生成可能ビルド・キャッシュを削除する。本番稼働とGitHubの一致を確認する。既存の実運用履歴・モデル・研究実測は保存する。不要な変更を追加する目的でリファクタリングを継続しない。
 
 ## 現在地と優先ロードマップ
 
