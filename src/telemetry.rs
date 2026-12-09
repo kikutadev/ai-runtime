@@ -183,6 +183,10 @@ fn vm_memory() -> Option<VmMemory> {
         swapouts: stats.swapouts,
     })
 }
+pub(crate) fn physical_memory_mib() -> Option<u64> {
+    sysctl::<u64>(c"hw.memsize").map(|bytes| bytes / (1024 * 1024))
+}
+
 pub fn memory_headroom() -> Option<crate::planner::MemoryHeadroom> {
     let vm = vm_memory()?;
     Some(crate::planner::MemoryHeadroom {

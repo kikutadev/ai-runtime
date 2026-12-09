@@ -220,8 +220,9 @@ pub(super) struct Checkpoint {
 }
 
 impl Policy {
-    /// The operator's policy is the authority. Only an exact normalized
-    /// match may reuse a prior checkpoint. Called under the broker lock.
+    /// Preserve valid observations when only the total ceiling increases
+    /// and/or fresh-headroom charging is enabled. Other policy edits
+    /// establish a new baseline. Called under the broker lock.
     pub(crate) fn load_for_broker(path: &Path, dir: &Path) -> io::Result<Self> {
         let mut p = Self::load(path)?;
         let path = dir.join("adaptive-memory.json");
@@ -254,7 +255,23 @@ impl Policy {
             if saved.schema != 1 {
                 return Err(invalid("unknown adaptive checkpoint schema"));
             }
-            if saved.base == serde_json::to_value(&p.config)? {
+            let current = serde_json::to_value(&p.config)?;
+            let mut prior = saved.base;
+            // A larger ceiling does not invalidate previously observed peaks
+            // or authorize an increase in any learned per-class limit.
+            let ceiling_increased = prior["memory_budget_mib"]
+                .as_u64()
+                .is_some_and(|m| m > 0 && m <= p.config.memory_budget_mib);
+            let fresh_gate_enabled = prior["live_reservation_credit_pct"].as_u64() == Some(0)
+                && p.config.live_reservation_credit_pct > 0;
+            if ceiling_increased {
+                prior["memory_budget_mib"] = current["memory_budget_mib"].clone();
+            }
+            if fresh_gate_enabled {
+                prior["live_reservation_credit_pct"] =
+                    current["live_reservation_credit_pct"].clone();
+            }
+            if prior == current {
                 if saved.automatic.len() > 1024 {
                     return Err(invalid("too many automatic profiles"));
                 }

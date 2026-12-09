@@ -131,9 +131,19 @@ pub(crate) fn workload_key(
             .hash(h);
     }
     metadata(&std::fs::metadata(&exe).ok()?, &mut h);
-    // Ignore nonexistent paths (usually output targets). Limit filesystem
-    // work and skip plain words/options. A label must distinguish settings.
+    // Explicit output destinations are not inputs, even if they already
+    // exist from an earlier run. Unrecognized positional file arguments
+    // remain part of the identity; never guess that an input is an output.
+    let mut output = false;
     for a in argv.iter().skip(1).take(128) {
+        if output {
+            output = false;
+            continue;
+        }
+        if matches!(a.as_str(), "--output" | "--output-dir" | "--out" | "-o") {
+            output = true;
+            continue;
+        }
         let p = PathBuf::from(a);
         if a.len() <= 4096
             && !a.starts_with('-')
@@ -445,7 +455,19 @@ mod tests {
             }
         }
         p.save_checkpoint().unwrap();
+        // Moving from a fixed ceiling to a larger host-derived ceiling
+        // keeps qualified limits, but enables current-headroom charging.
+        std::fs::write(
+            &file,
+            r#"{"admission":"memory_first","adaptive_memory":true,"max_gpu_jobs":6}"#,
+        )
+        .unwrap();
         let mut p = Policy::load_for_broker(&file, &root).unwrap();
+        assert_eq!(
+            p.config.memory_budget_mib,
+            crate::telemetry::physical_memory_mib().unwrap() * 3 / 4
+        );
+        assert_eq!(p.config.live_reservation_credit_pct, 25);
         assert_eq!(p.profiles()["auto-test"].max_cohort_jobs, Some(4));
         assert_eq!(
             p.learning.automatic["auto-test"].bands[&0].walls[&3],
@@ -461,6 +483,39 @@ mod tests {
         assert_eq!(
             p.learning.automatic["auto-test"].bands[&0].retry_at,
             Some(4)
+        );
+    }
+
+    #[test]
+    fn output_paths_do_not_invalidate_input_identity() {
+        let root = std::env::temp_dir().join(format!("air-key-output-{}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(root.clone());
+        let model = root.join("model.bin");
+        let output = root.join("out.bin");
+        std::fs::write(&model, "model").unwrap();
+        let args = vec![
+            "/usr/bin/true".into(),
+            model.to_string_lossy().into_owned(),
+            "--output".into(),
+            output.to_string_lossy().into_owned(),
+        ];
+        let key = workload_key("stable-model", &args, &root, None).unwrap();
+        std::fs::write(&output, "output").unwrap();
+        assert_eq!(
+            workload_key("stable-model", &args, &root, None).unwrap(),
+            key
+        );
+        std::fs::write(&model, "changed model").unwrap();
+        assert_ne!(
+            workload_key("stable-model", &args, &root, None).unwrap(),
+            key
         );
     }
 

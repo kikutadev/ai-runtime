@@ -31,10 +31,10 @@ cargo install --path . --locked
 
 ## 使い方
 
-Mac全体の予算を設定し、既存コマンドを `ai-runtime run` 経由で実行します。32GiB Macの設定例です。
+物理メモリの75%を総予約上限とし、現在の空きメモリ・未消費予約・Swap・圧力で追加受付を判断します。既存コマンドを `ai-runtime run` 経由で実行します。
 
 ```sh
-printf '%s\n' '{"admission":"memory_first","adaptive_memory":true,"memory_budget_mib":6912,"max_gpu_jobs":6,"cache_credit_pct":25}' > policy.json
+printf '%s\n' '{"admission":"memory_first","adaptive_memory":true,"max_gpu_jobs":6,"cache_credit_pct":25}' > policy.json
 ai-runtime serve --policy policy.json
 ```
 

@@ -4,10 +4,7 @@ use crate::{
     history::{BackfillEvidence, Recorder},
     planner::{AdmissionBlock, AdmissionPolicy, MemoryHeadroom, Policy, ReservationSnapshot},
 };
-use std::{
-    collections::BTreeMap,
-    time::{Duration, Instant},
-};
+use std::{collections::BTreeMap, time::Instant};
 
 #[derive(Default)]
 pub(super) struct BackfillSearch {
@@ -101,7 +98,7 @@ impl HostRisk {
     }
 }
 // Backfill is an opportunistic estimate, not a deadline reservation.
-// Keep the search bounded, and never bypass a higher-priority or aged head.
+// Keep the search bounded. One head's bypass allowance is finite even after aging.
 fn backfill_candidate<'a>(
     jobs: impl Iterator<Item = SchedulingJob<'a>>,
     head: SchedulingJob<'a>,
@@ -115,7 +112,6 @@ fn backfill_candidate<'a>(
     let h = head;
     if policy.settings.backfill_max_jobs == 0
         || h.bypassed_by_jobs >= u64::from(policy.settings.backfill_max_jobs)
-        || now.duration_since(h.submitted) >= Duration::from_secs(5)
         || !matches!(
             reason,
             "unknown_class"
@@ -148,14 +144,13 @@ fn backfill_candidate<'a>(
         return result;
     }
     let mut probes = BTreeMap::new();
-    // IDs follow submission order. Rank equality avoids jumping aged jobs.
+    // IDs follow submission order. The head's bounded allowance and time window control bypass.
     for j in jobs
         .filter(|j| {
             j.id != head.id
                 && j.state == State::Queued
                 && j.resource == Resource::Gpu
                 && j.priority == h.priority
-                && queue_rank(j, now) == queue_rank(&h, now)
         })
         .take(16)
     {
@@ -537,6 +532,7 @@ pub(super) fn select_next(
 #[cfg(test)]
 mod decision_tests {
     use super::*;
+    use std::time::Duration;
 
     fn job(id: u64, class: &str, now: Instant) -> SchedulingJob<'_> {
         SchedulingJob {
@@ -728,9 +724,17 @@ mod decision_tests {
             aged,
             &p.admission_policy(),
             &obs,
-            |_| panic!("aged head cannot be bypassed"),
+            |_| crate::cache::CacheProbe {
+                files_requested: 1,
+                files_observed: 1,
+                bytes_observed: 4096,
+                pages_sampled: 1,
+                pages_resident: 1,
+                estimated_resident_bytes: 4096,
+                sample_us: 0,
+            },
         );
-        assert!(decision.backfill.selected.is_none());
+        assert_eq!(decision.backfill.selected.unwrap().0, 3);
         let capped = SchedulingJob {
             bypassed_by_jobs: 2,
             ..head

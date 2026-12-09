@@ -339,7 +339,7 @@ impl Runtime {
                 Some(p) => {
                     json!({"policy_generation":policy_generation,"adaptive_memory":p.config.adaptive_memory,
                     "drain_after_risk":p.learning.drain_after_risk,"checkpoint_error":p.learning.checkpoint_error,"observed_host_risk":host_risk.reason(),"max_gpu_jobs":p.config.max_gpu_jobs,
-                    "memory_budget_mib":p.config.memory_budget_mib,"reserve_free_mib":p.config.reserve_free_mib,"cache_credit_pct":p.config.cache_credit_pct,"profiles":p.profiles(),"automatic":p.learning.automatic})
+                    "memory_budget_mib":p.config.memory_budget_mib,"reserve_free_mib":p.config.reserve_free_mib,"cache_credit_pct":p.config.cache_credit_pct,"live_reservation_credit_pct":p.config.live_reservation_credit_pct,"profiles":p.profiles(),"automatic":p.learning.automatic})
                 }
                 None => Value::Null,
             }),

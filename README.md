@@ -31,10 +31,10 @@ cargo install --path . --locked
 
 ## Usage
 
-Start the broker with a machine-wide budget, not a model registry. For example, on a 32 GiB Mac:
+Start the broker with host-derived reservation limits, not a model registry. The default memory-first ceiling is 75% of physical RAM; fresh headroom and swap/pressure checks govern actual admission.
 
 ```sh
-printf '%s\n' '{"admission":"memory_first","adaptive_memory":true,"memory_budget_mib":6912,"max_gpu_jobs":6,"cache_credit_pct":25}' > policy.json
+printf '%s\n' '{"admission":"memory_first","adaptive_memory":true,"max_gpu_jobs":6,"cache_credit_pct":25}' > policy.json
 ai-runtime serve --policy policy.json
 ```
 

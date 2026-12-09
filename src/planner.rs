@@ -173,6 +173,7 @@ pub(crate) struct PolicyConfig {
     pub backfill_max_jobs: u8,
     #[serde(default)]
     pub adaptive_memory: bool,
+    #[serde(default)]
     pub memory_budget_mib: u64,
     #[serde(default)]
     pub profiles: BTreeMap<String, Profile>,
@@ -235,7 +236,23 @@ impl Policy {
         }
     }
     pub fn load(path: &Path) -> io::Result<Self> {
-        let policy: Self = load_json(path)?;
+        let mut policy: Self = load_json(path)?;
+        // A missing or zero ceiling in memory-first mode follows host size.
+        // Live headroom and outstanding reservations remain separate gates.
+        if policy.config.memory_budget_mib == 0 && policy.config.admission == Admission::MemoryFirst
+        {
+            #[cfg(target_os = "macos")]
+            {
+                let physical = crate::telemetry::physical_memory_mib()
+                    .ok_or_else(|| invalid("physical memory telemetry missing"))?;
+                policy.config.memory_budget_mib = physical.saturating_mul(3) / 4;
+                // Charge unconsumed reservations against fresh headroom.
+                // Only observed, discounted allocation can be credited.
+                if policy.config.live_reservation_credit_pct == 0 {
+                    policy.config.live_reservation_credit_pct = 25;
+                }
+            }
+        }
         if policy.config.memory_budget_mib == 0
             || (policy.config.profiles.is_empty() && !policy.config.adaptive_memory)
         {
