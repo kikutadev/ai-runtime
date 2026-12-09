@@ -28,7 +28,7 @@ JSONのサイズ上限をシリアライズ中にも適用し、checkpointの学
 
 ### 実行基盤リファクタリングの完了条件
 
-foregroundの監視を既存kqueueへ統合し、専用telemetry thread・Record全複製・終了時joinを廃止する。子へのlease継承は直接execを除きspawn_inheritingに統一する。受付中のクラス更新は変更時だけ割り当て、完了時の観測・応答・保存の重複を点検する。CLIの終了コードとJSON上限の共通契約、現行仕様・公開パッケージを照合する。完了条件: 回帰試験・Clippy・release・実運用checkpoint/history照合・本番revision確認。実GPUは他の実行を妨げない場合のみ比較。現行アーキテクチャで必要な判定と観測は残し、根拠のない改修を継続しない。常駐モデル、異種GPU工程、KV cache等の新機能開発とは区別する。
+**実装・検証・配備済み／常駐broker切替未完了:** foreground観測を既存kqueue監督ループへ統合し、専用telemetry thread・Record全複製・終了時joinを廃止。監督付きGPU子へのlease継承をspawn_inheritingに統一し、記録なしの親SIGKILL後も子のleaseを保護する。受付中のクラス更新は変更時のみ割当、起動時のprofile照会を共通化、CLI wait/runの終了コードとJSON出力、エンコード容量の上限を整理。現行仕様と公開パッケージの内容を照合。Rust 97件・Python 14件、Clippy、release成功。966件・341グループの履歴（全期間/1時間/24時間）とcheckpoint・policy応答完全一致（automatic 34、実効profile 11）。記録付きCPUコマンド（1.3秒）で監視スレッド2→1、host sample 3、child sample 6は一致。前回の実GPU比較に加えて今回の再比較は画像生成ジョブ稼働中のため実施せず。revision 9a83afdの配備先バイナリ一致とdirectの実行履歴を確認済み。brokerは実行中1件・待機3件のため正常shutdownを拒否し旧版6558e69のまま。全ジョブ終了後に正常shutdown・launchctl kickstart・ai-runのrevision照合が必要。構造整理の実装範囲はここで閉じ、必要な判定・観測を残す。常駐モデル、異種GPU工程、KV cache等はロードマップの新機能として扱う。
 
 ## 現在地と優先ロードマップ
 
