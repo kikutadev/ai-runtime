@@ -3855,5 +3855,57 @@
     "one_packed_forward_payload_bytes": 7529331712,
     "avoided_payload_bytes": 22587995136,
     "basis": "Derived from BF16 layer tensor shapes and FP32 connector shapes in native_metal/text.rs; logical weight payload, not measured disk traffic or DRAM traffic."
+  },
+  "work_reporting_smoke": {
+    "engine_sha256": "63ab57067e3879a0b733e31f46d797b71d4983fedca8112697739e9b5afc44ad",
+    "work": {
+      "completed_requests": 4,
+      "input_tokens": 18
+    },
+    "run_ms": 1567,
+    "output_exact": true,
+    "clean_endpoints": true,
+    "other_submissions": 0,
+    "history_summary": {
+      "completed_requests": 4,
+      "input_tokens": 18,
+      "reported_runs": 1,
+      "requests_per_summed_run_second": 2.525252525252525,
+      "summed_run_ms": 1584
+    },
+    "metrics_before": {
+      "cpu_busy_pct": null,
+      "elapsed_ms": 0,
+      "gpu_allocated_bytes": 3296788480,
+      "gpu_busy_pct": 23,
+      "gpu_in_use_bytes": 2427322368,
+      "gpu_renderer_busy_pct": 22,
+      "gpu_tiler_busy_pct": 23,
+      "memory_file_backed_bytes": 24091852800,
+      "memory_free_bytes": 1283653632,
+      "memory_inactive_bytes": 16010690560,
+      "memory_pressure_raw": 1,
+      "memory_total_bytes": 34359738368,
+      "sample_us": 110,
+      "swap_used_bytes": 1117257728,
+      "swapout_pages": 153491447
+    },
+    "metrics_after": {
+      "cpu_busy_pct": null,
+      "elapsed_ms": 0,
+      "gpu_allocated_bytes": 3292413952,
+      "gpu_busy_pct": 17,
+      "gpu_in_use_bytes": 2417786880,
+      "gpu_renderer_busy_pct": 17,
+      "gpu_tiler_busy_pct": 17,
+      "memory_file_backed_bytes": 24099749888,
+      "memory_free_bytes": 1279229952,
+      "memory_inactive_bytes": 16010919936,
+      "memory_pressure_raw": 1,
+      "memory_total_bytes": 34359738368,
+      "sample_us": 720,
+      "swap_used_bytes": 1117257728,
+      "swapout_pages": 153491447
+    }
   }
 }
