@@ -1,0 +1,14 @@
+{
+  "runtime_revision": "f9a1cff6f0a1119b2902a8e2055920cc8658798f",
+  "completed_requests": 2,
+  "outputs_exact": true,
+  "close_reason": "capacity",
+  "progress_status": "complete",
+  "response_ms": [
+    10727.682,
+    9562.53
+  ],
+  "run_ms": 20358,
+  "queue_ms": 22,
+  "second_accepted": true
+}
