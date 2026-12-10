@@ -151,7 +151,7 @@ fn backfill_candidate<'a>(
         .filter(|j| {
             j.id != head.id
                 && j.state == State::Queued
-                && j.resource == Resource::Gpu
+                && j.resource == head.resource
                 && j.priority == h.priority
                 && !j.resident
         })
@@ -233,9 +233,10 @@ pub(super) fn mark_waiting(
     let now = Instant::now();
     let blocker = if reason == "unknown_class" {
         Some(
-            if let Some(active) = jobs.values().find(|j| {
-                j.row.resource == Resource::Gpu && j.child.is_some() && j.row.class.is_none()
-            }) {
+            if let Some(active) = jobs
+                .values()
+                .find(|j| j.row.resource.uses_gpu() && j.child.is_some() && j.row.class.is_none())
+            {
                 format!("running:{}", active.row.label)
             } else {
                 format!("queued:{}", jobs[&head].row.label)
@@ -245,8 +246,7 @@ pub(super) fn mark_waiting(
         None
     };
     for job in jobs.values_mut().filter(|j| {
-        j.row.state == State::Queued
-            && (j.row.resource == Resource::Gpu) == (resource == Resource::Gpu)
+        j.row.state == State::Queued && j.row.resource.uses_gpu() == resource.uses_gpu()
     }) {
         job.wait_for(
             if shared || job.row.id == head {
@@ -361,31 +361,24 @@ fn queue_head<'a>(
     policy: Option<&AdmissionPolicy<'_>>,
     now: Instant,
 ) -> Option<u64> {
-    jobs.filter(|j| {
-        j.state == State::Queued
-            && if resource == Resource::Gpu {
-                j.resource == Resource::Gpu
-            } else {
-                j.resource != Resource::Gpu
-            }
-    })
-    .max_by(|a, b| {
-        // Evaluate both jobs at the same instant. Keep priority
-        // and aging ahead of any predicted service time.
+    jobs.filter(|j| j.state == State::Queued && j.resource.uses_gpu() == resource.uses_gpu())
+        .max_by(|a, b| {
+            // Evaluate both jobs at the same instant. Keep priority
+            // and aging ahead of any predicted service time.
 
-        let estimate = |j: &SchedulingJob<'_>| {
-            if resource == Resource::Gpu && !j.resident {
-                policy.map_or(f64::INFINITY, |p| p.queue_estimate_ms(j.class))
-            } else {
-                f64::INFINITY
-            }
-        };
-        queue_rank(a, now)
-            .cmp(&queue_rank(b, now))
-            .then_with(|| estimate(b).total_cmp(&estimate(a)))
-            .then_with(|| b.id.cmp(&a.id))
-    })
-    .map(|j| j.id)
+            let estimate = |j: &SchedulingJob<'_>| {
+                if resource.uses_gpu() && !j.resident {
+                    policy.map_or(f64::INFINITY, |p| p.queue_estimate_ms(j.class))
+                } else {
+                    f64::INFINITY
+                }
+            };
+            queue_rank(a, now)
+                .cmp(&queue_rank(b, now))
+                .then_with(|| estimate(b).total_cmp(&estimate(a)))
+                .then_with(|| b.id.cmp(&a.id))
+        })
+        .map(|j| j.id)
 }
 
 pub(super) fn select_next(
@@ -413,7 +406,7 @@ pub(super) fn select_next(
     }
     if jobs.values().any(|j| j.child.is_some()) {
         let pressure = crate::telemetry::memory_pressure_raw();
-        if resource == Resource::Gpu && running > 0 {
+        if resource.uses_gpu() && running > 0 {
             host_risk.observe_pressure(pressure);
         }
         if pressure != Some(1) {
@@ -423,11 +416,11 @@ pub(super) fn select_next(
     }
     // Only the candidate being considered for admission needs
     // filesystem revalidation; no repeated stats on the queue.
-    if resource == Resource::Gpu && jobs.get_mut(&id).unwrap().refresh_identity(policy) {
+    if resource.uses_gpu() && jobs.get_mut(&id).unwrap().refresh_identity(policy) {
         return Selection::Retry;
     }
     let mut allocated_credit = None;
-    if resource == Resource::Gpu && running > 0 {
+    if resource.uses_gpu() && running > 0 {
         if let Some(reason) = host_risk.reason() {
             mark_waiting(jobs, resource, id, reason, true);
             return Selection::Blocked;
@@ -447,8 +440,13 @@ pub(super) fn select_next(
         }
         let active: Vec<_> = jobs
             .values()
-            .filter(|j| j.row.resource == Resource::Gpu && j.child.is_some())
+            .filter(|j| j.row.resource.uses_gpu() && j.child.is_some())
             .collect();
+        let candidate_mode = jobs[&id].row.resource;
+        if active.iter().any(|j| j.row.resource != candidate_mode) {
+            mark_waiting(jobs, resource, id, "execution_mode_conflict", false);
+            return Selection::Blocked;
+        }
         let running_classes: Option<Vec<&str>> =
             active.iter().map(|j| j.row.class.as_deref()).collect();
         let mut backfill = BackfillSearch::default();

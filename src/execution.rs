@@ -21,6 +21,12 @@ impl Resource {
         }
     }
 
+    /// Both ordinary and cooperative GPU jobs consume a full-lifetime
+    /// reservation under the broker. Direct cooperative mode is separate.
+    pub(crate) fn uses_gpu(self) -> bool {
+        self != Self::Cpu
+    }
+
     pub(crate) fn configure(self, command: &mut std::process::Command) {
         ai_runtime::configure_engine(command, self == Self::Gpu, self == Self::Cooperative);
     }

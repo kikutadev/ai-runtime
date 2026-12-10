@@ -746,7 +746,9 @@ impl Recorder {
         &self,
         evidence: &BrokerEvidence,
     ) -> Option<crate::planner::CompletionObservation<'_>> {
-        if self.record.resource != "gpu" || self.record.started_unix_ms.is_none() {
+        if !matches!(self.record.resource.as_str(), "gpu" | "cooperative")
+            || self.record.started_unix_ms.is_none()
+        {
             return None;
         }
         let tree = self.record.tree_footprint.as_ref();
@@ -797,6 +799,7 @@ impl Recorder {
         };
         Some(crate::planner::CompletionObservation {
             label: &self.record.label,
+            cooperative: self.record.resource == "cooperative",
             run_ms: self.record.run_ms,
             start_gpu_pct: self.record.at_start.as_ref().and_then(|s| s.gpu_busy_pct),
             io_band,

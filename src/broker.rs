@@ -271,6 +271,7 @@ impl JobRow {
 impl Job {
     fn refresh_identity(&mut self, policy: Option<&Policy>) -> bool {
         if self.session.is_some()
+            || self.row.resource != Resource::Gpu
             || (self.row.evidence.automatic_key.is_none() && self.row.class.is_some())
         {
             return false;
@@ -292,7 +293,7 @@ impl Job {
     }
 
     fn reservation_exceeded(&self, policy: &Policy) -> bool {
-        self.row.resource == Resource::Gpu
+        self.row.resource.uses_gpu()
             && self.child.is_some()
             && self
                 .row
@@ -423,7 +424,7 @@ impl Job {
         });
     }
     fn observe_request_progress(&mut self, pid: u32, terminal: bool) {
-        if self.row.resource != Resource::Gpu {
+        if !self.row.resource.uses_gpu() {
             return;
         }
         let Some(started) = self.row.started else {
@@ -501,13 +502,15 @@ impl Job {
             }
             let Some((status, peak_rss)) = crate::kernel::reap_group(
                 self.child.as_ref().unwrap(),
-                self.row.state == State::Cancelling || self.session.is_some(),
+                self.row.state == State::Cancelling
+                    || self.session.is_some()
+                    || self.row.resource == Resource::Cooperative,
             )?
             else {
                 return Ok(());
             };
             let snapshot = sampler.sample();
-            if self.row.resource == Resource::Gpu {
+            if self.row.resource.uses_gpu() {
                 host_risk.observe(snapshot, initial);
             }
             if let Some(recorder) = &mut self.recorder {
@@ -515,7 +518,7 @@ impl Job {
             }
             self.peak_rss = peak_rss;
             self.observe_request_progress(child_id, true);
-            if self.row.resource == Resource::Gpu
+            if self.row.resource.uses_gpu()
                 && status.success()
                 && self.row.state != State::Cancelling
             {
@@ -581,6 +584,7 @@ fn open_log(path: &Path) -> io::Result<File> {
 }
 fn launch(
     job: &mut Job,
+    dir: &Path,
     fd: i32,
     gpu_children: usize,
     sampler: &mut Sampler,
@@ -601,7 +605,16 @@ fn launch(
     command.env_remove("AI_RUNTIME_GPU_LEASE_HELD");
     command.env_remove("AI_RUNTIME_COOPERATIVE");
     job.row.resource.configure(&mut command);
-    if job.row.resource == Resource::Gpu {
+    if job.row.resource == Resource::Cooperative {
+        // All managed GPU jobs inherit the external exclusion lease. Only
+        // cooperative workers use the inner stage lock, in this broker's
+        // state directory (not a client-supplied environment override).
+        command
+            .env("AI_RUNTIME_GPU_LEASE_HELD", "1")
+            .env("AI_RUNTIME_MANAGED_STAGE", "1")
+            .env("AI_RUNTIME_STATE_DIR", dir);
+    }
+    if job.row.resource.uses_gpu() {
         command.env(
             "AI_RUNTIME_METAL_REPORT",
             job.row.log_dir.join("metal-allocation.json"),
@@ -623,7 +636,7 @@ fn launch(
         .stdout(out)
         .stderr(err)
         .process_group(0);
-    let child = if job.row.resource == Resource::Gpu {
+    let child = if job.row.resource.uses_gpu() {
         lease
             .ok_or_else(|| io::Error::other("GPU launch without lease"))?
             .spawn_inheriting(command)?
@@ -637,7 +650,7 @@ fn launch(
     job.child = Some(child);
     job.row.started = Some(Instant::now());
     job.row.state = State::Running;
-    if job.row.resource == Resource::Gpu {
+    if job.row.resource.uses_gpu() {
         job.row.evidence.gpu_children_at_start = Some(gpu_children);
         job.row.evidence.peak_gpu_children = Some(gpu_children);
     }

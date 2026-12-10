@@ -472,7 +472,7 @@ fn broker_advertises_engine_mode() {
         "--",
         "/bin/sh",
         "-c",
-        "test \"$AI_RUNTIME_COOPERATIVE\" = 1 && test \"$AI_RUNTIME_GPU_LEASE_HELD\" != 1",
+        "test \"$AI_RUNTIME_COOPERATIVE\" = 1 && test \"$AI_RUNTIME_GPU_LEASE_HELD\" = 1 && test \"$AI_RUNTIME_MANAGED_STAGE\" = 1",
     ]);
     assert_eq!(b.get(&["wait", &cooperative])["state"], "succeeded");
     b.shutdown();
@@ -2274,5 +2274,119 @@ fn qualified_resident_keeps_reservation_and_yields_only_to_blocked_work() {
     let next = b.get(&["wait", &large]);
     assert!(next["started_us"].as_u64().unwrap() >= end["ended_us"].as_u64().unwrap());
     assert_eq!(next["state"], "succeeded");
+    b.shutdown();
+}
+
+#[test]
+fn managed_stage_worker() {
+    let Ok(role) = std::env::var("AIR_MANAGED_STAGE_TEST_ROLE") else {
+        return;
+    };
+    let dir = PathBuf::from(std::env::var_os("AIR_MANAGED_STAGE_TEST_DIR").unwrap());
+    assert_eq!(std::env::var("AI_RUNTIME_GPU_LEASE_HELD").unwrap(), "1");
+    assert_eq!(std::env::var("AI_RUNTIME_MANAGED_STAGE").unwrap(), "1");
+    let mut gate = ai_runtime::StageGate::from_env().unwrap().unwrap();
+    if role == "first" {
+        let _guard = gate
+            .try_enter()
+            .unwrap()
+            .expect("managed stage must not deadlock on its outer lease");
+        fs::write(dir.join("held"), "").unwrap();
+        let deadline = Instant::now() + Duration::from_secs(8);
+        while !dir.join("release").exists() {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    } else {
+        assert!(gate.try_enter().unwrap().is_none());
+        fs::write(dir.join("blocked"), "").unwrap();
+        let _guard = gate.enter().unwrap();
+        fs::write(dir.join("acquired"), "").unwrap();
+    }
+}
+
+#[test]
+fn cooperative_workers_share_budget_and_inner_gate_without_bypassing_outer_lease() {
+    let mut b = Broker::new(Some(json!({
+        "admission":"memory_first","memory_budget_mib":256,
+        "max_gpu_jobs":4,"cache_credit_pct":25,"reserve_free_mib":0,
+        "profiles":{
+            "stage":{"solo_ms":1000,"peak_mib":128,"max_cohort_jobs":4},
+            "opaque":{"solo_ms":1000,"peak_mib":128,"max_cohort_jobs":4}
+        }
+    })));
+    let exe = std::env::current_exe().unwrap();
+    let dir = b.dir.to_str().unwrap();
+    let run = |role: &str| {
+        b.submit(&[
+            "--resource",
+            "cooperative",
+            "--class",
+            "stage",
+            "--",
+            "/usr/bin/env",
+            &format!("AIR_MANAGED_STAGE_TEST_ROLE={role}"),
+            &format!("AIR_MANAGED_STAGE_TEST_DIR={dir}"),
+            exe.to_str().unwrap(),
+            "--exact",
+            "managed_stage_worker",
+        ])
+    };
+    let wait_file = |name: &str| {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !b.dir.join(name).exists() {
+            assert!(Instant::now() < deadline, "missing {name}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    let first = run("first");
+    wait_file("held");
+    assert_eq!(
+        b.call(&["direct", "--try", "--", "/usr/bin/true"])
+            .status
+            .code(),
+        Some(75)
+    );
+    let second = run("second");
+    wait_file("blocked");
+    assert!(!b.dir.join("acquired").exists());
+    let third = b.submit(&[
+        "--resource",
+        "cooperative",
+        "--class",
+        "stage",
+        "--",
+        "/bin/sleep",
+        "0.1",
+    ]);
+    let queued = b.get(&["job", &third]);
+    assert_eq!(queued["state"], "queued");
+    assert_eq!(queued["wait_reason"], "memory_budget");
+    b.get(&["cancel", &third]);
+    let opaque = b.submit(&["--class", "opaque", "--", "/usr/bin/true"]);
+    assert_eq!(b.get(&["job", &opaque])["state"], "queued");
+    assert_eq!(
+        b.get(&["job", &opaque])["wait_reason"],
+        "execution_mode_conflict"
+    );
+    let cpu = b.submit(&["--resource", "cpu", "--", "/usr/bin/true"]);
+    assert_eq!(b.get(&["wait", &cpu])["state"], "succeeded");
+    fs::write(b.dir.join("release"), "").unwrap();
+    let a = b.get(&["wait", &first]);
+    let z = b.get(&["wait", &second]);
+    assert_eq!(a["state"], "succeeded");
+    assert_eq!(z["state"], "succeeded");
+    assert_eq!(z["broker_evidence"]["peak_gpu_children"], 2);
+    assert_eq!(z["broker_evidence"]["declared_peak_mib"], 128);
+    assert!(b.dir.join("acquired").exists());
+    let normal = b.get(&["wait", &opaque]);
+    assert_eq!(normal["state"], "succeeded");
+    assert!(normal["started_us"].as_u64().unwrap() >= a["ended_us"].as_u64().unwrap());
+    assert!(normal["started_us"].as_u64().unwrap() >= z["ended_us"].as_u64().unwrap());
+    assert!(
+        b.call(&["direct", "--try", "--", "/usr/bin/true"])
+            .status
+            .success()
+    );
     b.shutdown();
 }

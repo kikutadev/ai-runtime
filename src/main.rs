@@ -217,7 +217,7 @@ fn execute(action: Action) -> io::Result<u8> {
             record,
             argv,
         } => {
-            if resource == Resource::Gpu
+            if resource.uses_gpu()
                 && env::var_os("AI_RUNTIME_GPU_LEASE_HELD").as_deref() == Some(OsStr::new("1"))
             {
                 return Err(io::Error::other(

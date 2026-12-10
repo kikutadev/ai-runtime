@@ -5,6 +5,7 @@ use std::time::Instant;
 
 pub(crate) struct CompletionObservation<'a> {
     pub label: &'a str,
+    pub cooperative: bool,
     pub run_ms: Option<u64>,
     pub start_gpu_pct: Option<u64>,
     pub io_band: u8,
@@ -37,10 +38,10 @@ impl Policy {
             ..
         } = observation;
         evidence.solo_host_gpu_growth_bytes = solo_gpu_growth;
-        if evidence.resident_session.is_some() {
-            // A resident lifetime includes arbitrary client idle time.
-            // Retain memory-risk feedback but never qualify ordinary timing,
-            // throughput, or clean-solo recovery with this observation.
+        if evidence.resident_session.is_some() || observation.cooperative {
+            // Resident idle and cooperative stage waiting are not ordinary
+            // service times. Retain memory-risk feedback but do not learn
+            // ordinary throughput or qualify recovery from these lifetimes.
             evidence.memory_adaptation = self.observe_memory(
                 evidence.class.as_deref(),
                 adaptive_peak,
@@ -178,6 +179,7 @@ mod tests {
             ..Default::default()
         };
         let observation = CompletionObservation {
+            cooperative: false,
             label: "a",
             run_ms: Some(1000),
             start_gpu_pct: Some(0),

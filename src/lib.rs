@@ -146,6 +146,19 @@ impl StageGate {
     }
 
     pub fn open() -> io::Result<Self> {
+        if env::var_os("AI_RUNTIME_MANAGED_STAGE").as_deref() == Some(std::ffi::OsStr::new("1")) {
+            if env::var_os("AI_RUNTIME_GPU_LEASE_HELD").as_deref()
+                != Some(std::ffi::OsStr::new("1"))
+            {
+                return Err(io::Error::other(
+                    "managed stage requires a whole-lifetime broker lease",
+                ));
+            }
+            return Ok(Self {
+                lease: Some(GpuLease::open_named(&state_dir()?, "stage.lock")?),
+                held: false,
+            });
+        }
         if env::var_os("AI_RUNTIME_GPU_LEASE_HELD").as_deref() == Some(std::ffi::OsStr::new("1")) {
             return Err(io::Error::other(
                 "whole-process GPU lease already held; use cooperative resource mode",
@@ -292,6 +305,7 @@ pub extern "C" fn air_stage_next_chunk(current: u32, elapsed: u64, target: u64, 
 /// Advertise the launcher's lease mode to an engine. The marker is a
 /// deadlock diagnostic, not proof of lock ownership or a security boundary.
 pub fn configure_engine(command: &mut std::process::Command, full_lease: bool, cooperative: bool) {
+    command.env_remove("AI_RUNTIME_MANAGED_STAGE");
     command.env_remove("AI_RUNTIME_METAL_REPORT");
     command.env_remove("AI_RUNTIME_REQUEST_REPORT");
     command.env_remove("AI_RUNTIME_SESSION_DIR");

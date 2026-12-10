@@ -89,7 +89,7 @@ impl Runtime {
                 *last_host_sample = Some(Instant::now());
                 if jobs
                     .values()
-                    .any(|j| j.row.resource == Resource::Gpu && j.child.is_some())
+                    .any(|j| j.row.resource.uses_gpu() && j.child.is_some())
                 {
                     host_risk.observe(snapshot, *memory_at_group_start);
                 }
@@ -124,7 +124,7 @@ impl Runtime {
         }
         if !jobs
             .values()
-            .any(|j| j.row.resource == Resource::Gpu && j.child.is_some())
+            .any(|j| j.row.resource.uses_gpu() && j.child.is_some())
         {
             *lease = None;
             *recovery_cohort = RecoveryCohort::default();
@@ -199,9 +199,13 @@ impl Runtime {
                 } else if record.as_ref().is_some_and(|r| !valid_label(r)) {
                     error("invalid record label")
                 } else if class.as_ref().is_some_and(|c| {
-                    resource != Resource::Gpu
+                    !resource.uses_gpu()
+                        || !valid_label(c)
                         || policy.is_none_or(|p| {
-                            p.profile(c).is_none() || p.learning.automatic.contains_key(c)
+                            p.profile(c).is_none()
+                                || p.learning.automatic.contains_key(c)
+                                || (resource == Resource::Cooperative
+                                    && p.config.admission != crate::planner::Admission::MemoryFirst)
                         })
                 }) {
                     error("unknown GPU class or missing policy")
@@ -314,9 +318,7 @@ impl Runtime {
             }
             Request::SessionSend { id, payload } => {
                 let competing = jobs.values().any(|j| {
-                    j.row.id != id
-                        && j.row.resource == Resource::Gpu
-                        && j.row.state == State::Queued
+                    j.row.id != id && j.row.resource.uses_gpu() && j.row.state == State::Queued
                 });
                 match jobs.get_mut(&id) {
                     Some(j) => {
@@ -485,12 +487,7 @@ impl Runtime {
                 let mut running = jobs
                     .values()
                     .filter(|j| {
-                        j.child.is_some()
-                            && if resource == Resource::Gpu {
-                                j.row.resource == Resource::Gpu
-                            } else {
-                                j.row.resource != Resource::Gpu
-                            }
+                        j.child.is_some() && j.row.resource.uses_gpu() == resource.uses_gpu()
                     })
                     .count();
                 loop {
@@ -540,7 +537,8 @@ impl Runtime {
                             .filter(|p| !p.cache_files.is_empty())
                             .map(|p| crate::cache::probe(p.cache_files));
                     }
-                    if let Err(e) = launch(job, fd, running + 1, host_sampler, lease.as_ref()) {
+                    if let Err(e) = launch(job, dir, fd, running + 1, host_sampler, lease.as_ref())
+                    {
                         if let Some(child) = job.child.take() {
                             crate::kernel::kill_and_reap_group(child);
                         }
@@ -561,7 +559,9 @@ impl Runtime {
                         if resource == Resource::Gpu {
                             if policy.is_some_and(|p| p.config.adaptive_memory) {
                                 recovery_cohort.start(
-                                    if job.session.is_some() {
+                                    if job.session.is_some()
+                                        || job.row.resource == Resource::Cooperative
+                                    {
                                         None
                                     } else {
                                         job.recorder.as_ref().and(job.row.class.as_deref())
@@ -575,7 +575,7 @@ impl Runtime {
                             }
                             for active in jobs
                                 .values_mut()
-                                .filter(|j| j.row.resource == Resource::Gpu && j.child.is_some())
+                                .filter(|j| j.row.resource.uses_gpu() && j.child.is_some())
                             {
                                 active.row.evidence.peak_gpu_children = Some(
                                     active
@@ -598,7 +598,7 @@ impl Runtime {
         // is observed; unknown sessions still exclude every other GPU job.
         let competing = jobs
             .values()
-            .any(|j| j.row.resource == Resource::Gpu && j.row.state == State::Queued);
+            .any(|j| j.row.resource.uses_gpu() && j.row.state == State::Queued);
         for j in jobs
             .values_mut()
             .filter(|j| j.child.is_some() && j.session.is_some())
@@ -610,7 +610,7 @@ impl Runtime {
         }
         if !jobs
             .values()
-            .any(|j| j.row.resource == Resource::Gpu && j.child.is_some())
+            .any(|j| j.row.resource.uses_gpu() && j.child.is_some())
         {
             *lease = None;
         }

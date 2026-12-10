@@ -31,6 +31,7 @@ def main():
     parser.add_argument("--runtime", type=Path, required=True)
     parser.add_argument("--probe", type=Path, required=True)
     parser.add_argument("--repeats", type=int, default=5)
+    parser.add_argument("--chunks", nargs="+", type=int, choices=(1,4,16,32), default=[1,4,16,32])
     args = parser.parse_args()
     if not 3 <= args.repeats <= 20:
         parser.error("repeats must be 3..20")
@@ -41,25 +42,34 @@ def main():
         return json.loads(subprocess.check_output([runtime,"metrics"], timeout=5))
     with tempfile.TemporaryDirectory(prefix="air-stage-", dir="/tmp") as temp:
         env = {**os.environ, "AI_RUNTIME_STATE_DIR": temp}
+        for key in ("AI_RUNTIME_GPU_LEASE_HELD", "AI_RUNTIME_MANAGED_STAGE", "AI_RUNTIME_COOPERATIVE"):
+            env.pop(key, None)  # isolated scratch locks under the outer benchmark lease
         gate = json.loads(subprocess.check_output([probe,"--gate-bench"], env=env, timeout=10))
         results = {}
         expected_checksums = None
-        for chunk in (1,4,16,32):
+        policy = {"admission":"memory_first","memory_budget_mib":1024,
+                  "max_gpu_jobs":2,"reserve_free_mib":256,"cache_credit_pct":25,
+                  "profiles":{"stage":{"solo_ms":1000,"peak_mib":512,"max_cohort_jobs":2}}}
+        for chunk in args.chunks:
             base = [[probe, "32", "32", "8", str(chunk), "8000000"],
                     [probe, "64", "32", "32", str(chunk), "8000000"]]
             direct = [b+["direct"] for b in base]
             gated = [b+["cooperative"] for b in base]
             leased = [[runtime,"direct","--supervise","--",*b] for b in direct]
-            with server(runtime) as (path, _, _):
+            with server(runtime, policy) as (path, _, _):
                 def broker_stage():
                     start = time.perf_counter()
                     ids = [rpc(path, {"op":"submit","argv":argv,"cwd":os.getcwd(),
-                                     "resource":"cooperative","priority":0,"class":None})["id"] for argv in gated]
+                                     "resource":"cooperative","priority":0,"class":"stage"})["id"] for argv in gated]
                     jobs = [rpc(path,{"op":"wait","id":id_}) for id_ in ids]
                     wall = (time.perf_counter()-start)*1000
                     if any(j["state"]!="succeeded" for j in jobs):
                         raise RuntimeError("broker stage job failed")
-                    return wall, [json.loads(Path(j["stdout"]).read_text()) for j in jobs]
+                    return wall, [{**json.loads(Path(j["stdout"]).read_text()),
+                                   "broker_peak_gpu_children":j["broker_evidence"]["peak_gpu_children"],
+                                   "declared_peak_mib":j["broker_evidence"]["declared_peak_mib"],
+                                   "queue_ms":j["queue_ms"],
+                                   "queue_reason_us":j["broker_evidence"]["queue_reason_us"]} for j in jobs]
                 modes = {"serial":lambda: run(direct,env,False),
                          "parallel":lambda: run(direct,env,True),
                          "whole_lease":lambda: run(leased,env,True),
@@ -80,10 +90,12 @@ def main():
                             raise RuntimeError("output mismatch")
                         samples[mode].append({"wall_ms":wall, "jobs":rows,
                             "gpu_before":pre["gpu_busy_pct"],"gpu_after":post["gpu_busy_pct"],
-                            "pressure_before":pre["memory_pressure_raw"],"pressure_after":post["memory_pressure_raw"]})
+                            "pressure_before":pre["memory_pressure_raw"],"pressure_after":post["memory_pressure_raw"],
+                            "swap_before":pre["swap_used_bytes"],"swap_after":post["swap_used_bytes"],
+                            "swapout_before":pre["swapout_pages"],"swapout_after":post["swapout_pages"]})
                 results[str(chunk)] = {"median_ms":{k:statistics.median(x["wall_ms"] for x in v) for k,v in samples.items()}, "samples":samples}
     print(json.dumps({"workload":"dependent_metal_synthetic_not_inference","gate":gate,
-                      "repeats":args.repeats,"results":results},indent=2))
+                      "repeats":args.repeats,"policy":policy,"results":results},indent=2))
 
 
 if __name__ == "__main__":

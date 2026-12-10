@@ -140,7 +140,7 @@ let mut gate = StageGate::from_env()?;
 
 上のコードは接続例です（Metal処理は省略しています）。実際の Metal 実装例は [stage_probe.swift](../benchmarks/stage_probe.swift) を参照してください。エンジン自身が GPU の処理完了を確認してから guard を解放します。gate は GPU 同期を代行しません。同じ state directory を使ってください。
 
-対応済みエンジンは `run --resource cooperative -- ENGINE ...` または `submit --resource cooperative -- ENGINE ...` で起動します。起動側が `AI_RUNTIME_COOPERATIVE=1` を設定します。エンジンは `StageGate::from_env()` で無効時に通常動作を維持します。通常 GPU run / submit は全プロセス lease のマーカーを設定し、StageGate::open / from_env は二重取得を拒否します。マーカーは誤設定防止用で、OSによる所有権証明ではありません。手動で環境を削除・上書きした場合や別のロックを直接開く場合は保護されません。協調プロセスは CPU と共通の2枠を使い、通常の GPU ジョブと同じ lease で競合します。全ての GPU 投入箇所をエンジン側で保護する必要があります。メモリの予約・厳密な優先度・強制プリエンプトは未実装です。
+対応済みエンジンは `run --resource cooperative -- ENGINE ...` または `submit --resource cooperative -- ENGINE ...` で起動します。起動側が `AI_RUNTIME_COOPERATIVE=1` を設定します。エンジンは `StageGate::from_env()` で無効時に通常動作を維持します。通常GPU run / submit は全プロセスleaseのマーカーを設定し、StageGate::open/from_envは二重取得を拒否します。broker管理のcooperativeでは専用マーカーによって別のstage.lockを使います。マーカーは誤設定防止用で、OSによる所有権証明ではありません。手動で環境を削除・上書きした場合や別のロックを直接開く場合は保護されません。broker管理の協調プロセスはGPU枠・全寿命のメモリ予約・外部排他leaseを通常GPUジョブと共有し、更新したライブラリの内側stage.lockで同期します。未知は排他、明示memory-first classで協調同士の並列受付を行います。通常GPUとの混在はまだ許可しません。全GPU投入箇所をエンジン側で保護してください。工程ごとの動的予約・厳密な優先度・強制プリエンプトは未実装です。
 
 次のコマンドでベンチマークを再現できます。
 
