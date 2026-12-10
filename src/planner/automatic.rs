@@ -5,7 +5,7 @@ use std::{
     collections::BTreeMap,
     hash::{Hash, Hasher},
     os::unix::fs::MetadataExt,
-    path::{Path, PathBuf},
+    path::Path,
 };
 
 #[derive(Clone, Default, Deserialize, Serialize)]
@@ -89,8 +89,9 @@ impl ScaleBand {
 }
 
 // Versioned, local metadata identity. Never store argv or environment.
-// Labels still identify model/settings; direct file arguments identify
-// executable/script/weight changes without reading large model files.
+// The workload label is the caller's resource/configuration contract.
+// Request data is not an implementation version. Explicit dependency files
+// can additionally identify model/script changes without reading weights.
 pub(crate) fn workload_key(
     label: &str,
     argv: &[String],
@@ -163,29 +164,8 @@ pub(crate) fn workload_key(
         }
         return Some(format!("auto-{:016x}", h.finish()));
     }
-    // Explicit output destinations are not inputs, even if they already
-    // exist from an earlier run. Unrecognized positional file arguments
-    // remain part of the identity; never guess that an input is an output.
-    let mut output = false;
-    for a in argv.iter().skip(1).take(128) {
-        if output {
-            output = false;
-            continue;
-        }
-        if matches!(a.as_str(), "--output" | "--output-dir" | "--out" | "-o") {
-            output = true;
-            continue;
-        }
-        let p = PathBuf::from(a);
-        if a.len() <= 4096
-            && !a.starts_with('-')
-            && (p.is_absolute() || p.components().count() > 1)
-            && let Ok(m) = std::fs::metadata(resolve(&p))
-            && m.is_file()
-        {
-            metadata(&m, &mut h);
-        }
-    }
+    // Keep the base identity used by existing labels without file arguments.
+    // Do not infer immutable dependencies from opaque request argv.
     Some(format!("auto-{:016x}", h.finish()))
 }
 
@@ -534,34 +514,47 @@ mod tests {
     }
 
     #[test]
-    fn output_paths_do_not_invalidate_input_identity() {
-        let root = std::env::temp_dir().join(format!("air-key-output-{}", std::process::id()));
+    fn request_files_do_not_fragment_workload_identity() {
+        let root = std::env::temp_dir().join(format!("air-key-request-{}", std::process::id()));
         std::fs::create_dir(&root).unwrap();
-        struct Cleanup(PathBuf);
+        struct Cleanup(std::path::PathBuf);
         impl Drop for Cleanup {
             fn drop(&mut self) {
                 let _ = std::fs::remove_dir_all(&self.0);
             }
         }
         let _cleanup = Cleanup(root.clone());
-        let model = root.join("model.bin");
+        let engine = root.join("engine");
+        let input = root.join("request-a.json");
         let output = root.join("out.bin");
-        std::fs::write(&model, "model").unwrap();
-        let args = vec![
-            "/usr/bin/true".into(),
-            model.to_string_lossy().into_owned(),
-            "--output".into(),
+        std::fs::write(&engine, "engine v1").unwrap();
+        std::fs::write(&input, "request A").unwrap();
+        let mut args = vec![
+            engine.to_string_lossy().into_owned(),
+            input.to_string_lossy().into_owned(),
             output.to_string_lossy().into_owned(),
         ];
-        let key = workload_key("stable-model", &args, &root, None).unwrap();
+        let key = workload_key("stable-model-512", &args, &root, None).unwrap();
         std::fs::write(&output, "output").unwrap();
+        let input2 = root.join("request-b.json");
+        std::fs::write(&input2, "request B").unwrap();
+        args[1] = input2.to_string_lossy().into_owned();
         assert_eq!(
-            workload_key("stable-model", &args, &root, None).unwrap(),
+            workload_key("stable-model-512", &args, &root, None).unwrap(),
             key
         );
-        std::fs::write(&model, "changed model").unwrap();
+        std::fs::write(&input2, "another request").unwrap();
+        assert_eq!(
+            workload_key("stable-model-512", &args, &root, None).unwrap(),
+            key
+        );
         assert_ne!(
-            workload_key("stable-model", &args, &root, None).unwrap(),
+            workload_key("stable-model-1024", &args, &root, None).unwrap(),
+            key
+        );
+        std::fs::write(&engine, "engine version 2").unwrap();
+        assert_ne!(
+            workload_key("stable-model-512", &args, &root, None).unwrap(),
             key
         );
     }
@@ -570,7 +563,7 @@ mod tests {
     fn declared_inputs_ignore_positional_outputs_and_fail_closed() {
         let root = std::env::temp_dir().join(format!("air-declared-key-{}", std::process::id()));
         std::fs::create_dir(&root).unwrap();
-        struct Cleanup(PathBuf);
+        struct Cleanup(std::path::PathBuf);
         impl Drop for Cleanup {
             fn drop(&mut self) {
                 let _ = std::fs::remove_dir_all(&self.0);

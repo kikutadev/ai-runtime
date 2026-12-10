@@ -1669,8 +1669,16 @@ fn automatic_learning_without_profiles_survives_restart_and_engine_change() {
         b.get(&["wait", &c])["broker_evidence"]["peak_gpu_children"],
         2
     );
+    // The caller declares a new label for a new implementation version
+    // hidden behind the interpreter; arbitrary request files are not versions.
     fs::write(&script, source.replace("print('ok')", "print('updated')")).unwrap();
-    let next = b.submit(&args);
+    let next = b.submit(&[
+        "--record",
+        "auto-integration-v2",
+        "--",
+        "/usr/bin/python3",
+        script.to_str().unwrap(),
+    ]);
     let r = b.get(&["wait", &next]);
     assert!(r["class"].is_null());
     assert_ne!(r["broker_evidence"]["automatic_key"], key);

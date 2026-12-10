@@ -295,7 +295,7 @@ wrapper を含む実行では successful_tree_footprint の peak_sampled_sum_byt
 
 待機側だけでなく実行側の検証対象を選ぶには、`ai-runtime history` の `insights.foreground_queue_overlap` を参照します。`top_foreground_runs` は記録上単一の foreground 実行と重なった待機時間が長い構成です。複数重複・非重複・欠測も確認し、実行順序の比較や工程単位の並列化を試す候補を選びます。待機時間の削減見込みや実際の GPU カーネル競合を直接示す値ではありません。
 
-未知構成の並列化には手動profile追加は不要です。memory_first + adaptive_memory=trueで、同じ非機密ラベル・実行識別子の正常な単独観測2回を蓄積すると、自動profileを生成します。`ai-runtime policy` のautomaticとprofiles、`ai-runtime history` のautomatic_learning_eventsを確認してください。旧来のinsights.profile_calibrationは参考用のオフライン分析です。実行識別子のない過去の履歴は自動移行しません。学習後は通常要求から並列度を探索します。policy.automaticのbandsとhistoryのautomatic_scale_eventsで負荷帯・実完了率・枠の増減理由を確認できます。連続投入のCPU対照はbenchmarks/automatic_scale.pyで再現できます。
+未知構成の並列化には手動profile追加は不要です。memory_first + adaptive_memory=trueで、同じ非機密ラベル・実行版の正常な単独観測2回（完全なエンジン帰属は1回）を蓄積すると、自動profileを生成します。`ai-runtime policy` のautomaticとprofiles、`ai-runtime history` のautomatic_learning_eventsを確認してください。旧来のinsights.profile_calibrationは参考用のオフライン分析です。実行識別子のない過去の履歴は自動移行しません。学習後は通常要求から並列度を探索します。policy.automaticのbandsとhistoryのautomatic_scale_eventsで負荷帯・実完了率・枠の増減理由を確認できます。連続投入のCPU対照はbenchmarks/automatic_scale.pyで再現できます。
 
 ### 実運用brokerの直列・並列反復比較
 
@@ -328,7 +328,7 @@ ai-runtime history
 
 複数ファイルを出力するエンジンは、manifest の各jobに artifact_suffixes を指定できます。例: suffix が .out、artifact_suffixes が ["-positive-context.f32","-positive-pooled.f32"] なら、{output} を共通prefixとして、指定した2ファイルを比較します。各ファイルのサイズ・SHA-256と順序付き集合のハッシュを記録し、可変の計測JSON等は比較対象から明示的に除きます。異種組の個別実行時間の比較は history の insights.interference.pairs[].member_timing を参照します。[実測例](assets/cross-engine-condition-benchmark.json)。
 
-位置引数に生成先や一時ファイルが含まれ、実行ファイル以外の入力依存を完全に列挙できる場合は、環境変数 `AI_RUNTIME_IDENTITY_FILES='["model.safetensors","engine.py"]'` を指定して通常の run に渡せます。ラベルはモデル・設定・入力サイズを識別する必要があります。未指定では通常の識別を行い、不正・欠測の明示一覧は自動学習しません。
+通常は、ラベルと実行ファイル版を識別に使います。ラベルはモデル・設定・入力規模・wrapperや重みの版を区別してください。個別プロンプト・画像・一時ファイル名をラベルに入れません。版を固定した依存ファイルのmetadataまで識別したい場合は、環境変数 `AI_RUNTIME_IDENTITY_FILES='["model.safetensors","engine.py"]'` を指定します。不正・欠測の明示一覧は自動学習しません。
 
 先頭要求が追加実行できないとき、待機年齢にかかわらず同じ指定優先度の短い要求を限定的に先行させるには memory_first policy に `"backfill_max_jobs": 1` を指定し、idle時にreloadします。0で従来の先頭待ちになります。時間見積は保証ではないため、個別待機・応答と全完了時間を比較し、見積超過をhistoryのbroker_evidenceで確認してください。[比較データ](assets/backfill-mixed-benchmark.json)。
 
