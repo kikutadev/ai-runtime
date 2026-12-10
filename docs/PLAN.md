@@ -54,6 +54,10 @@
 
 現行cooperativeのCPU枠での起動はメモリ予約を通らず、通常GPUと重複し得る。broker管理下ではGPU/cooperativeを同じ受付・全寿命予約・ホストリスク・外部leaseの対象に統合する。cooperativeは明示memory-first classでのみ複数受付、未校正は排他。通常GPUとcooperativeは当面同一cohortに混在させない。brokerが継承する外部排他gpu.lockと、協調engineが同期済みGPU工程ごとに取得するstage.lockを分離し、既存StageGate APIで使用する。別schedulerやモデル固有処理を作らない。明示direct cooperativeは比較研究用の旧単独stage gateでありメモリ予約対象外。工程完了だけでは予約を下げない。完了条件: CPU bypass、同一予約での並列受付・予算拒否・外部lease保護・異常終了・同一stage lockの実GPU probe比較を確認し、稼働brokerを安全に切替。実モデルでの工程協調性能と動的予約の縮小/拡張は別の通過条件として残す。 実装63074a8: GPU/cooperativeの受付・全寿命lease・メモリ観測を統合し、旧CPU枠を廃止。cooperative同士のinner gate排他、2件予約内/3件予算拒否、通常GPU競合、外部直接実行拒否、CPU独立を結合試験。実Metal probe 4dispatch/chunkの5方式各3反復、全30出力の数値誤差0、開始終了正常圧力・swap/swapout増加なし。wall中央値serial228.482ms、無制御parallel142.832ms、whole_lease225.922ms、stage_lease131.627ms、broker_stage156.515ms。broker_stage全3回でpeak GPU children=2、各予約512MiB、実行終了時Metal最大128.375MiB、queue6〜7ms。gate単体median0.958us/P95 1.5us（外部負荷非統制）。whole_lease比30.7%短縮、無制御parallel比9.6%遅い。これはsynthetic probeであり実モデルの高速化ではない。[実測](assets/managed-stage.json)。Rust111件、Python16件＋examples3件、fmt/Clippy/release成功。 revision63074a8のreleaseをビルド済み。本番shutdownは既存のGROG3D/Qwenジョブがあるため拒否され、現用brokerとCLIは維持（学習101・実効12、checkpointエラーなし）。新旧のstage契約が混在しないよう配備は同時切替時まで行わない。本番未反映。
 
+### 同期境界での動的メモリ予約
+
+明示memory-first classのcooperative直接子だけに、StageGateの非blocking予約変更を提供する。既存profileを最大上限とし、現在の許可量だけを共通受付の合計に使う。GPU同期・一時資源の解放後にエンジンが次工程の全プロセス需要と現在Metal割当を申告し、brokerが新鮮な完全tree footprintを測定。減少は両者をカバーする場合のみ、増加は既存のメモリ受付・リスク条件を再評価した場合のみ。拒否時にGPU gateを保持して待たず、従来許可内に留まるか終了する。通信エラー時は終了し、許可不明の確保をしない。過去の生涯ピークと現在予約を混同せず、実行中の観測超過は追加受付を停止。全寿命の外部leaseは変更しない。エンジンの協力契約でありOSによるメモリ強制上限ではない。通常CLI/未知workerは従来どおり。実Metalの割当解放・他job受付・増加拒否/再許可、出力、swap、全回帰、本番稼働revisionを確認する。動的予約と異種実モデルの速度効果は区別する。
+
 ## 実測索引
 
 | 対象 | 根拠と制約 |
