@@ -2,11 +2,11 @@
 
 ゴールと現行仕様は [SPEC](SPEC.md)、再現手順は [技術ガイド](GUIDE.ja.md)、採用理由は [ADR](adr/) を参照してください。計画は日程・達成率ではなく、次の検証と通過条件を示します。
 
-## 全体再設計（最優先）
+## 要求・常駐管理の実装経緯
 
-[ADR 0011](adr/0011-request-oriented-inference.md) を今後の設計基準とする。前回予算拡大後のGPU実行12件はすべて最大1並列、待機unknown_class 398秒、behind_head 100秒。プロセス数や受付条件の小調整を主作業から外す。論理要求の完了時間・応答時間・メモリ・品質を評価軸にし、同一モデルの重みと実行器を再利用、異種モデルは実行工程とメモリ寿命を協調する。opaque CLIは既存単一brokerのまま。最初の実装はP-Imageの独立要求manifest、packed条件生成、共通checkpoint/runtime、個別画像・latent出力と完了境界。実GPUで単独実行の集合と比較する。その後、常駐workerの要求単位受付・終了/取消・idle回収、実メモリ予算と工程境界を統合し、LLM長短混合・異種全工程で検証する。機能を追加するだけでなく、検証で不要と判明した重複経路を除去する。速度・メモリの効果がない方式は採用しない。
+[ADR 0011](adr/0011-request-oriented-inference.md) に基づく実装経緯。現行の責務境界と完成条件は [ADR 0012](adr/0012-engine-boundary.md) および下記の完成条件を優先する。前回予算拡大後のGPU実行12件はすべて最大1並列、待機unknown_class 398秒、behind_head 100秒。プロセス数や受付条件の小調整を主作業から外す。論理要求の完了時間・応答時間・メモリ・品質を評価軸にし、同一モデルの重みと実行器を再利用、異種モデルは実行工程とメモリ寿命を協調する。opaque CLIは既存単一brokerのまま。最初の実装はP-Imageの独立要求manifest、packed条件生成、共通checkpoint/runtime、個別画像・latent出力と完了境界。実GPUで単独実行の集合と比較する。その後、常駐workerの要求単位受付・終了/取消・idle回収、実メモリ予算と工程境界を統合し、LLM長短混合・異種全工程で検証する。機能を追加するだけでなく、検証で不要と判明した重複経路を除去する。速度・メモリの効果がない方式は採用しない。
 
-**第1段階の実装・実測:** P-Image 5a4ebe2は独立画像要求1〜8件のmanifest、総1024 token、packed条件生成、共通Metal runtime・mapped checkpoint、同一denoise/VAE/出力経路を実装。単独生成はVAE前のcheckpoint解放を維持する。c4acb81は直接子の原子的な要求進捗報告を既存watchdogで読み、部分失敗・取消でも公開済み要求を区別し、履歴に応答分布を集計。Rust102件、Python16件、P-Image Rust58件（21件の実モデル等の任意テストは未実行）、Clippy、release成功。初回の旧独立2件対新共有2件は20.078→14.877秒。[初回実測](assets/request-render-ab.json)。最終版同一binaryの416×608・1step refinement×2、直列・2並列・共有各3組、全18画像・latentの対応hash一致・正常圧力・swap/swapout増分なし。[反復実測](assets/request-render-repeated.json)。wall中央値18.391/12.995/15.075秒、初回出力9.368/12.972/9.385秒、単一process最大footprint中央値1001/1265/1006MiB、processピーク合計1999/2263/1006MiB（同時ピークではない）、全ホストGPU割当観測最大の中央値3832/5142/3862MiB（外部割当を含む）。共有は直列より18%短縮、最速の2並列に対しては16%遅いが初回出力とメモリに利点。外部GPU負荷・cache非統制。共有を常に選ばない。c4acb81の本番正常shutdown・launchctl再起動・成功履歴確認、既存自動64・実効11件の引継ぎ、checkpointエラーなし。 本番の実GPUで2要求とも正常完了（14.314秒）、次の比較では第2要求の非有限latentを意図的に拒否（9.391秒）し、第1要求のPNG/latent完全一致、2件中1完了の部分結果と失敗履歴を確認。[本番受入](assets/request-render-production.json)。実用FHD全工程、denoise layer-major重み再利用、LLM常駐worker、個別取消、異種協調は未実装・未検証。
+**第1段階の実装・実測:** P-Image 5a4ebe2は独立画像要求1〜8件のmanifest、総1024 token、packed条件生成、共通Metal runtime・mapped checkpoint、同一denoise/VAE/出力経路を実装。単独生成はVAE前のcheckpoint解放を維持する。c4acb81は直接子の原子的な要求進捗報告を既存watchdogで読み、部分失敗・取消でも公開済み要求を区別し、履歴に応答分布を集計。Rust102件、Python16件、P-Image Rust58件（21件の実モデル等の任意テストは未実行）、Clippy、release成功。初回の旧独立2件対新共有2件は20.078→14.877秒。[初回実測](assets/request-render-ab.json)。最終版同一binaryの416×608・1step refinement×2、直列・2並列・共有各3組、全18画像・latentの対応hash一致・正常圧力・swap/swapout増分なし。[反復実測](assets/request-render-repeated.json)。wall中央値18.391/12.995/15.075秒、初回出力9.368/12.972/9.385秒、単一process最大footprint中央値1001/1265/1006MiB、processピーク合計1999/2263/1006MiB（同時ピークではない）、全ホストGPU割当観測最大の中央値3832/5142/3862MiB（外部割当を含む）。共有は直列より18%短縮、最速の2並列に対しては16%遅いが初回出力とメモリに利点。外部GPU負荷・cache非統制。共有を常に選ばない。c4acb81の本番正常shutdown・launchctl再起動・成功履歴確認、既存自動64・実効11件の引継ぎ、checkpointエラーなし。 本番の実GPUで2要求とも正常完了（14.314秒）、次の比較では第2要求の非有限latentを意図的に拒否（9.391秒）し、第1要求のPNG/latent完全一致、2件中1完了の部分結果と失敗履歴を確認。[本番受入](assets/request-render-production.json)。当時の残項目はFHD全工程の検証、個別取消、異種協調、エンジン側の再利用拡張。モデル内部の最適化は現在のruntime完成条件から除外。
 
 
 **第2段階: bounded resident session.** 既存brokerのJobを唯一のlease/process-group所有者とし、明示session-openで最初のJSON要求と固定最大件数・idle期限を受け付ける。常駐中は未知の排他GPU構成とし、通常の自動profile学習から除外（idleを含む実行時間を推論速度に混ぜない）。session-sendは前の完了を確認してから次の一件を原子的なprivate mailboxへ渡す。完了報告は既存request_progress契約を再利用。session-close・idle期限・他GPU要求の到着は、未完了の要求を壊さず境界で終了を指示する。終了指示に応じないidle workerは既存cancel/reapで回収する。現段階は逐次会話/対話要求用、独立jobの暗黙結合や複数pending queueを増設しない。直接子workerの異常終了、個別要求完了、待ち仕事による回収、broker停止時のlease維持を試験。P-Imageの同一render経路で実workerを実装し、Qwenの既存HTTP serverとの接続は独立した評価とする。既存GPU仕事を中断しない。実機検証なしに常駐による速度優位は主張しない。
@@ -47,6 +47,8 @@
 | 4 | ホスト全体の最適化 | 同一設定の異種実モデル比較、全完了・queue-inclusive応答・正常メモリ・品質・cancel/回収。実測なしに並列度増加を成功としない。 |
 
 現在の参照アダプターを examples に移し、runtime配布物・必須依存と分離する。既存モデルのレイヤー共有、KVアルゴリズム、ツール品質、量子化、カーネルは対象外。各エンジンの変更なしに利用できる通常CLIの契約は維持する。
+
+実装済み: 参照adapterと固有テスト・仕様をexamplesへ分離しRust配布対象から除外。常駐classの既存予約を用いた同居・待機残存時のdrain・通常タイミング学習除外を実装。実GPU P-Image 416×608・1step refinementの常駐2要求、予約2048MiB、条件生成1024MiB、合計3072MiB。最初の要求完了後に独立条件生成を待機9ms・実行2300msで受付しpeak GPU children=2、同じworkerで第2要求を完了。常駐の応答11.328/9.023秒、Metalピーク879.7MiB。次の2048MiB予約の要求は合計4096MiBで予算拒否しworker終了後に開始、待機193ms（memory_budget 185ms）。画像・latent一致、正常圧力・swap増分なし。[実測](assets/qualified-resident.json)。idle residentとGPU推論の同居検証であり、2エンジンの演算同時実行・高速化・工程単位の動的予約は未検証。試験中に旧brokerと新版CLI間の通常waitのnull fieldでCLIが先に終了する問題を確認（broker側jobは正常完了）。通常waitで不要なrequest_indexを送らず、要求waitのみindexを送る形に修正。
 
 ## 実測索引
 

@@ -116,7 +116,7 @@ enum Request {
     },
     Wait {
         id: u64,
-        #[serde(default)]
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         request_index: Option<u16>,
     },
     Cancel {
@@ -843,6 +843,26 @@ fn serve(dir: &Path, policy_path: Option<&Path>) -> io::Result<()> {
 #[cfg(test)]
 mod frame_tests {
     use super::*;
+    #[test]
+    fn ordinary_wait_has_no_request_index() {
+        assert_eq!(
+            serde_json::to_value(Request::Wait {
+                id: 1,
+                request_index: None
+            })
+            .unwrap(),
+            json!({"op":"wait","id":1})
+        );
+        assert_eq!(
+            serde_json::to_value(Request::Wait {
+                id: 1,
+                request_index: Some(0)
+            })
+            .unwrap(),
+            json!({"op":"wait","id":1,"request_index":0})
+        );
+    }
+
     #[test]
     fn encoded_frame_limit_includes_newline() {
         assert_eq!(encode_frame(&123, 4).unwrap(), b"123\n");

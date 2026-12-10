@@ -183,7 +183,17 @@ impl Runtime {
                 {
                     error("invalid job")
                 } else if resident_session.as_ref().is_some_and(|s| {
-                    !s.valid() || resource != Resource::Gpu || class.is_some() || record.is_none()
+                    !s.valid()
+                        || resource != Resource::Gpu
+                        || record.is_none()
+                        || class.as_deref().is_some_and(|c| {
+                            !valid_label(c)
+                                || policy.is_none_or(|p| {
+                                    p.config.admission != crate::planner::Admission::MemoryFirst
+                                        || p.profile(c)
+                                            .is_none_or(|v| v.peak_mib > p.config.memory_budget_mib)
+                                })
+                        })
                 }) {
                     error("invalid resident session")
                 } else if record.as_ref().is_some_and(|r| !valid_label(r)) {
@@ -310,7 +320,9 @@ impl Runtime {
                 });
                 match jobs.get_mut(&id) {
                     Some(j) => {
-                        match j.session_send(payload, competing || host_risk.reason().is_some()) {
+                        let risky = host_risk.reason().is_some()
+                            || policy.is_some_and(|p| j.reservation_exceeded(p));
+                        match j.session_send(payload, competing || risky) {
                             Ok(()) => ok(j.view()),
                             Err(e) => error(e),
                         }
@@ -453,12 +465,6 @@ impl Runtime {
             ..
         } = self;
         let policy = active_policy.as_ref();
-        let competing = jobs
-            .values()
-            .any(|j| j.row.resource == Resource::Gpu && j.row.state == State::Queued);
-        for j in jobs.values_mut().filter(|j| j.child.is_some()) {
-            j.tick_session(competing, host_risk.reason().is_some());
-        }
         // A completion can promote jobs that were already queued.
         for j in jobs.values_mut().filter(|j| j.row.state == State::Queued) {
             if let Some(key) = j.row.evidence.automatic_key.as_deref() {
@@ -555,7 +561,11 @@ impl Runtime {
                         if resource == Resource::Gpu {
                             if policy.is_some_and(|p| p.config.adaptive_memory) {
                                 recovery_cohort.start(
-                                    job.recorder.as_ref().and(job.row.class.as_deref()),
+                                    if job.session.is_some() {
+                                        None
+                                    } else {
+                                        job.recorder.as_ref().and(job.row.class.as_deref())
+                                    },
                                     job.row.started.unwrap_or_else(Instant::now),
                                 );
                                 recovery_cohort.set_initial_gpu(
@@ -581,6 +591,22 @@ impl Runtime {
                     // Re-evaluate the next candidate in this same scheduling pass.
                 }
             }
+        }
+        // Give the ordinary admission policy the first opportunity to admit
+        // competing work. A qualified resident keeps its full reservation
+        // even while idle. Drain only if GPU work remains waiting or risk
+        // is observed; unknown sessions still exclude every other GPU job.
+        let competing = jobs
+            .values()
+            .any(|j| j.row.resource == Resource::Gpu && j.row.state == State::Queued);
+        for j in jobs
+            .values_mut()
+            .filter(|j| j.child.is_some() && j.session.is_some())
+        {
+            if policy.is_some_and(|p| j.reservation_exceeded(p)) {
+                let _ = j.session_close("reservation_exceeded");
+            }
+            j.tick_session(competing, host_risk.reason().is_some());
         }
         if !jobs
             .values()

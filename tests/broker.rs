@@ -2196,3 +2196,83 @@ fn session_wait_returns_on_each_accepted_request_not_worker_exit() {
     assert_eq!(b.call(&["wait", &id]).status.code(), Some(3));
     b.shutdown();
 }
+
+#[test]
+fn qualified_resident_keeps_reservation_and_yields_only_to_blocked_work() {
+    let mut b = Broker::new(Some(json!({
+        "admission":"memory_first","memory_budget_mib":512,"max_gpu_jobs":3,
+        "reserve_free_mib":0,"cache_credit_pct":25,"adaptive_memory":true,
+        "profiles":{
+            "resident":{"solo_ms":100,"peak_mib":256,"max_cohort_jobs":3},
+            "small":{"solo_ms":100,"peak_mib":128,"max_cohort_jobs":3},
+            "large":{"solo_ms":100,"peak_mib":384,"max_cohort_jobs":3}
+        }
+    })));
+    let input = b.dir.join("input.json");
+    fs::write(&input, r#"{"delay":0.1}"#).unwrap();
+    let p = input.to_str().unwrap();
+    let open = |class: &str| {
+        b.call(&[
+            "session-open",
+            "--class",
+            class,
+            "--record",
+            "qualified-resident",
+            "--count",
+            "8",
+            "--idle-ms",
+            "5000",
+            "--input",
+            p,
+            "--",
+            "/usr/bin/python3",
+            "-c",
+            SESSION_WORKER,
+        ])
+    };
+    assert!(!open("missing-class").status.success());
+    let out = open("resident");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let id = serde_json::from_slice::<Value>(&out.stdout).unwrap()["id"]
+        .as_u64()
+        .unwrap()
+        .to_string();
+    let first = b.get(&["session-wait", &id, "0"]);
+    assert_eq!(first["broker_evidence"]["declared_peak_mib"], 256);
+    assert!(first["broker_evidence"]["automatic_key"].is_null());
+    let small = b.submit(&["--class", "small", "--", "/bin/sleep", "0.4"]);
+    b.until(&small, "running");
+    let row = b.get(&["job", &id]);
+    assert_eq!(row["state"], "running");
+    assert!(row["broker_evidence"]["resident_session"]["close_reason"].is_null());
+    b.get(&["session-send", &id, p]);
+    let second = b.get(&["session-wait", &id, "1"]);
+    assert_eq!(
+        first["broker_evidence"]["request_progress"]["pid"],
+        second["broker_evidence"]["request_progress"]["pid"]
+    );
+    assert_eq!(
+        b.get(&["wait", &small])["broker_evidence"]["peak_gpu_children"],
+        2
+    );
+    let large = b.submit(&["--class", "large", "--", "/bin/sleep", "0.1"]);
+    let end = b.get(&["wait", &id]);
+    assert_eq!(
+        end["broker_evidence"]["resident_session"]["close_reason"],
+        "competing_gpu_job"
+    );
+    assert_eq!(
+        end["broker_evidence"]["request_progress_status"],
+        "complete"
+    );
+    assert!(end["broker_evidence"]["automatic_scale"].is_null());
+    assert!(end["broker_evidence"]["cohort_adaptation"].is_null());
+    let next = b.get(&["wait", &large]);
+    assert!(next["started_us"].as_u64().unwrap() >= end["ended_us"].as_u64().unwrap());
+    assert_eq!(next["state"], "succeeded");
+    b.shutdown();
+}

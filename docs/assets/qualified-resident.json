@@ -1,0 +1,140 @@
+{
+  "engine_sha256": "7a954c622df04cc576d2ef4e055cac612d81b445275be1a8bc9872ef6736b063",
+  "runtime_sha256": "47d7328c11b39428e9b64f5c57c4adf9fa2160388f37540ca0d91f396719eecd",
+  "external_gpu_load_controlled": false,
+  "trials": [
+    {
+      "mode": "qualified",
+      "completed": 2,
+      "outputs_exact": true,
+      "output_sha256": [
+        [
+          "3456fcf2ae8176fd002ec92da42216a9cb53b7be80eece1eeb963836c55c57a4",
+          "916409ab5be6a29b80de34d596922e228dbccfb52d530f5ec0f4636e3b7ecfd7"
+        ],
+        [
+          "ae0f6e791313fd36be9c8e4ec7901eaaedb87b7f925edc0fe00f4e3a64b4d08f",
+          "9207bfce3566b1cbd99149a68a472776e503c4ce862d502f7b253a7984fb58f1"
+        ]
+      ],
+      "same_worker": true,
+      "worker_exited": true,
+      "close_reason": "competing_gpu_job",
+      "response_ms": [
+        11328.164,
+        9022.679
+      ],
+      "worker_wall_ms": 23153,
+      "queue_ms": 20,
+      "competing_queue_ms": 193,
+      "metrics_before": {
+        "cpu_busy_pct": null,
+        "elapsed_ms": 0,
+        "gpu_allocated_bytes": 4114825216,
+        "gpu_busy_pct": 66,
+        "gpu_in_use_bytes": 2164555776,
+        "gpu_renderer_busy_pct": 65,
+        "gpu_tiler_busy_pct": 65,
+        "memory_file_backed_bytes": 20326301696,
+        "memory_free_bytes": 3909091328,
+        "memory_inactive_bytes": 11114446848,
+        "memory_pressure_raw": 1,
+        "memory_total_bytes": 34359738368,
+        "sample_us": 251,
+        "swap_used_bytes": 1499201536,
+        "swapout_pages": 154471235
+      },
+      "metrics_resident": {
+        "cpu_busy_pct": null,
+        "elapsed_ms": 0,
+        "gpu_allocated_bytes": 4502421504,
+        "gpu_busy_pct": 0,
+        "gpu_in_use_bytes": 2581381120,
+        "gpu_renderer_busy_pct": 0,
+        "gpu_tiler_busy_pct": 0,
+        "memory_file_backed_bytes": 23768629248,
+        "memory_free_bytes": 124010496,
+        "memory_inactive_bytes": 17534730240,
+        "memory_pressure_raw": 1,
+        "memory_total_bytes": 34359738368,
+        "sample_us": 84,
+        "swap_used_bytes": 1499201536,
+        "swapout_pages": 154471235
+      },
+      "metrics_after": {
+        "cpu_busy_pct": null,
+        "elapsed_ms": 0,
+        "gpu_allocated_bytes": 4081876992,
+        "gpu_busy_pct": 58,
+        "gpu_in_use_bytes": 2164932608,
+        "gpu_renderer_busy_pct": 57,
+        "gpu_tiler_busy_pct": 58,
+        "memory_file_backed_bytes": 24007704576,
+        "memory_free_bytes": 695304192,
+        "memory_inactive_bytes": 21371420672,
+        "memory_pressure_raw": 1,
+        "memory_total_bytes": 34359738368,
+        "sample_us": 96,
+        "swap_used_bytes": 1499201536,
+        "swapout_pages": 154471235
+      },
+      "engine_allocation": {
+        "allocation_samples": 2209,
+        "command_timing": {
+          "commit_ms": 8.077946999999991,
+          "completed": 761,
+          "encode_ms": 26.02378400000001,
+          "gpu_ms": 10136.799042578788,
+          "host_wait_ms": 11481.261232000015,
+          "max_gpu_ms": 74.28712537512183,
+          "missing_gpu_times": 0
+        },
+        "peak_allocated_bytes": 922451968,
+        "pid": 91244,
+        "version": 1,
+        "work": {
+          "completed_requests": 2,
+          "input_tokens": 13
+        }
+      },
+      "clean": true,
+      "declared_peak_mib": 2048,
+      "compatible_job": {
+        "queue_ms": 9,
+        "run_ms": 2300,
+        "peak_gpu_children": 2,
+        "output_sha256": "d9a5cfdfdfad6350533b945ef85f70147b58cbec0a8e160d4591cc94f317bed7"
+      },
+      "blocked_job_queue_reasons": {
+        "memory_budget": 184973,
+        "scheduling": 210
+      }
+    }
+  ],
+  "stopped_reason": null,
+  "policy": {
+    "admission": "memory_first",
+    "memory_budget_mib": 3072,
+    "max_gpu_jobs": 2,
+    "reserve_free_mib": 512,
+    "cache_credit_pct": 25,
+    "live_reservation_credit_pct": 25,
+    "profiles": {
+      "resident": {
+        "solo_ms": 10000,
+        "peak_mib": 2048,
+        "max_cohort_jobs": 2
+      },
+      "condition": {
+        "solo_ms": 2000,
+        "peak_mib": 1024,
+        "max_cohort_jobs": 2
+      },
+      "blocked": {
+        "solo_ms": 2000,
+        "peak_mib": 2048,
+        "max_cohort_jobs": 2
+      }
+    }
+  }
+}

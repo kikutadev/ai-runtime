@@ -37,6 +37,20 @@ impl Policy {
             ..
         } = observation;
         evidence.solo_host_gpu_growth_bytes = solo_gpu_growth;
+        if evidence.resident_session.is_some() {
+            // A resident lifetime includes arbitrary client idle time.
+            // Retain memory-risk feedback but never qualify ordinary timing,
+            // throughput, or clean-solo recovery with this observation.
+            evidence.memory_adaptation = self.observe_memory(
+                evidence.class.as_deref(),
+                adaptive_peak,
+                clean,
+                false,
+                evidence.declared_peak_mib,
+            );
+            let _ = cohort.finish(self, false, evidence.peak_gpu_children, None, now);
+            return evidence.memory_adaptation.is_some() || self.learning.checkpoint_error;
+        }
         if evidence.automatic_key.is_some() {
             evidence.reservation_observation_basis = Some(basis.into());
         }

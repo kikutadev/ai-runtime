@@ -24,6 +24,7 @@ struct SchedulingJob<'a> {
     started: Option<Instant>,
     bypassed_by_jobs: u64,
     backfilled: bool,
+    resident: bool,
 }
 
 impl<'a> From<&'a Job> for SchedulingJob<'a> {
@@ -38,6 +39,7 @@ impl<'a> From<&'a Job> for SchedulingJob<'a> {
             started: job.row.started,
             bypassed_by_jobs: job.row.evidence.bypassed_by_jobs,
             backfilled: job.row.evidence.backfilled.is_some(),
+            resident: job.session.is_some(),
         }
     }
 }
@@ -128,7 +130,7 @@ fn backfill_candidate<'a>(
     }
     let mut window = f64::INFINITY;
     for j in observation.active {
-        if j.state != State::Running || j.backfilled {
+        if j.state != State::Running || j.backfilled || j.resident {
             return result;
         }
         let Some(profile) = j.class.and_then(|c| policy.profile(c)) else {
@@ -151,6 +153,7 @@ fn backfill_candidate<'a>(
                 && j.state == State::Queued
                 && j.resource == Resource::Gpu
                 && j.priority == h.priority
+                && !j.resident
         })
         .take(16)
     {
@@ -371,7 +374,7 @@ fn queue_head<'a>(
         // and aging ahead of any predicted service time.
 
         let estimate = |j: &SchedulingJob<'_>| {
-            if resource == Resource::Gpu {
+            if resource == Resource::Gpu && !j.resident {
                 policy.map_or(f64::INFINITY, |p| p.queue_estimate_ms(j.class))
             } else {
                 f64::INFINITY
@@ -545,6 +548,7 @@ mod decision_tests {
             started: None,
             bypassed_by_jobs: 0,
             backfilled: false,
+            resident: false,
         }
     }
 

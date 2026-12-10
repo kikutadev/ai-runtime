@@ -22,6 +22,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     for name in ("runtime", "engine", "components", "checkpoint", "latent", "reference", "output"):
         p.add_argument("--" + name, required=True, type=Path)
+    p.add_argument("--qualified", action="store_true", help="Keep the full qualified reservation while admitting a compatible independent GPU job")
     a = p.parse_args()
     if os.environ.get("AI_RUNTIME_GPU_LEASE_HELD") != "1":
         p.error("use ai-run LABEL -- python3 ...")
@@ -65,15 +66,28 @@ def main():
         def wait(sock,id_):
             return json.loads(subprocess.check_output([runtime,"wait",str(id_)],
                           env=dict(os.environ,AI_RUNTIME_STATE_DIR=str(sock.parent)),timeout=180))
-        for mode,n in (("competing",2),("idle",1)):
+        trials = (("qualified", 2),) if a.qualified else (("competing",2),("idle",1))
+        for mode,n in trials:
             pre=metrics(runtime)
             if pre["memory_pressure_raw"]!=1:
                 data["stopped_reason"]="memory_pressure"
                 save()
                 return
-            with server(runtime) as (sock,_,_):
+            policy = None
+            if a.qualified:
+                # Full lifetime reservation; based on the earlier 880 MiB Metal
+                # peak and ~1 GiB footprint, with conservative margins.
+                policy = {"admission":"memory_first","memory_budget_mib":3072,
+                          "max_gpu_jobs":2,"reserve_free_mib":512,"cache_credit_pct":25,
+                          "live_reservation_credit_pct":25,
+                          "profiles":{"resident":{"solo_ms":10000,"peak_mib":2048,"max_cohort_jobs":2},
+                                      "condition":{"solo_ms":2000,"peak_mib":1024,"max_cohort_jobs":2},
+                                      "blocked":{"solo_ms":2000,"peak_mib":2048,"max_cohort_jobs":2}}}
+                data["policy"]=policy
+            with server(runtime,policy) as (sock,_,_):
                 row=rpc(sock,{"op":"submit","argv":[engine,"render-session",components,checkpoint],
                               "cwd":str(root),"resource":"gpu","priority":0,"record":"resident-"+mode,
+                              "class":"resident" if a.qualified else None,
                               "resident_session":{"capacity":4,"idle_ms":3000 if mode=="idle" else 10000,
                                                   "first":request(mode,0)}})
                 id_=row["id"]
@@ -83,13 +97,34 @@ def main():
                 first_submit=first["submitted_us"]
                 second=None
                 next_id=None
+                independent=None
                 if n==2:
+                    if a.qualified:
+                        # Admit a known job while the renderer holds the full
+                        # session reservation. It may finish while idle; send
+                        # the second real request on the same worker regardless.
+                        other=rpc(sock,{"op":"submit","argv":[engine,"condition",components,
+                                  "A red cup",str(root/"independent.f32")],"cwd":str(root),
+                                  "resource":"gpu","priority":0,"record":"resident-compatible",
+                                  "class":"condition"})["id"]
+                        independent=wait(sock,other)
+                        live=rpc(sock,{"op":"job","id":id_})
+                        if live["state"]!="running" or independent["broker_evidence"]["peak_gpu_children"]!=2:
+                            data["stopped_reason"]="qualified_overlap_not_admitted"
+                            data["independent"]={k:independent[k] for k in ("state","queue_ms","run_ms","broker_evidence")}
+                            save()
+                            if live["state"]=="running":
+                                rpc(sock,{"op":"session_close","id":id_})
+                                wait(sock,id_)
+                            return
+                        assert live["broker_evidence"]["resident_session"]["close_reason"] is None
                     rpc(sock,{"op":"session_send","id":id_,"payload":request(mode,1)})
                     second=wait_progress(sock,id_,2)
                     assert second["broker_evidence"]["request_progress"]["pid"]==pid
                     next_id=rpc(sock,{"op":"submit","argv":[engine,"condition",components,
                               "A red cup",str(root/"next.f32")],"cwd":str(root),
-                              "resource":"gpu","priority":0,"record":"resident-competing-condition"})["id"]
+                              "resource":"gpu","priority":0,"record":"resident-competing-condition",
+                              "class":"blocked" if a.qualified else None})["id"]
                 final=wait(sock,id_)
                 follow=wait(sock,next_id) if next_id else None
                 post=metrics(runtime)
@@ -121,7 +156,10 @@ def main():
                      "response_ms":response,"worker_wall_ms":final["run_ms"],"queue_ms":final["queue_ms"],
                      "competing_queue_ms":follow["queue_ms"] if follow else None,
                      "metrics_before":pre,"metrics_resident":resident,"metrics_after":post,
-                     "engine_allocation":e.get("engine_allocation"),"clean":all(clean(pre,post,r) for r in records)}
+                     "engine_allocation":e.get("engine_allocation"),"clean":all(clean(pre,post,r) for r in records),
+                     "declared_peak_mib":e.get("declared_peak_mib"),
+                     "compatible_job":None if independent is None else {"queue_ms":independent["queue_ms"],"run_ms":independent["run_ms"],"peak_gpu_children":independent["broker_evidence"]["peak_gpu_children"],"output_sha256":file_digest(root/"independent.f32")},
+                     "blocked_job_queue_reasons":None if follow is None else follow["broker_evidence"].get("queue_reason_us") }
                 data["trials"].append(row)
                 if not row["outputs_exact"] or not row["clean"]:
                     data["stopped_reason"]="output_mismatch" if not row["outputs_exact"] else "memory_risk"

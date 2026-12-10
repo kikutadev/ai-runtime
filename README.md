@@ -141,8 +141,8 @@ The broker uses a private Unix domain socket, kqueue and per-child resource acco
 ## Scope
 
 - GPU coordination is limited to participating processes. GPU counters are host-wide.
-- Single-shot LLM CLIs and bounded, sequential llama-server chat sessions are supported through `adapters/llama_session.py`. See the [real Qwen4 measurements](docs/assets/resident-llama.json). A competing GPU job drains the worker; KV persistence across sessions is not implemented.
-- Automatic profiling is available for ordinary GPU jobs. Stage coordination requires engine opt-in; resident workers remain exclusive.
+- The core is engine-agnostic. It manages ordinary commands and bounded resident workers; `examples/llama_session.py` is an optional integration example, not part of the runtime. [Real engine integration evidence](docs/assets/resident-llama.json). Model state, batching, and KV policy belong to the engine.
+- Automatic profiling is available for ordinary GPU jobs. Stage coordination requires engine opt-in. Resident workers remain exclusive by default; explicitly qualified memory-first classes can coexist under the same reservation policy.
 - Detached descendants, forced broker termination and recovery: see the [specification](docs/SPEC.md).
 - Tested hardware: M1 Max / macOS.
 
