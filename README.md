@@ -29,6 +29,6 @@ Start with `serve --policy FILE.json` to use this table. Values above are illust
 
 The configured memory ceiling and live host capacity are checked together; memory pressure and new swapouts stop additional GPU launches. Measurements are estimates, not an enforced OS allocation limit. GPU contention can slow simultaneous jobs; compare actual outcomes.
 
-See [specification](docs/SPEC.md), [Japanese guide](docs/GUIDE.ja.md), and [contributing](CONTRIBUTING.md). Historical benchmark results remain in [docs/assets](docs/assets/); their old scheduler is not the current implementation.
+See [specification](docs/SPEC.md), [Japanese guide](docs/GUIDE.ja.md), and [contributing](CONTRIBUTING.md). [Measured three-engine comparison](docs/assets/simple-fit-real-models.json). Previous scheduler results are preserved in Git history.
 
 [日本語](README.ja.md) · [MIT](LICENSE)

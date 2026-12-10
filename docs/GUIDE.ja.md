@@ -26,4 +26,4 @@ ai-runtime run --record real-model-comparison -- python3 benchmarks/workloads.py
   --output result.json --repeats 2
 ```
 
-実際の推論エンジンの結果がない段階では、制御テストを性能改善の証拠にしません。過去の旧設計の実測は [docs/assets](assets/) とGit履歴に保存されています。
+実際の推論エンジンの結果がない段階では、制御テストを性能改善の証拠にしません。現行方式の[実測結果](assets/simple-fit-real-models.json)を参照してください。旧設計の実測はGit履歴に保存されています。
