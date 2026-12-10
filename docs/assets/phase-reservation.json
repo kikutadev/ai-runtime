@@ -1,0 +1,222 @@
+{
+  "workload": "real_metal_buffers_not_model_inference",
+  "policy": {
+    "admission": "memory_first",
+    "memory_budget_mib": 1024,
+    "max_gpu_jobs": 2,
+    "reserve_free_mib": 256,
+    "cache_credit_pct": 25,
+    "profiles": {
+      "owner": {
+        "solo_ms": 1000,
+        "peak_mib": 768,
+        "max_cohort_jobs": 2
+      },
+      "peer": {
+        "solo_ms": 1000,
+        "peak_mib": 512,
+        "max_cohort_jobs": 2
+      }
+    }
+  },
+  "trials": [
+    {
+      "repeat": 1,
+      "allocations": [
+        {
+          "after_release_bytes": 393216,
+          "before_release_bytes": 403046400,
+          "output_verified": true,
+          "restored_bytes": 403046400,
+          "role": "owner"
+        },
+        {
+          "output_verified": true,
+          "peer_bytes": 134610944,
+          "role": "peer"
+        }
+      ],
+      "reservation": {
+        "changes": 2,
+        "current_mib": 768,
+        "denials": 3,
+        "last_denial": "memory_budget",
+        "max_boundary_observed_bytes": 412222352,
+        "minimum_mib": 256,
+        "overrun": false
+      },
+      "peer_queue_ms": 184,
+      "peak_gpu_children": 2,
+      "owner_run_ms": 1011,
+      "peer_run_ms": 351,
+      "clean": true,
+      "metrics_before": {
+        "cpu_busy_pct": null,
+        "elapsed_ms": 0,
+        "gpu_allocated_bytes": 14693990400,
+        "gpu_busy_pct": 93,
+        "gpu_in_use_bytes": 11104747520,
+        "gpu_renderer_busy_pct": 62,
+        "gpu_tiler_busy_pct": 62,
+        "memory_file_backed_bytes": 4570988544,
+        "memory_free_bytes": 978681856,
+        "memory_inactive_bytes": 9225191424,
+        "memory_pressure_raw": 1,
+        "memory_total_bytes": 34359738368,
+        "sample_us": 96,
+        "swap_used_bytes": 2578055168,
+        "swapout_pages": 170285550
+      },
+      "metrics_after": {
+        "cpu_busy_pct": null,
+        "elapsed_ms": 0,
+        "gpu_allocated_bytes": 14158610432,
+        "gpu_busy_pct": 95,
+        "gpu_in_use_bytes": 9882337280,
+        "gpu_renderer_busy_pct": 9,
+        "gpu_tiler_busy_pct": 9,
+        "memory_file_backed_bytes": 4575313920,
+        "memory_free_bytes": 1334968320,
+        "memory_inactive_bytes": 9212428288,
+        "memory_pressure_raw": 1,
+        "memory_total_bytes": 34359738368,
+        "sample_us": 82,
+        "swap_used_bytes": 2578055168,
+        "swapout_pages": 170285550
+      }
+    },
+    {
+      "repeat": 2,
+      "allocations": [
+        {
+          "after_release_bytes": 393216,
+          "before_release_bytes": 403046400,
+          "output_verified": true,
+          "restored_bytes": 403046400,
+          "role": "owner"
+        },
+        {
+          "output_verified": true,
+          "peer_bytes": 134610944,
+          "role": "peer"
+        }
+      ],
+      "reservation": {
+        "changes": 2,
+        "current_mib": 768,
+        "denials": 3,
+        "last_denial": "memory_budget",
+        "max_boundary_observed_bytes": 412156792,
+        "minimum_mib": 256,
+        "overrun": false
+      },
+      "peer_queue_ms": 192,
+      "peak_gpu_children": 2,
+      "owner_run_ms": 810,
+      "peer_run_ms": 348,
+      "clean": true,
+      "metrics_before": {
+        "cpu_busy_pct": null,
+        "elapsed_ms": 0,
+        "gpu_allocated_bytes": 14158610432,
+        "gpu_busy_pct": 0,
+        "gpu_in_use_bytes": 9882337280,
+        "gpu_renderer_busy_pct": 0,
+        "gpu_tiler_busy_pct": 0,
+        "memory_file_backed_bytes": 4575313920,
+        "memory_free_bytes": 1334968320,
+        "memory_inactive_bytes": 9212428288,
+        "memory_pressure_raw": 1,
+        "memory_total_bytes": 34359738368,
+        "sample_us": 82,
+        "swap_used_bytes": 2578055168,
+        "swapout_pages": 170285550
+      },
+      "metrics_after": {
+        "cpu_busy_pct": null,
+        "elapsed_ms": 0,
+        "gpu_allocated_bytes": 14162968576,
+        "gpu_busy_pct": 95,
+        "gpu_in_use_bytes": 9722527744,
+        "gpu_renderer_busy_pct": 10,
+        "gpu_tiler_busy_pct": 10,
+        "memory_file_backed_bytes": 4571267072,
+        "memory_free_bytes": 1862713344,
+        "memory_inactive_bytes": 9116647424,
+        "memory_pressure_raw": 1,
+        "memory_total_bytes": 34359738368,
+        "sample_us": 140,
+        "swap_used_bytes": 2569666560,
+        "swapout_pages": 170285550
+      }
+    },
+    {
+      "repeat": 3,
+      "allocations": [
+        {
+          "after_release_bytes": 393216,
+          "before_release_bytes": 403046400,
+          "output_verified": true,
+          "restored_bytes": 403046400,
+          "role": "owner"
+        },
+        {
+          "output_verified": true,
+          "peer_bytes": 134610944,
+          "role": "peer"
+        }
+      ],
+      "reservation": {
+        "changes": 2,
+        "current_mib": 768,
+        "denials": 4,
+        "last_denial": "memory_budget",
+        "max_boundary_observed_bytes": 412140432,
+        "minimum_mib": 256,
+        "overrun": false
+      },
+      "peer_queue_ms": 265,
+      "peak_gpu_children": 2,
+      "owner_run_ms": 991,
+      "peer_run_ms": 401,
+      "clean": true,
+      "metrics_before": {
+        "cpu_busy_pct": null,
+        "elapsed_ms": 0,
+        "gpu_allocated_bytes": 14162968576,
+        "gpu_busy_pct": 98,
+        "gpu_in_use_bytes": 9722249216,
+        "gpu_renderer_busy_pct": 54,
+        "gpu_tiler_busy_pct": 54,
+        "memory_file_backed_bytes": 4571201536,
+        "memory_free_bytes": 1865007104,
+        "memory_inactive_bytes": 9116516352,
+        "memory_pressure_raw": 1,
+        "memory_total_bytes": 34359738368,
+        "sample_us": 107,
+        "swap_used_bytes": 2569666560,
+        "swapout_pages": 170285550
+      },
+      "metrics_after": {
+        "cpu_busy_pct": null,
+        "elapsed_ms": 0,
+        "gpu_allocated_bytes": 14288519168,
+        "gpu_busy_pct": 95,
+        "gpu_in_use_bytes": 11976065024,
+        "gpu_renderer_busy_pct": 88,
+        "gpu_tiler_busy_pct": 88,
+        "memory_file_backed_bytes": 4573544448,
+        "memory_free_bytes": 1735081984,
+        "memory_inactive_bytes": 8322662400,
+        "memory_pressure_raw": 1,
+        "memory_total_bytes": 34359738368,
+        "sample_us": 92,
+        "swap_used_bytes": 2569666560,
+        "swapout_pages": 170285550
+      }
+    }
+  ],
+  "stopped_reason": null,
+  "runtime_sha256": "feb754519c58376083671e98c7f0dcfc8ba7b64e2098315cbef482695849cf27",
+  "probe_sha256": "9c7cc6d9512ddf7ab0eec7cc8c3d523144c67ddc2d15a00e8674f8da152c463d"
+}

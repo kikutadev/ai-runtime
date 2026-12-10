@@ -81,7 +81,7 @@ def main():
                 mark("restore-owner")
                 first=wait(owner)
                 evidence=first["broker_evidence"]["phase_reservation"]
-                assert evidence["changes"]==2 and evidence["denials"]==2 and not evidence["overrun"],evidence
+                assert evidence["changes"]==2 and evidence["denials"]>=2 and not evidence["overrun"],evidence
                 assert first["broker_evidence"]["peak_gpu_children"]==2
                 outputs=[json.loads(Path(r["stdout"]).read_text()) for r in (first,second)]
                 assert outputs[0]["after_release_bytes"]<outputs[0]["before_release_bytes"]
@@ -102,6 +102,13 @@ def main():
                     return
             except Exception as exc:
                 data["stopped_reason"]=type(exc).__name__+": "+str(exc)[:300]
+                data["failed_jobs"]=[]
+                for id_ in ids:
+                    row=job(id_)
+                    data["failed_jobs"].append({
+                        "state":row["state"],"wait_reason":row["wait_reason"],
+                        "phase_reservation":row["broker_evidence"].get("phase_reservation"),
+                        "peak_gpu_children":row["broker_evidence"].get("peak_gpu_children")})
                 save()
                 for id_ in ids:
                     try:

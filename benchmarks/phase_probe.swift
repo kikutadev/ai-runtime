@@ -12,8 +12,7 @@ func check(_ value: Bool, _ reason: String) {
 }
 guard CommandLine.arguments.count == 3,
       let device = MTLCreateSystemDefaultDevice(),
-      let gate = air_stage_open(),
-      let queue = device.makeCommandQueue() else { exit(2) }
+      let gate = air_stage_open() else { exit(2) }
 let root = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
 let role = CommandLine.arguments[2]
 let mib = 1024 * 1024
@@ -29,7 +28,8 @@ func wait(_ name: String) {
 }
 func withBuffer(_ count: Int, _ after: (UInt64) -> Void) {
     autoreleasepool {
-        guard let buffer = device.makeBuffer(length: count*mib, options: .storageModeShared),
+        guard let queue = device.makeCommandQueue(),
+              let buffer = device.makeBuffer(length: count*mib, options: .storageModeShared),
               let command = queue.makeCommandBuffer(),
               let encoder = command.makeBlitCommandEncoder() else { exit(3) }
         // Reserve before allocation; the actual GPU fill touches the entire buffer.
@@ -45,6 +45,9 @@ func withBuffer(_ count: Int, _ after: (UInt64) -> Void) {
             check(values[i]==0x5a,"buffer mismatch")
         }
         after(UInt64(device.currentAllocatedSize))
+        // The buffer has no future reader. Explicitly discard its contents
+        // before releasing the last reference and draining the autorelease pool.
+        _ = buffer.setPurgeableState(.empty)
     }
 }
 func reserve(_ amount: UInt64) -> Int32 {
@@ -60,7 +63,16 @@ if role == "owner" {
         wait("release-owner")
     }
     result["after_release_bytes"]=device.currentAllocatedSize
-    check(reserve(256)==0,"shrink failed")
+    // Metal/driver accounting may lag the release of the last reference.
+    // Retry only while holding the existing full reservation, never a gate.
+    let deadline = ProcessInfo.processInfo.systemUptime + 2
+    var decision = reserve(256)
+    while decision == 1 && ProcessInfo.processInfo.systemUptime < deadline {
+        usleep(50000)
+        decision = reserve(256)
+    }
+    result["after_release_bytes"]=device.currentAllocatedSize
+    check(decision==0,"shrink failed; current Metal bytes: \(device.currentAllocatedSize)")
     mark("owner-small")
     wait("expand-owner")
     check(reserve(768)==1,"growth must be denied during overlap")
