@@ -48,7 +48,7 @@
 
 現在の参照アダプターを examples に移し、runtime配布物・必須依存と分離する。既存モデルのレイヤー共有、KVアルゴリズム、ツール品質、量子化、カーネルは対象外。各エンジンの変更なしに利用できる通常CLIの契約は維持する。
 
-実装済み: 参照adapterと固有テスト・仕様をexamplesへ分離しRust配布対象から除外。常駐classの既存予約を用いた同居・待機残存時のdrain・通常タイミング学習除外を実装。実GPU P-Image 416×608・1step refinementの常駐2要求、予約2048MiB、条件生成1024MiB、合計3072MiB。最初の要求完了後に独立条件生成を待機9ms・実行2300msで受付しpeak GPU children=2、同じworkerで第2要求を完了。常駐の応答11.328/9.023秒、Metalピーク879.7MiB。次の2048MiB予約の要求は合計4096MiBで予算拒否しworker終了後に開始、待機193ms（memory_budget 185ms）。画像・latent一致、正常圧力・swap増分なし。[実測](assets/qualified-resident.json)。idle residentとGPU推論の同居検証であり、2エンジンの演算同時実行・高速化・工程単位の動的予約は未検証。試験中に旧brokerと新版CLI間の通常waitのnull fieldでCLIが先に終了する問題を確認（broker側jobは正常完了）。通常waitで不要なrequest_indexを送らず、要求waitのみindexを送る形に修正。
+実装済み: 参照adapterと固有テスト・仕様をexamplesへ分離しRust配布対象から除外。常駐classの既存予約を用いた同居・待機残存時のdrain・通常タイミング学習除外を実装。実GPU P-Image 416×608・1step refinementの常駐2要求、予約2048MiB、条件生成1024MiB、合計3072MiB。最初の要求完了後に独立条件生成を待機9ms・実行2300msで受付しpeak GPU children=2、同じworkerで第2要求を完了。常駐の応答11.328/9.023秒、Metalピーク879.7MiB。次の2048MiB予約の要求は合計4096MiBで予算拒否しworker終了後に開始、待機193ms（memory_budget 185ms）。画像・latent一致、正常圧力・swap増分なし。[実測](assets/qualified-resident.json)。idle residentとGPU推論の同居検証であり、2エンジンの演算同時実行・高速化・工程単位の動的予約は未検証。試験中に旧brokerと新版CLI間の通常waitのnull fieldでCLIが先に終了する問題を確認（broker側jobは正常完了）。通常waitで不要なrequest_indexを送らず、要求waitのみindexを送る形に修正。 最終版0a56318でRust109件・Python16件＋examples3件、fmt/Clippy/release成功。旧brokerへの通常wait再確認後、稼働ジョブがない時点で正常shutdown・launchctl起動。本番revisionの成功履歴、automatic93・実効12の保持、checkpointエラーなしを確認。旧単独adapter配備は同一内容・未使用を確認して撤去。runtimeの本番policyは変更していないため明示常駐classの実GPU同居は分離brokerでの検証範囲。次のruntime固有課題は同期境界での資源再交渉と異種実モデルの協調効果検証。
 
 ## 実測索引
 
