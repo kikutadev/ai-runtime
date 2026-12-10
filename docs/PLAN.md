@@ -62,6 +62,10 @@
 
 12月10日12:18時点の直近6hは正常93件・実効class適用0件・並列0件。過去24h P95待機931.6秒。反復する同じ設定ラベルのAnima/WAI/DA2でも既存ファイルmetadataを全引数から拾い、要求ごとに別キーとなる。構成識別は呼出側が契約するモデル・設定・資源規模・版の非機密ラベルと実行ファイル版に限定し、個々の入力データ・出力・作業ファイルを混ぜない。実際の重みや間接依存版を自動で区別したい呼出側は従来の明示identity filesを使用する。既存のbase/明示キーは維持し、旧個別ファイルキーの観測は根拠不足のため合算しない。未知構成の同時起動や安全余裕の引下げはしない。既存の実測に基づく2観測（完全帰属1観測）・メモリ保護・速度探索を維持する。完了条件: ラベル・実行版の分離、同一設定の異なる要求ファイルの識別一致、旧新版の通常受付を異なる実エンジン・実成果物で比較して学習、待機、重複、品質、swapを確認。本番切替と通常ai-run実行の受入。特定のモデル組の優先規則は作らない。次の重点は根拠の薄いホスト割当増分と本当の資源需要を区別する帰属・混合性能制御。
 
+実装c889774: 要求ファイルを識別から外し、既存base key・明示依存keyを維持。間接実装変更はラベルまたは明示依存で区別する契約。実エンジンP-Imageの416×608・1step refinementとBEN3 FP16 low-memory 1024背景除去、両者の要求ファイルを毎回新規作成し旧新版に各単独2件・混合3組（計20件）。各ラベルの異なるキー5→1、混合時の有効class 0/6→6/6、対応する全成果物hash一致、全波正常圧力・swap/swapout増分なし。混合重複は両版0件。wall中央値31.297→11.032秒だが外部負荷・キャッシュ非統制、両版直列のため速度改善の証拠にしない。BEN3の旧来推定は完全tree peak約3226MiBに対しホストGPU割当増分最大5609MiBで、予約11264MiB。現在余力4485〜5249MiBなどに対し要求約14282〜14336MiBで拒否。[A/B](assets/automatic-workloads-ab.json)。全Rust113件、Python19件、fmt/Clippy/release成功。本番正常停止・起動・実行履歴revision c889774確認、学習118・実効12保持。
+
+本番ai-runでP-Image refinement、WAI VAE encode 512×768、BEN3背景除去の3種類を各単独2回→混合1組（9件）。全ラベル同一構成キー、有効class 3/3、予約2048/2048/7168MiB、単独と同じ入力の混合出力は全てhash一致、正常圧力・swap/swapout増分なし。混合16.571秒、待機0.009/14.227/12.899秒、組内の実プロセス重複0ms。外部GPU割当約12GiB、メモリ余力約2.2GiB、outstanding_reservation拒否。自動学習121・実効15、checkpointエラーなし。[本番](assets/automatic-workloads-production.json)。安全余裕・予算は変更せず、これを並列化の成功とは扱わない。今後はホストallocated/in-use両方とも他プロセス込みである点を分離し、XNUのprocess footprint/IOKit帰属、ファイルキャッシュと匿名・wiredメモリ、実測の非回収可能需要を検証してから受付計算を変更する。単純なhost in-useへの置換も根拠不足（正常単独Qwen4 72件のtree/allocated増分/in-use増分中央値1855/6188/6187MiB）。参考: https://github.com/apple-oss-distributions/xnu/blob/main/osfmk/mach/vm_statistics.h 、https://github.com/apple-oss-distributions/xnu/blob/main/osfmk/kern/task.c 。
+
 ## 実測索引
 
 | 対象 | 根拠と制約 |
