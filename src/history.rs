@@ -282,6 +282,16 @@ pub(crate) struct ResidentSessionEvidence {
     pub submitted_us: Vec<u64>,
     pub close_reason: Option<String>,
 }
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(crate) struct PhaseReservation {
+    pub current_mib: u64,
+    pub minimum_mib: u64,
+    pub changes: u64,
+    pub denials: u64,
+    pub last_denial: Option<String>,
+    pub max_boundary_observed_bytes: u64,
+    pub overrun: bool,
+}
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub(crate) struct BrokerEvidence {
     pub queue_reason_us: std::collections::BTreeMap<String, u64>,
@@ -315,6 +325,8 @@ pub(crate) struct BrokerEvidence {
     pub(crate) occupancy_stamp: Option<(Instant, u128)>,
     #[serde(default)]
     pub declared_peak_mib: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub phase_reservation: Option<PhaseReservation>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cache_at_start: Option<crate::cache::CacheProbe>,
     #[serde(default)]
@@ -589,7 +601,10 @@ impl Recorder {
         {
             return;
         }
-        self.last_footprint_sample = Some(now);
+        self.observe_child_now(pid);
+    }
+    pub(crate) fn observe_child_now(&mut self, pid: u32) -> Option<u64> {
+        self.last_footprint_sample = Some(Instant::now());
         let sample = crate::telemetry::tree_footprint(pid);
         self.latest_complete_footprint_bytes =
             if sample.incomplete || sample.root_lifetime_peak.is_none() {
@@ -628,16 +643,15 @@ impl Recorder {
             tree.work_samples += 1;
             tree.last_work_sample_run_ms = self.running.map(|t| t.elapsed().as_millis() as u64);
         }
+        self.latest_complete_footprint_bytes
+    }
+    pub(crate) fn current_footprint_bytes(&self) -> Option<u64> {
+        self.last_footprint_sample
+            .filter(|t| t.elapsed() <= Duration::from_millis(500))
+            .and(self.latest_complete_footprint_bytes)
     }
     pub(crate) fn fresh_footprint_mib(&self) -> u64 {
-        if self
-            .last_footprint_sample
-            .is_some_and(|t| t.elapsed() <= Duration::from_millis(500))
-        {
-            self.latest_complete_footprint_bytes.unwrap_or(0) / (1024 * 1024)
-        } else {
-            0
-        }
+        self.current_footprint_bytes().unwrap_or(0) / (1024 * 1024)
     }
     pub(crate) fn exceeds_reservation(&self, declared_mib: u64) -> bool {
         self.record

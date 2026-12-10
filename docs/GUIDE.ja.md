@@ -140,7 +140,7 @@ let mut gate = StageGate::from_env()?;
 
 上のコードは接続例です（Metal処理は省略しています）。実際の Metal 実装例は [stage_probe.swift](../benchmarks/stage_probe.swift) を参照してください。エンジン自身が GPU の処理完了を確認してから guard を解放します。gate は GPU 同期を代行しません。同じ state directory を使ってください。
 
-対応済みエンジンは `run --resource cooperative -- ENGINE ...` または `submit --resource cooperative -- ENGINE ...` で起動します。起動側が `AI_RUNTIME_COOPERATIVE=1` を設定します。エンジンは `StageGate::from_env()` で無効時に通常動作を維持します。通常GPU run / submit は全プロセスleaseのマーカーを設定し、StageGate::open/from_envは二重取得を拒否します。broker管理のcooperativeでは専用マーカーによって別のstage.lockを使います。マーカーは誤設定防止用で、OSによる所有権証明ではありません。手動で環境を削除・上書きした場合や別のロックを直接開く場合は保護されません。broker管理の協調プロセスはGPU枠・全寿命のメモリ予約・外部排他leaseを通常GPUジョブと共有し、更新したライブラリの内側stage.lockで同期します。未知は排他、明示memory-first classで協調同士の並列受付を行います。通常GPUとの混在はまだ許可しません。全GPU投入箇所をエンジン側で保護してください。工程ごとの動的予約・厳密な優先度・強制プリエンプトは未実装です。
+対応済みエンジンは `run --resource cooperative -- ENGINE ...` または `submit --resource cooperative -- ENGINE ...` で起動します。起動側が `AI_RUNTIME_COOPERATIVE=1` を設定します。エンジンは `StageGate::from_env()` で無効時に通常動作を維持します。通常GPU run / submit は全プロセスleaseのマーカーを設定し、StageGate::open/from_envは二重取得を拒否します。broker管理のcooperativeでは専用マーカーによって別のstage.lockを使います。マーカーは誤設定防止用で、OSによる所有権証明ではありません。手動で環境を削除・上書きした場合や別のロックを直接開く場合は保護されません。broker管理の協調プロセスはGPU枠・全寿命のメモリ予約・外部排他leaseを通常GPUジョブと共有し、更新したライブラリの内側stage.lockで同期します。未知は排他、明示memory-first classで協調同士の並列受付を行います。通常GPUとの混在はまだ許可しません。全GPU投入箇所をエンジン側で保護してください。工程ごとの動的予約は下記の明示契約で使用可能です。厳密な優先度・強制プリエンプトは未実装です。
 
 次のコマンドでベンチマークを再現できます。
 
@@ -152,6 +152,16 @@ python3 benchmarks/stage.py --runtime target/release/ai-runtime --probe target/b
 ```
 
 2プロセスが依存関係のある Metal 演算と固定量の CPU 処理を行い、コマンドバッファあたりの dispatch 数1/4/16/32を比較します。生成AI推論ではありません。各試行の wall time、GPU時間区間、lease待ち時間、CPUチェックサム、数値検証の結果、macOS のプロセス peak RSS、Metal allocated size（終了時点の値）を出力します。RSS を GPU のピークやシステム全体のピークと解釈しないでください。
+
+### 同期境界での動的予約
+
+明示的なmemory-first classを指定したcooperative workerは、初期profileを上限とし、GPU同期・不要な資源解放の後に予約を変更できます。Rustは `StageGate::try_reserve_mib(requested_mib, metal_bytes)`、C/Swiftは `air_stage_reserve_mib(gate, requested_mib, metal_bytes)` を使用します。requested_mibは次工程全体（CPU側を含む）の最大物理メモリ予算、metal_bytesは境界での実際のMetal割当バイト数です。
+
+- 変更前に全GPU投入・非同期処理が完了し、不要なメモリの解放が完了していること。
+- brokerは直接子PIDに対する新鮮な完全process tree footprintを測定し、その値と申告Metal割当の最大が新予約以下の場合だけ縮小します。OSの物理footprintとMetal割当には重なりがあるため加算しません。この測定はエンジンによる将来需要の保証を代替しません。
+- 拡張は確保前に要求し、共通の予算・実測headroom・swap・圧力・cohort条件を通過した場合だけ許可します。拒否時には以前の許可内に留まるかworkerを終了します。GPU gateを保持したまま要求・待機しません。拡張の待機キューは作らず、許可を再試行できるのはworkerが必要資源を保持し続けない場合です。
+- Rustのtrue / falseは許可 / 変更なし、Cの0 / 1は同じ意味です。エラー（C -1）または応答喪失の場合は以後の確保・GPU投入を行わずworkerを終了します。SDKはIPCエラー時のgateを閉じます。予約はOS強制メモリ上限ではありません。全handleで境界を同期する責務はエンジン側にあります。
+- job/historyのphase_reservationに現在量・最小量・変更回数・拒否回数・観測超過を保持します。history集計では最大予約削減量の分布・拒否・超過を確認できます。既存profileの全寿命ピークと現在の許可量を区別し、観測超過時は追加受付を止め、adaptive_memory有効時は縮退に使用します。通常GPU、未知class、直接実行はこの契約を使用しません。
 
 ### 実エンジンとの連携と検証
 

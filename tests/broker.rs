@@ -2390,3 +2390,104 @@ fn cooperative_workers_share_budget_and_inner_gate_without_bypassing_outer_lease
     );
     b.shutdown();
 }
+
+#[test]
+fn phase_worker() {
+    let Some(dir) = std::env::var_os("AIR_PHASE_TEST_DIR").map(PathBuf::from) else {
+        return;
+    };
+    let mut gate = ai_runtime::StageGate::from_env().unwrap().unwrap();
+    let wait_file = |name: &str| {
+        let deadline = Instant::now() + Duration::from_secs(8);
+        while !dir.join(name).exists() {
+            assert!(Instant::now() < deadline, "missing {name}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    let mib = 1024 * 1024;
+    // Physical observation and declared allocation both must fit.
+    assert!(!gate.try_reserve_mib(128, 300 * mib).unwrap());
+    fs::write(dir.join("phase-ready"), "").unwrap();
+    wait_file("phase-shrink");
+    assert!(gate.try_reserve_mib(256, 0).unwrap());
+    fs::write(dir.join("phase-small"), "").unwrap();
+    wait_file("phase-expand");
+    assert!(!gate.try_reserve_mib(512, 0).unwrap());
+    fs::write(dir.join("phase-denied"), "").unwrap();
+    wait_file("phase-retry");
+    assert!(gate.try_reserve_mib(512, 0).unwrap());
+    fs::write(dir.join("phase-restored"), "").unwrap();
+}
+
+#[test]
+fn phase_grants_release_only_observed_capacity_and_reject_unsafe_growth() {
+    let mut b = Broker::new(Some(json!({
+        "admission":"memory_first","memory_budget_mib":768,"max_gpu_jobs":2,
+        "cache_credit_pct":25,"reserve_free_mib":0,
+        "profiles":{"phase":{"solo_ms":1000,"peak_mib":512,"max_cohort_jobs":2}}
+    })));
+    let exe = std::env::current_exe().unwrap();
+    let wait_file = |name: &str| {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !b.dir.join(name).exists() {
+            assert!(Instant::now() < deadline, "missing {name}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    let id = b.submit(&[
+        "--resource",
+        "cooperative",
+        "--class",
+        "phase",
+        "--",
+        "/usr/bin/env",
+        &format!("AIR_PHASE_TEST_DIR={}", b.dir.display()),
+        exe.to_str().unwrap(),
+        "--exact",
+        "phase_worker",
+    ]);
+    wait_file("phase-ready");
+    let row = b.get(&["job", &id]);
+    assert_eq!(
+        row["broker_evidence"]["phase_reservation"]["current_mib"],
+        512
+    );
+    assert_eq!(
+        row["broker_evidence"]["phase_reservation"]["last_denial"],
+        "phase_footprint_exceeds_request"
+    );
+    let second = b.submit(&[
+        "--resource",
+        "cooperative",
+        "--class",
+        "phase",
+        "--",
+        "/bin/sh",
+        "-c",
+        "while [ ! -e \"$AI_RUNTIME_STATE_DIR/phase-other-done\" ]; do sleep .05; done",
+    ]);
+    assert_eq!(b.get(&["job", &second])["wait_reason"], "memory_budget");
+    fs::write(b.dir.join("phase-shrink"), "").unwrap();
+    wait_file("phase-small");
+    b.until(&second, "running");
+    fs::write(b.dir.join("phase-expand"), "").unwrap();
+    wait_file("phase-denied");
+    let e = b.get(&["job", &id])["broker_evidence"]["phase_reservation"].clone();
+    assert_eq!(e["current_mib"], 256);
+    assert_eq!(e["last_denial"], "memory_budget");
+    assert_eq!(e["denials"], 2);
+    fs::write(b.dir.join("phase-other-done"), "").unwrap();
+    assert_eq!(b.get(&["wait", &second])["state"], "succeeded");
+    fs::write(b.dir.join("phase-retry"), "").unwrap();
+    wait_file("phase-restored");
+    let row = b.get(&["wait", &id]);
+    let e = &row["broker_evidence"]["phase_reservation"];
+    assert_eq!(row["state"], "succeeded");
+    assert_eq!(row["broker_evidence"]["declared_peak_mib"], 512);
+    assert_eq!(e["current_mib"], 512);
+    assert_eq!(e["minimum_mib"], 256);
+    assert_eq!(e["changes"], 2);
+    assert_eq!(e["overrun"], false);
+    assert_eq!(row["broker_evidence"]["peak_gpu_children"], 2);
+    b.shutdown();
+}

@@ -316,6 +316,23 @@ impl Runtime {
                     }
                 }
             }
+            Request::ReservePhase {
+                id,
+                pid,
+                requested_mib,
+                metal_bytes,
+            } => phase::renegotiate(
+                jobs,
+                policy,
+                host_risk,
+                *memory_at_group_start,
+                phase::Demand {
+                    id,
+                    pid,
+                    requested_mib,
+                    metal_bytes,
+                },
+            ),
             Request::SessionSend { id, payload } => {
                 let competing = jobs.values().any(|j| {
                     j.row.id != id && j.row.resource.uses_gpu() && j.row.state == State::Queued

@@ -42,13 +42,21 @@ impl Policy {
             // Resident idle and cooperative stage waiting are not ordinary
             // service times. Retain memory-risk feedback but do not learn
             // ordinary throughput or qualify recovery from these lifetimes.
+            let phase_overrun = evidence
+                .phase_reservation
+                .as_ref()
+                .is_some_and(|p| p.overrun);
             evidence.memory_adaptation = self.observe_memory(
                 evidence.class.as_deref(),
                 adaptive_peak,
-                clean,
+                if phase_overrun { Some(false) } else { clean },
                 false,
                 evidence.declared_peak_mib,
             );
+            if phase_overrun && let Some(event) = &mut evidence.memory_adaptation {
+                event.reason = "phase_reservation_exceeded".into();
+                event.clean_memory = clean;
+            }
             let _ = cohort.finish(self, false, evidence.peak_gpu_children, None, now);
             return evidence.memory_adaptation.is_some() || self.learning.checkpoint_error;
         }

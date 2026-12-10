@@ -109,6 +109,8 @@ pub(crate) struct ReservationSnapshot {
     pub initial: Option<MemoryHeadroom>,
     pub current: Option<MemoryHeadroom>,
     pub allocated_credit_mib: u64,
+    /// Explicitly granted live phase reservations, in cohort order.
+    pub phase_peaks: [Option<u64>; 8],
 }
 
 /// The reservation gap at a rejected admission, in the policy's units.
@@ -392,20 +394,21 @@ impl<'a> AdmissionPolicy<'a> {
             initial,
             current,
             allocated_credit_mib,
+            phase_peaks,
         } = memory;
         if classes.is_empty() || classes.len() > self.settings.max_gpu_jobs {
             return Some("slot_limit".into());
         }
         let mut total = 0u64;
         let mut candidate_peak = 0;
-        for class in classes {
+        for (index, class) in classes.iter().enumerate() {
             let Some(profile) = self.profile(class) else {
                 return Some("unknown_class".into());
             };
             if profile.max_cohort_jobs.is_some_and(|n| classes.len() > n) {
                 return Some("profile_cohort_limit".into());
             }
-            candidate_peak = profile.peak_mib;
+            candidate_peak = phase_peaks[index].unwrap_or(profile.peak_mib);
             let Some(next) = total.checked_add(candidate_peak) else {
                 return Some("memory_budget".into());
             };
@@ -503,6 +506,7 @@ impl<'a> AdmissionPolicy<'a> {
                 initial,
                 current,
                 allocated_credit_mib: credit,
+                ..Default::default()
             },
         )
         .map(|b| b.reason)

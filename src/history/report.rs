@@ -205,6 +205,12 @@ struct Summary {
     request_progress_planned: u64,
     request_progress_completed: u64,
     request_response_us: Vec<u64>,
+    phase_runs: u64,
+    phase_changes: u64,
+    phase_denials: u64,
+    phase_overruns: u64,
+    phase_released_mib: Vec<u64>,
+    phase_last_denials: BTreeMap<String, u64>,
     engine_encode_us: Vec<u64>,
     engine_commit_us: Vec<u64>,
     engine_host_wait_us: Vec<u64>,
@@ -250,6 +256,19 @@ impl Summary {
                 .reservation_observation_bases
                 .entry(basis.clone())
                 .or_default() += 1;
+        }
+        if let Some(p) = &e.phase_reservation {
+            self.phase_runs += 1;
+            self.phase_changes = self.phase_changes.saturating_add(p.changes);
+            self.phase_denials = self.phase_denials.saturating_add(p.denials);
+            self.phase_overruns += u64::from(p.overrun);
+            if let Some(peak) = e.declared_peak_mib {
+                self.phase_released_mib
+                    .push(peak.saturating_sub(p.minimum_mib));
+            }
+            if let Some(reason) = &p.last_denial {
+                *self.phase_last_denials.entry(reason.clone()).or_default() += 1;
+            }
         }
         if let Some(progress) = &e.request_progress
             && progress.valid()
@@ -769,6 +788,12 @@ pub fn report(root: &Path, since_hours: Option<u64>) -> io::Result<()> {
                 "planned_requests":s.request_progress_planned,
                 "completed_requests":s.request_progress_completed,
                 "queue_inclusive_response_us":counter_distribution(&mut s.request_response_us)
+            },
+            "phase_reservation":{
+                "reported_runs":s.phase_runs,"changes":s.phase_changes,"denials":s.phase_denials,
+                "overrun_runs":s.phase_overruns,
+                "maximum_released_mib_per_run":counter_distribution(&mut s.phase_released_mib),
+                "last_denial_per_run":s.phase_last_denials
             },
             "engine_command_timing":{
                 "completed":counter_distribution(&mut s.engine_command_counts),

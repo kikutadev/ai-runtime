@@ -199,6 +199,61 @@ impl StageGate {
         result
     }
 
+    /// Request a new whole-process reservation at a synchronized boundary.
+    /// All handles and GPU work must be idle. Before shrinking, release
+    /// unneeded resources; before growing, wait for an affirmative grant.
+    /// False means unchanged reservation. On IPC error, terminate the worker.
+    pub fn try_reserve_mib(&mut self, requested_mib: u64, metal_bytes: u64) -> io::Result<bool> {
+        use std::io::{BufRead, BufReader, Read, Write};
+        use std::os::unix::net::UnixStream;
+        use std::time::Duration;
+        if self.held || env::var("AI_RUNTIME_MANAGED_STAGE").as_deref() != Ok("1") {
+            return Err(io::Error::other(
+                "reservation requires an idle managed stage gate",
+            ));
+        }
+        if self.lease.is_none() {
+            return Err(io::Error::other("stage gate closed"));
+        }
+        let result = (|| {
+            let id: u64 = env::var("AI_RUNTIME_STAGE_JOB_ID")
+                .ok()
+                .and_then(|s| s.parse().ok())
+                .ok_or_else(|| io::Error::other("missing managed stage job id"))?;
+            let mut stream = UnixStream::connect(state_dir()?.join("broker.sock"))?;
+            stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+            stream.set_write_timeout(Some(Duration::from_secs(2)))?;
+            serde_json::to_writer(
+                &mut stream,
+                &serde_json::json!({
+                    "op":"reserve_phase","id":id,"pid":std::process::id(),
+                    "requested_mib":requested_mib,"metal_bytes":metal_bytes
+                }),
+            )?;
+            stream.write_all(b"\n")?;
+            let mut raw = Vec::new();
+            BufReader::new(stream)
+                .take(4096)
+                .read_until(b'\n', &mut raw)?;
+            if raw.last() != Some(&b'\n') {
+                return Err(io::Error::other("incomplete reservation response"));
+            }
+            let v: serde_json::Value = serde_json::from_slice(&raw)?;
+            if v["ok"] != true {
+                return Err(io::Error::other("invalid reservation request"));
+            }
+            v["result"]["granted"]
+                .as_bool()
+                .ok_or_else(|| io::Error::other("invalid reservation response"))
+        })();
+        if result.is_err() {
+            // A lost reply may have changed the grant. Do not allow this
+            // handle to submit more GPU work with an ambiguous reservation.
+            self.lease = None;
+        }
+        result
+    }
+
     /// Blocks in the kernel until the GPU lease is available.
     pub fn enter(&mut self) -> io::Result<StageGuard<'_>> {
         self.acquire_raw(false)?;
@@ -259,6 +314,25 @@ pub unsafe extern "C" fn air_stage_release(handle: *mut StageGate) -> i32 {
     if gate.release_raw().is_ok() { 0 } else { -1 }
 }
 
+/// Renegotiate at an idle synchronized boundary: 0 granted, 1 denied, -1 error.
+/// # Safety
+/// handle must be a live exclusive pointer returned by air_stage_open.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn air_stage_reserve_mib(
+    handle: *mut StageGate,
+    requested_mib: u64,
+    metal_bytes: u64,
+) -> i32 {
+    let Some(gate) = (unsafe { handle.as_mut() }) else {
+        return -1;
+    };
+    match gate.try_reserve_mib(requested_mib, metal_bytes) {
+        Ok(true) => 0,
+        Ok(false) => 1,
+        Err(_) => -1,
+    }
+}
+
 /// Close the gate, releasing any held lock.
 /// # Safety
 /// handle must be null or a live exclusive pointer returned by air_stage_open.
@@ -306,6 +380,7 @@ pub extern "C" fn air_stage_next_chunk(current: u32, elapsed: u64, target: u64, 
 /// deadlock diagnostic, not proof of lock ownership or a security boundary.
 pub fn configure_engine(command: &mut std::process::Command, full_lease: bool, cooperative: bool) {
     command.env_remove("AI_RUNTIME_MANAGED_STAGE");
+    command.env_remove("AI_RUNTIME_STAGE_JOB_ID");
     command.env_remove("AI_RUNTIME_METAL_REPORT");
     command.env_remove("AI_RUNTIME_REQUEST_REPORT");
     command.env_remove("AI_RUNTIME_SESSION_DIR");

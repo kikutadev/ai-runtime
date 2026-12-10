@@ -130,7 +130,11 @@ fn backfill_candidate<'a>(
     }
     let mut window = f64::INFINITY;
     for j in observation.active {
-        if j.state != State::Running || j.backfilled || j.resident {
+        if j.state != State::Running
+            || j.backfilled
+            || j.resident
+            || j.resource == Resource::Cooperative
+        {
             return result;
         }
         let Some(profile) = j.class.and_then(|c| policy.profile(c)) else {
@@ -154,6 +158,7 @@ fn backfill_candidate<'a>(
                 && j.resource == head.resource
                 && j.priority == h.priority
                 && !j.resident
+                && j.resource != Resource::Cooperative
         })
         .take(16)
     {
@@ -265,7 +270,7 @@ pub(super) fn mark_waiting(
 }
 
 // Sample running reservation credit once; never discount the waiting candidate.
-fn observe_reservations(
+pub(super) fn observe_reservations(
     active: &[&Job],
     policy: &AdmissionPolicy<'_>,
     initial: Option<MemoryHeadroom>,
@@ -276,13 +281,20 @@ fn observe_reservations(
         current,
         ..Default::default()
     };
-    for job in active {
+    for (index, job) in active.iter().enumerate() {
+        memory.phase_peaks[index] = job
+            .row
+            .evidence
+            .phase_reservation
+            .as_ref()
+            .map(|p| p.current_mib);
         if policy.settings.live_reservation_credit_pct > 0 {
             let credit = policy.allocation_credit_mib(
                 job.row.class.as_deref().unwrap_or(""),
                 job.recorder
                     .as_ref()
-                    .map_or(0, Recorder::fresh_footprint_mib),
+                    .map_or(0, Recorder::fresh_footprint_mib)
+                    .min(memory.phase_peaks[index].unwrap_or(u64::MAX)),
             );
             memory.allocated_credit_mib = memory.allocated_credit_mib.saturating_add(credit);
         }
@@ -367,7 +379,7 @@ fn queue_head<'a>(
             // and aging ahead of any predicted service time.
 
             let estimate = |j: &SchedulingJob<'_>| {
-                if resource.uses_gpu() && !j.resident {
+                if resource.uses_gpu() && !j.resident && j.resource != Resource::Cooperative {
                     policy.map_or(f64::INFINITY, |p| p.queue_estimate_ms(j.class))
                 } else {
                     f64::INFINITY

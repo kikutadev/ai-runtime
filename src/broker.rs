@@ -35,6 +35,7 @@ use runtime::Runtime;
 mod session;
 use session::{Session, SessionSpec};
 mod client;
+mod phase;
 pub(crate) use client::command;
 
 const MAX_REQUEST_FRAME: u64 = 1024 * 1024;
@@ -109,6 +110,12 @@ enum Request {
     },
     SessionClose {
         id: u64,
+    },
+    ReservePhase {
+        id: u64,
+        pid: u32,
+        requested_mib: u64,
+        metal_bytes: u64,
     },
     Jobs,
     Job {
@@ -295,21 +302,27 @@ impl Job {
     fn reservation_exceeded(&self, policy: &Policy) -> bool {
         self.row.resource.uses_gpu()
             && self.child.is_some()
-            && self
+            && (self
                 .row
-                .class
+                .evidence
+                .phase_reservation
                 .as_ref()
-                .and_then(|c| policy.profile(c))
-                .zip(self.recorder.as_ref())
-                .is_some_and(|(profile, recorder)| {
-                    recorder.exceeds_reservation(
-                        self.row
-                            .evidence
-                            .declared_peak_mib
-                            .unwrap_or(profile.peak_mib)
-                            .min(profile.peak_mib),
-                    )
-                })
+                .is_some_and(|p| p.overrun)
+                || self
+                    .row
+                    .class
+                    .as_ref()
+                    .and_then(|c| policy.profile(c))
+                    .zip(self.recorder.as_ref())
+                    .is_some_and(|(profile, recorder)| {
+                        recorder.exceeds_reservation(
+                            self.row
+                                .evidence
+                                .declared_peak_mib
+                                .unwrap_or(profile.peak_mib)
+                                .min(profile.peak_mib),
+                        )
+                    }))
     }
     fn close_wait(&mut self, now: Instant) {
         if let Some((reason, since)) = self.row.waiting.take() {
@@ -499,6 +512,11 @@ impl Job {
             self.notify_waiters();
             if let Some(recorder) = &mut self.recorder {
                 recorder.observe_child(child_id);
+                if let Some(phase) = self.row.evidence.phase_reservation.as_mut() {
+                    phase.overrun |= recorder
+                        .current_footprint_bytes()
+                        .is_some_and(|n| n > phase.current_mib.saturating_mul(1024 * 1024));
+                }
             }
             let Some((status, peak_rss)) = crate::kernel::reap_group(
                 self.child.as_ref().unwrap(),
@@ -612,6 +630,7 @@ fn launch(
         command
             .env("AI_RUNTIME_GPU_LEASE_HELD", "1")
             .env("AI_RUNTIME_MANAGED_STAGE", "1")
+            .env("AI_RUNTIME_STAGE_JOB_ID", job.row.id.to_string())
             .env("AI_RUNTIME_STATE_DIR", dir);
     }
     if job.row.resource.uses_gpu() {
