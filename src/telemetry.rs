@@ -187,15 +187,6 @@ pub(crate) fn physical_memory_mib() -> Option<u64> {
     sysctl::<u64>(c"hw.memsize").map(|bytes| bytes / (1024 * 1024))
 }
 
-pub fn memory_headroom() -> Option<crate::planner::MemoryHeadroom> {
-    let vm = vm_memory()?;
-    Some(crate::planner::MemoryHeadroom {
-        free_mib: vm.free_bytes / (1024 * 1024),
-        cache_proxy_mib: vm.file_backed_bytes.min(vm.inactive_bytes) / (1024 * 1024),
-        swap_bytes: sysctl::<libc::xsw_usage>(c"vm.swapusage")?.xsu_used,
-        swapouts: vm.swapouts,
-    })
-}
 fn mach_ticks_to_ns(ticks: u64) -> Option<u64> {
     static TIMEBASE: std::sync::OnceLock<Option<(u32, u32)>> = std::sync::OnceLock::new();
     let (numer, denom) = (*TIMEBASE.get_or_init(|| {
@@ -360,7 +351,7 @@ fn cpu_busy(previous: [u32; 4], current: [u32; 4]) -> Option<f64> {
     let total: u64 = delta.iter().map(|v| u64::from(*v)).sum();
     (total != 0).then(|| 100.0 * (total - u64::from(delta[2])) as f64 / total as f64)
 }
-#[derive(serde::Serialize, Clone, Copy)]
+#[derive(serde::Serialize, Clone, Copy, Default)]
 pub struct Snapshot {
     pub elapsed_ms: u128,
     pub gpu_busy_pct: Option<u64>,
@@ -422,9 +413,6 @@ impl Sampler {
             sample_us: start.elapsed().as_micros(),
         }
     }
-}
-pub(crate) fn memory_pressure_raw() -> Option<u32> {
-    sysctl::<u32>(c"kern.memorystatus_vm_pressure_level")
 }
 pub fn stream(samples: u32, interval_ms: u64) -> io::Result<()> {
     use std::io::Write;

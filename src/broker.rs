@@ -3,7 +3,7 @@ use crate::{
     GpuLease,
     execution::valid_label,
     history::{BrokerEvidence, Recorder},
-    planner::{MemoryHeadroom, Policy, RecoveryCohort},
+    scheduler::MemoryTable,
     telemetry::Sampler,
 };
 use crate::{
@@ -28,14 +28,9 @@ use std::sync::{
 };
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-mod admission;
-use admission::{AdmissionGrant, HostRisk, Selection, mark_waiting, select_next};
 mod runtime;
 use runtime::Runtime;
-mod session;
-use session::{Session, SessionSpec};
 mod client;
-mod phase;
 pub(crate) use client::command;
 
 const MAX_REQUEST_FRAME: u64 = 1024 * 1024;
@@ -96,26 +91,10 @@ enum Request {
         cwd: PathBuf,
         resource: Resource,
         priority: u8,
-        class: Option<String>,
         #[serde(default)]
         record: Option<String>,
         #[serde(default)]
         environment: Option<BTreeMap<String, String>>,
-        #[serde(default)]
-        resident_session: Option<SessionSpec>,
-    },
-    SessionSend {
-        id: u64,
-        payload: Value,
-    },
-    SessionClose {
-        id: u64,
-    },
-    ReservePhase {
-        id: u64,
-        pid: u32,
-        requested_mib: u64,
-        metal_bytes: u64,
     },
     Jobs,
     Job {
@@ -123,8 +102,6 @@ enum Request {
     },
     Wait {
         id: u64,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        request_index: Option<u16>,
     },
     Cancel {
         id: u64,
@@ -202,7 +179,6 @@ struct JobRow {
     id: u64,
     resource: Resource,
     priority: u8,
-    class: Option<String>,
     label: String,
     state: State,
     origin: Instant,
@@ -216,54 +192,24 @@ struct JobRow {
     evidence: BrokerEvidence,
     waiting: Option<(&'static str, Instant)>,
 }
-struct Waiter {
-    reply: Reply,
-    request_index: Option<u16>,
-}
 struct Job {
     row: JobRow,
     argv: Vec<String>,
     cwd: PathBuf,
     environment: Option<BTreeMap<String, String>>,
     child: Option<Child>,
-    waiters: Vec<Waiter>,
+    waiters: Vec<Reply>,
     cancel_at: Option<Instant>,
     recorder: Option<Recorder>,
     peak_rss: Option<u64>,
-    unknown_blocker: Option<String>,
-    session: Option<Session>,
 }
 impl JobRow {
-    fn request_accepted(&self, index: u16) -> bool {
-        self.evidence
-            .resident_session
-            .as_ref()
-            .is_some_and(|s| usize::from(index) < s.submitted_us.len())
-    }
-    fn request_completed(&self, index: u16) -> bool {
-        self.evidence.request_progress_status.as_deref() != Some("invalid")
-            && self
-                .evidence
-                .request_progress
-                .as_ref()
-                .is_some_and(|p| p.completed.iter().any(|c| c.index == index))
-    }
-    fn wait_result(&self, index: Option<u16>) -> Option<Value> {
-        match index {
-            None => self.state.terminal().then(|| ok(self.view())),
-            Some(index) if !self.request_accepted(index) => {
-                Some(error("unknown accepted request index"))
-            }
-            Some(index) if self.request_completed(index) => Some(ok(self.view())),
-            Some(_) if self.state.terminal() => {
-                Some(error("session ended without completing request"))
-            }
-            Some(_) => None,
-        }
+    fn wait_result(&self) -> Option<Value> {
+        self.state.terminal().then(|| ok(self.view()))
     }
     fn view(&self) -> Value {
         let now = Instant::now();
-        json!({"id":self.id,"resource":self.resource,"priority":self.priority,"class":self.class,"label":self.label,"state":self.state,
+        json!({"id":self.id,"resource":self.resource,"priority":self.priority,"label":self.label,"state":self.state,
             "submitted_us": self.submitted.duration_since(self.origin).as_micros(),
             "started_us": self.started.map(|t| t.duration_since(self.origin).as_micros()),
             "ended_us": self.ended.map(|t| t.duration_since(self.origin).as_micros()),
@@ -276,54 +222,6 @@ impl JobRow {
     }
 }
 impl Job {
-    fn refresh_identity(&mut self, policy: Option<&Policy>) -> bool {
-        if self.session.is_some()
-            || self.row.resource != Resource::Gpu
-            || (self.row.evidence.automatic_key.is_none() && self.row.class.is_some())
-        {
-            return false;
-        }
-        if self.row.label == "unclassified" || !policy.is_some_and(|p| p.config.adaptive_memory) {
-            return false;
-        }
-        let key = crate::planner::workload_key(
-            &self.row.label,
-            &self.argv,
-            &self.cwd,
-            self.environment.as_ref(),
-        );
-        let class = key.as_deref().and_then(|k| policy?.learned_class(k));
-        let changed = self.row.class != class;
-        self.row.class = class;
-        self.row.evidence.automatic_key = key;
-        changed
-    }
-
-    fn reservation_exceeded(&self, policy: &Policy) -> bool {
-        self.row.resource.uses_gpu()
-            && self.child.is_some()
-            && (self
-                .row
-                .evidence
-                .phase_reservation
-                .as_ref()
-                .is_some_and(|p| p.overrun)
-                || self
-                    .row
-                    .class
-                    .as_ref()
-                    .and_then(|c| policy.profile(c))
-                    .zip(self.recorder.as_ref())
-                    .is_some_and(|(profile, recorder)| {
-                        recorder.exceeds_reservation(
-                            self.row
-                                .evidence
-                                .declared_peak_mib
-                                .unwrap_or(profile.peak_mib)
-                                .min(profile.peak_mib),
-                        )
-                    }))
-    }
     fn close_wait(&mut self, now: Instant) {
         if let Some((reason, since)) = self.row.waiting.take() {
             let us = now.duration_since(since).as_micros().min(u64::MAX as u128) as u64;
@@ -334,27 +232,15 @@ impl Job {
                 .entry(reason.into())
                 .or_default();
             *value = value.saturating_add(us);
-            if let Some(blocker) = self.unknown_blocker.take() {
-                let map = &mut self.row.evidence.unknown_blocker_us;
-                let key = if map.len() < 32 || map.contains_key(&blocker) {
-                    blocker
-                } else {
-                    "other:".into()
-                };
-                let value = map.entry(key).or_default();
-                *value = value.saturating_add(us);
-            }
         }
     }
-    fn wait_for(&mut self, reason: &'static str, now: Instant, blocker: Option<&str>) {
-        if self.row.waiting.is_some_and(|(old, _)| old == reason)
-            && self.unknown_blocker.as_deref() == blocker
-        {
+    fn wait_for(&mut self, reason: &'static str) {
+        if self.row.waiting.is_some_and(|(old, _)| old == reason) {
             return;
         }
+        let now = Instant::now();
         self.close_wait(now);
         self.row.waiting = Some((reason, now));
-        self.unknown_blocker = blocker.map(str::to_owned);
     }
     fn view(&self) -> Value {
         self.row.view()
@@ -363,7 +249,6 @@ impl Job {
         debug_assert!(self.row.state.terminal() && self.child.is_none() && self.recorder.is_none());
         // Job has a Drop guard for unreaped children; move only owned row fields.
         JobRow {
-            class: self.row.class.take(),
             label: std::mem::take(&mut self.row.label),
             message: self.row.message.take(),
             log_dir: std::mem::take(&mut self.row.log_dir),
@@ -371,23 +256,7 @@ impl Job {
             ..self.row
         }
     }
-    fn finish(
-        &mut self,
-        state: State,
-        code: u8,
-        signal: Option<i32>,
-        message: Option<String>,
-        adaptation: Option<(&mut Policy, &mut RecoveryCohort)>,
-    ) {
-        let mut state = state;
-        let mut code = code;
-        let mut message = message;
-        if self.session.is_some() && state == State::Succeeded && !self.session_idle() {
-            state = State::Failed;
-            code = 1;
-            message = Some("worker exited before completing accepted requests".into());
-        }
-        self.finish_session();
+    fn finish(&mut self, state: State, code: u8, signal: Option<i32>, message: Option<String>) {
         self.close_wait(Instant::now());
         self.row.state = state;
         self.row.exit_code = Some(code);
@@ -401,16 +270,9 @@ impl Job {
                 _ => "failed",
             };
             recorder.finalize_broker(state, Some(code.into()), signal, self.peak_rss);
-            if let Some((policy, cohort)) = adaptation
-                && let Some(observation) = recorder.completion_observation(&self.row.evidence)
-                && policy.observe_completion(
-                    cohort,
-                    observation,
-                    &mut self.row.evidence,
-                    Instant::now(),
-                )
-            {
-                policy.checkpoint_completion(&mut self.row.evidence);
+            if let Some((mib, basis)) = recorder.memory_measurement(&self.row.evidence) {
+                self.row.evidence.observed_peak_mib = Some(mib);
+                self.row.evidence.memory_measurement = Some(basis.into());
             }
             if let Err(e) = recorder.persist_broker(&self.row.evidence) {
                 eprintln!("ai-runtime: could not finalize broker record: {e}");
@@ -422,120 +284,61 @@ impl Job {
         self.notify_waiters();
     }
     fn notify_waiters(&mut self) {
-        // The event loop owns both lifecycle and progress. Use the same
-        // bounded wait connection for a job or a specific accepted request.
         let row = &self.row;
-        self.waiters.retain_mut(|waiter| {
-            if waiter.reply.disconnected.load(Ordering::Relaxed) {
+        self.waiters.retain(|w| {
+            if w.disconnected.load(Ordering::Relaxed) {
                 return false;
             }
-            let Some(value) = row.wait_result(waiter.request_index) else {
-                return true;
-            };
-            let _ = waiter.reply.tx.send(value);
-            false
+            if let Some(value) = row.wait_result() {
+                let _ = w.tx.send(value);
+                false
+            } else {
+                true
+            }
         });
     }
-    fn observe_request_progress(&mut self, pid: u32, terminal: bool) {
+    fn observe_reports(&mut self, pid: u32) {
         if !self.row.resource.uses_gpu() {
             return;
         }
-        let Some(started) = self.row.started else {
-            return;
-        };
-        let elapsed_us = started.elapsed().as_micros().min(u64::MAX as u128) as u64;
+        let elapsed = self
+            .row
+            .started
+            .map_or(0, |s| s.elapsed().as_micros() as u64);
         let path = self.row.log_dir.join("request-progress.json");
-        match crate::history::RequestProgress::read(
-            &path,
-            pid,
-            elapsed_us,
-            self.row.evidence.request_progress.as_ref(),
-        ) {
-            Ok(progress) => {
-                let planned = self
-                    .row
-                    .evidence
-                    .resident_session
-                    .as_ref()
-                    .map_or(usize::from(progress.total_requests), |s| {
-                        s.submitted_us.len()
-                    });
-                if self
-                    .row
-                    .evidence
-                    .resident_session
-                    .as_ref()
-                    .is_some_and(|s| {
-                        progress.total_requests != s.capacity
-                            || progress.completed.len() > planned
-                            || progress
-                                .completed
-                                .iter()
-                                .enumerate()
-                                .any(|(i, c)| usize::from(c.index) != i)
-                    })
-                {
-                    self.row.evidence.request_progress_status = Some("invalid".into());
-                    return;
-                }
-                let complete = progress.completed.len() == planned
-                    && (terminal
-                        || progress.completed.len() == usize::from(progress.total_requests));
-                self.row.evidence.request_progress = Some(progress);
+        match crate::history::RequestProgress::read(&path, pid, elapsed, None) {
+            Ok(p) => {
                 self.row.evidence.request_progress_status = Some(
-                    if complete {
+                    if p.completed.len() == usize::from(p.total_requests) {
                         "complete"
-                    } else if terminal {
-                        "partial"
                     } else {
-                        "active"
+                        "partial"
                     }
                     .into(),
                 );
+                self.row.evidence.request_progress = Some(p);
             }
-            Err(e)
-                if e.kind() == io::ErrorKind::NotFound
-                    && self.row.evidence.request_progress.is_none() => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
             Err(_) => self.row.evidence.request_progress_status = Some("invalid".into()),
         }
     }
-    fn reap(
-        &mut self,
-        adaptation: Option<(&mut Policy, &mut RecoveryCohort)>,
-        sampler: &mut Sampler,
-        host_risk: &mut HostRisk,
-        initial: Option<MemoryHeadroom>,
-    ) -> io::Result<()> {
+    fn reap(&mut self, sampler: &mut Sampler) -> io::Result<()> {
         if let Some(child) = &self.child {
             let child_id = child.id();
-            self.observe_request_progress(child_id, false);
-            self.notify_waiters();
             if let Some(recorder) = &mut self.recorder {
                 recorder.observe_child(child_id);
-                if let Some(phase) = self.row.evidence.phase_reservation.as_mut() {
-                    phase.overrun |= recorder
-                        .current_footprint_bytes()
-                        .is_some_and(|n| n > phase.current_mib.saturating_mul(1024 * 1024));
-                }
             }
-            let Some((status, peak_rss)) = crate::kernel::reap_group(
-                self.child.as_ref().unwrap(),
-                self.row.state == State::Cancelling
-                    || self.session.is_some()
-                    || self.row.resource == Resource::Cooperative,
-            )?
+            let Some((status, peak_rss)) =
+                crate::kernel::reap_group(self.child.as_ref().unwrap(), true)?
             else {
                 return Ok(());
             };
             let snapshot = sampler.sample();
-            if self.row.resource.uses_gpu() {
-                host_risk.observe(snapshot, initial);
-            }
             if let Some(recorder) = &mut self.recorder {
                 recorder.observe_host(snapshot);
             }
             self.peak_rss = peak_rss;
-            self.observe_request_progress(child_id, true);
+            self.observe_reports(child_id);
             if self.row.resource.uses_gpu()
                 && status.success()
                 && self.row.state != State::Cancelling
@@ -565,14 +368,13 @@ impl Job {
                 code,
                 signal,
                 None,
-                adaptation,
             );
         }
         Ok(())
     }
     fn cancel(&mut self) {
         if self.row.state == State::Queued {
-            self.finish(State::Cancelled, 130, None, None, None);
+            self.finish(State::Cancelled, 130, None, None);
         }
         if self.row.state == State::Running {
             if let Some(child) = &self.child {
@@ -602,7 +404,6 @@ fn open_log(path: &Path) -> io::Result<File> {
 }
 fn launch(
     job: &mut Job,
-    dir: &Path,
     fd: i32,
     gpu_children: usize,
     sampler: &mut Sampler,
@@ -623,16 +424,6 @@ fn launch(
     command.env_remove("AI_RUNTIME_GPU_LEASE_HELD");
     command.env_remove("AI_RUNTIME_COOPERATIVE");
     job.row.resource.configure(&mut command);
-    if job.row.resource == Resource::Cooperative {
-        // All managed GPU jobs inherit the external exclusion lease. Only
-        // cooperative workers use the inner stage lock, in this broker's
-        // state directory (not a client-supplied environment override).
-        command
-            .env("AI_RUNTIME_GPU_LEASE_HELD", "1")
-            .env("AI_RUNTIME_MANAGED_STAGE", "1")
-            .env("AI_RUNTIME_STAGE_JOB_ID", job.row.id.to_string())
-            .env("AI_RUNTIME_STATE_DIR", dir);
-    }
     if job.row.resource.uses_gpu() {
         command.env(
             "AI_RUNTIME_METAL_REPORT",
@@ -643,7 +434,6 @@ fn launch(
             job.row.log_dir.join("request-progress.json"),
         );
     }
-    job.prepare_session(&mut command)?;
     if let Some(recorder) = &mut job.recorder {
         recorder.set_broker_evidence(job.row.evidence.clone());
         if let Err(e) = recorder.start(sampler.sample()) {
@@ -703,9 +493,7 @@ fn serve(dir: &Path, policy_path: Option<&Path>) -> io::Result<()> {
     if !singleton.acquire(true)? {
         return Err(io::Error::other("broker already running"));
     }
-    let active_policy = policy_path
-        .map(|p| Policy::load_for_broker(p, dir))
-        .transpose()?;
+    let memory = MemoryTable::load(dir, policy_path)?;
     let path = dir.join(SOCKET);
     match fs::symlink_metadata(&path) {
         Ok(meta) if meta.file_type().is_socket() => fs::remove_file(&path)?,
@@ -747,7 +535,7 @@ fn serve(dir: &Path, policy_path: Option<&Path>) -> io::Result<()> {
     }
     let (tx, rx) = mpsc::channel::<Envelope>();
     let connections = Arc::new(AtomicUsize::new(0));
-    let mut runtime = Runtime::new(active_policy);
+    let mut runtime = Runtime::new(memory);
     loop {
         runtime.reap()?;
         for envelope in rx.try_iter() {
@@ -767,7 +555,7 @@ fn serve(dir: &Path, policy_path: Option<&Path>) -> io::Result<()> {
         let timeout = libc::timespec {
             tv_sec: if retry || active { 0 } else { 1 },
             tv_nsec: if retry {
-                50_000_000
+                200_000_000
             } else if active {
                 250_000_000
             } else {
@@ -875,26 +663,6 @@ fn serve(dir: &Path, policy_path: Option<&Path>) -> io::Result<()> {
 #[cfg(test)]
 mod frame_tests {
     use super::*;
-    #[test]
-    fn ordinary_wait_has_no_request_index() {
-        assert_eq!(
-            serde_json::to_value(Request::Wait {
-                id: 1,
-                request_index: None
-            })
-            .unwrap(),
-            json!({"op":"wait","id":1})
-        );
-        assert_eq!(
-            serde_json::to_value(Request::Wait {
-                id: 1,
-                request_index: Some(0)
-            })
-            .unwrap(),
-            json!({"op":"wait","id":1,"request_index":0})
-        );
-    }
-
     #[test]
     fn encoded_frame_limit_includes_newline() {
         assert_eq!(encode_frame(&123, 4).unwrap(), b"123\n");

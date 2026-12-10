@@ -6,35 +6,30 @@ use serde::{Deserialize, Serialize};
 pub(crate) enum Resource {
     Gpu,
     Cpu,
-    Cooperative,
 }
 impl Resource {
     pub(crate) fn parse(value: Option<&std::ffi::OsStr>) -> std::io::Result<Self> {
         match value.and_then(std::ffi::OsStr::to_str) {
             Some("gpu") => Ok(Self::Gpu),
             Some("cpu") => Ok(Self::Cpu),
-            Some("cooperative") => Ok(Self::Cooperative),
             _ => Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
-                "expected gpu, cpu or cooperative",
+                "expected gpu or cpu",
             )),
         }
     }
 
-    /// Both ordinary and cooperative GPU jobs consume a full-lifetime
-    /// reservation under the broker. Direct cooperative mode is separate.
     pub(crate) fn uses_gpu(self) -> bool {
         self != Self::Cpu
     }
 
     pub(crate) fn configure(self, command: &mut std::process::Command) {
-        ai_runtime::configure_engine(command, self == Self::Gpu, self == Self::Cooperative);
+        ai_runtime::configure_engine(command, self == Self::Gpu);
     }
     pub(crate) fn label(self) -> &'static str {
         match self {
             Self::Gpu => "gpu",
             Self::Cpu => "cpu",
-            Self::Cooperative => "cooperative",
         }
     }
 }

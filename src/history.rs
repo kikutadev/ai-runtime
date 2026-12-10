@@ -6,9 +6,6 @@ use crate::{
     storage::{HISTORY_JSON_LIMIT, persist_json},
     telemetry::{Sampler, Snapshot},
 };
-mod calibration;
-mod interference;
-mod queue_overlap;
 mod report;
 pub use report::report;
 use serde::{Deserialize, Serialize};
@@ -257,109 +254,27 @@ impl RequestProgress {
         Ok(r)
     }
 }
-fn reservation_observation(
-    tree: Option<u64>,
-    engine: Option<u64>,
-    host: Option<u64>,
-    single_process: bool,
-) -> (Option<u64>, &'static str) {
-    if let Some(engine) = engine.filter(|_| single_process) {
-        (tree.map(|b| b.max(engine)), "engine_and_tree")
-    } else if host.is_some() {
-        (
-            tree.zip(host).map(|(b, g)| b.max(g)),
-            "host_growth_and_tree",
-        )
-    } else {
-        (None, "tree_only")
-    }
-}
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub(crate) struct ResidentSessionEvidence {
-    pub capacity: u16,
-    pub idle_ms: u64,
-    /// Offsets from broker submission, not request content.
-    pub submitted_us: Vec<u64>,
-    pub close_reason: Option<String>,
-}
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub(crate) struct PhaseReservation {
-    pub current_mib: u64,
-    pub minimum_mib: u64,
-    pub changes: u64,
-    pub denials: u64,
-    pub last_denial: Option<String>,
-    pub max_boundary_observed_bytes: u64,
-    pub overrun: bool,
-}
+/// Execution observations only. No learned scheduler state.
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub(crate) struct BrokerEvidence {
+    #[serde(default)]
     pub queue_reason_us: std::collections::BTreeMap<String, u64>,
-    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
-    pub unknown_blocker_us: std::collections::BTreeMap<String, u64>,
     pub gpu_children_at_start: Option<usize>,
     pub peak_gpu_children: Option<usize>,
     #[serde(default)]
-    pub class: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub automatic_key: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub automatic_learning: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_mib: Option<u64>,
+    #[serde(default)]
+    pub observed_peak_mib: Option<u64>,
+    #[serde(default)]
+    pub memory_measurement: Option<String>,
+    #[serde(default)]
     pub engine_allocation: Option<EngineAllocation>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub engine_report_status: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub request_progress: Option<RequestProgress>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub request_progress_status: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub resident_session: Option<ResidentSessionEvidence>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reservation_observation_basis: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub solo_host_gpu_growth_bytes: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub automatic_scale: Option<crate::planner::ScaleEvent>,
-    #[serde(skip)]
-    pub(crate) occupancy_stamp: Option<(Instant, u128)>,
-    #[serde(default)]
-    pub declared_peak_mib: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub phase_reservation: Option<PhaseReservation>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cache_at_start: Option<crate::cache::CacheProbe>,
-    #[serde(default)]
-    pub live_reservation_credit_mib: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub policy_generation: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub memory_adaptation: Option<crate::planner::MemoryAdaptation>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cohort_adaptation: Option<crate::planner::CohortAdaptation>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub backfilled: Option<BackfillEvidence>,
-    #[serde(default, skip_serializing_if = "is_zero")]
-    pub bypassed_by_jobs: u64,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub backfill_cache_vetoed: bool,
-    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
-    pub admission_shortfalls: std::collections::BTreeMap<String, crate::planner::MemoryShortfall>,
-}
-
-fn is_zero(n: &u64) -> bool {
-    *n == 0
-}
-
-#[derive(Clone, Serialize, Deserialize)]
-pub(crate) struct BackfillEvidence {
-    pub blocked_reason: String,
-    pub estimated_window_ms: u64,
-    pub estimated_cost_ms: u64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cache_cost_basis: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cache_at_selection: Option<crate::cache::CacheProbe>,
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -383,28 +298,6 @@ impl TreeEvidence {
         self.peak_sampled_sum_bytes
             .max(self.largest_observed_lifetime_peak_bytes)
     }
-}
-fn read_band(r: &Record) -> u8 {
-    let Some(t) = r.tree_footprint.as_ref() else {
-        return 3;
-    };
-    let Some(w) = t.sampled_work else {
-        return 3;
-    };
-    if t.incomplete_samples != 0
-        || t.work_samples < 3
-        || !t
-            .last_work_sample_run_ms
-            .zip(r.run_ms)
-            .is_some_and(|(last, run)| last <= run && run - last <= 250)
-    {
-        return 3;
-    }
-    crate::statistics::read_band(w.disk_read_bytes)
-}
-
-fn exceeds_reservation(peak_bytes: u64, declared_mib: u64) -> bool {
-    peak_bytes > declared_mib.saturating_mul(1024 * 1024)
 }
 #[derive(Serialize, Deserialize)]
 struct Record {
@@ -650,15 +543,16 @@ impl Recorder {
             .filter(|t| t.elapsed() <= Duration::from_millis(500))
             .and(self.latest_complete_footprint_bytes)
     }
-    pub(crate) fn fresh_footprint_mib(&self) -> u64 {
+    pub(crate) fn current_mib(&self) -> u64 {
         self.current_footprint_bytes().unwrap_or(0) / (1024 * 1024)
     }
-    pub(crate) fn exceeds_reservation(&self, declared_mib: u64) -> bool {
+    pub(crate) fn peak_mib(&self) -> u64 {
         self.record
             .tree_footprint
             .as_ref()
             .and_then(TreeEvidence::observed_peak_bytes)
-            .is_some_and(|peak| exceeds_reservation(peak, declared_mib))
+            .unwrap_or(0)
+            .div_ceil(1024 * 1024)
     }
     pub(crate) fn set_broker_evidence(&mut self, evidence: BrokerEvidence) {
         self.record.broker_evidence = Some(evidence);
@@ -673,9 +567,6 @@ impl Recorder {
         self.persist()
     }
     /// Host samples belong to the execution loop, not the recorder.
-    pub(crate) fn start_gpu_pct(&self) -> Option<u64> {
-        self.record.at_start.as_ref().and_then(|s| s.gpu_busy_pct)
-    }
     pub(crate) fn start(&mut self, snapshot: Snapshot) -> io::Result<()> {
         self.begin(snapshot)?;
         self.last_host_checkpoint = Some(Instant::now());
@@ -756,75 +647,11 @@ impl Recorder {
     ) {
         self.finalize(state, code, signal, rss);
     }
-    pub(crate) fn completion_observation(
+    pub(crate) fn memory_measurement(
         &self,
         evidence: &BrokerEvidence,
-    ) -> Option<crate::planner::CompletionObservation<'_>> {
-        if !matches!(self.record.resource.as_str(), "gpu" | "cooperative")
-            || self.record.started_unix_ms.is_none()
-        {
-            return None;
-        }
-        let tree = self.record.tree_footprint.as_ref();
-        let peak = tree.and_then(TreeEvidence::observed_peak_bytes);
-        let clean = calibration::clean_memory(&self.record);
-        let complete = self.record.state == "succeeded"
-            && tree.is_some_and(|t| t.samples >= 3 && t.incomplete_samples == 0);
-        let clean_solo = complete && evidence.peak_gpu_children == Some(1);
-        let io_band = read_band(&self.record);
-        // Host allocation growth is meaningful as a conservative
-        // floor only when this was the sole broker GPU job.
-        let solo_gpu_growth = (evidence.peak_gpu_children == Some(1))
-            .then(|| {
-                self.record
-                    .at_start
-                    .as_ref()
-                    .and_then(|s| s.gpu_allocated_bytes)
-                    .zip(
-                        self.record
-                            .during_run
-                            .as_ref()
-                            .and_then(|a| a.max_gpu_allocated_bytes),
-                    )
-                    .map(|(s, p)| p.saturating_sub(s))
-            })
-            .flatten();
-        let single = tree.is_some_and(|t| t.max_processes == 1 && t.incomplete_samples == 0);
-        let (measured, basis) = reservation_observation(
-            peak,
-            evidence
-                .engine_allocation
-                .as_ref()
-                .map(|e| e.peak_allocated_bytes),
-            solo_gpu_growth,
-            single,
-        );
-        let adaptive_peak = if evidence.automatic_key.is_some() {
-            measured.or(peak)
-        } else {
-            peak.map(|b| {
-                b.max(
-                    evidence
-                        .engine_allocation
-                        .as_ref()
-                        .map_or(0, |e| e.peak_allocated_bytes),
-                )
-            })
-        };
-        Some(crate::planner::CompletionObservation {
-            label: &self.record.label,
-            cooperative: self.record.resource == "cooperative",
-            run_ms: self.record.run_ms,
-            start_gpu_pct: self.record.at_start.as_ref().and_then(|s| s.gpu_busy_pct),
-            io_band,
-            complete,
-            clean,
-            clean_solo,
-            measured,
-            basis,
-            adaptive_peak,
-            solo_gpu_growth,
-        })
+    ) -> Option<(u64, &'static str)> {
+        measured_memory(&self.record, Some(evidence))
     }
     pub(crate) fn persist_broker(mut self, evidence: &BrokerEvidence) -> io::Result<()> {
         self.set_broker_evidence(evidence.clone());
@@ -844,26 +671,86 @@ impl Recorder {
     }
 }
 
-#[cfg(test)]
-mod allocation_tests {
-    use super::*;
-    #[test]
-    fn attributed_allocation_is_distinct_from_host_growth() {
-        assert_eq!(
-            reservation_observation(Some(100), Some(300), Some(18000), true),
-            (Some(300), "engine_and_tree")
-        );
-        assert_eq!(
-            reservation_observation(Some(100), Some(300), Some(18000), false),
-            (Some(18000), "host_growth_and_tree")
-        );
-        assert_eq!(
-            reservation_observation(Some(100), None, Some(18000), true),
-            (Some(18000), "host_growth_and_tree")
-        );
-        assert_eq!(
-            reservation_observation(None, Some(300), Some(18000), true),
-            (None, "engine_and_tree")
-        );
+const MIB: u64 = 1024 * 1024;
+
+fn clean_memory(r: &Record) -> bool {
+    let (Some(s), Some(a)) = (&r.at_start, &r.during_run) else {
+        return false;
+    };
+    s.memory_pressure_raw == Some(1)
+        && a.max_pressure_raw == Some(1)
+        && s.swapout_pages.is_some()
+        && s.swapout_pages == a.max_swapout_pages
+        && s.swap_used_bytes
+            .zip(a.max_swap_bytes)
+            .is_some_and(|(s, p)| p <= s)
+}
+
+fn measured_memory(r: &Record, e: Option<&BrokerEvidence>) -> Option<(u64, &'static str)> {
+    if r.state != "succeeded" || r.resource != "gpu" || !clean_memory(r) {
+        return None;
     }
+    let tree = r.tree_footprint.as_ref()?;
+    if tree.samples < 2
+        || tree.incomplete_samples != 0
+        || !valid_label(&r.label)
+        || r.label == "unclassified"
+    {
+        return None;
+    }
+    let peak = tree.observed_peak_bytes()?;
+    if peak == 0 {
+        return None;
+    }
+    // Use the measured process footprint plus attributed Metal high-water as
+    // two overlapping observations, not two independent allocations.
+    let (bytes, basis) = if tree.max_processes == 1
+        && let Some(a) = e.and_then(|e| e.engine_allocation.as_ref())
+    {
+        (peak.max(a.peak_allocated_bytes), "process_and_metal")
+    } else if e.is_some_and(|e| e.peak_gpu_children == Some(1)) || r.source == "foreground" {
+        // Uninstrumented engines: a solo host allocation increase may
+        // include outside clients; keep it conservative, never double it.
+        let growth = r
+            .at_start
+            .as_ref()?
+            .gpu_allocated_bytes
+            .zip(r.during_run.as_ref()?.max_gpu_allocated_bytes)
+            .map(|(s, p)| p.saturating_sub(s))?;
+        (peak.max(growth), "process_and_solo_gpu_growth")
+    } else {
+        return None;
+    };
+    Some((bytes.div_ceil(MIB), basis))
+}
+
+fn records(root: &Path) -> io::Result<impl Iterator<Item = Record>> {
+    let dir = directory(root)?;
+    Ok(fs::read_dir(dir)?.filter_map(|entry| {
+        let entry = entry.ok()?;
+        if entry.path().extension()?.to_str()? != "json" {
+            return None;
+        }
+        let f = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(entry.path())
+            .ok()?;
+        if !f.metadata().ok()?.is_file() {
+            return None;
+        }
+        crate::storage::read_json(f, HISTORY_JSON_LIMIT).ok()
+    }))
+}
+
+/// Previous benchmark runs already in the history are usable immediately.
+pub(crate) fn measured_catalog(root: &Path) -> io::Result<std::collections::BTreeMap<String, u64>> {
+    let mut values = std::collections::BTreeMap::<String, u64>::new();
+    for r in records(root)? {
+        if let Some((peak, _)) = measured_memory(&r, r.broker_evidence.as_ref()) {
+            let value = values.entry(r.label).or_default();
+            *value = (*value).max(peak);
+        }
+    }
+    Ok(values)
 }

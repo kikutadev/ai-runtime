@@ -1,14 +1,12 @@
 #[cfg(target_os = "macos")]
 mod broker;
-#[cfg(target_os = "macos")]
-mod cache;
 mod execution;
 #[cfg(target_os = "macos")]
 mod history;
 #[cfg(target_os = "macos")]
 mod kernel;
-mod planner;
-mod statistics;
+#[cfg(target_os = "macos")]
+mod scheduler;
 mod storage;
 mod supervisor;
 use execution::Resource;
@@ -19,10 +17,9 @@ use std::env;
 use std::ffi::{OsStr, OsString};
 use std::io;
 use std::os::unix::process::CommandExt;
-use std::path::PathBuf;
 use std::process::{Command, ExitCode};
 
-const USAGE: &str = "Usage: ai-runtime run [--resource gpu|cpu|cooperative] [--priority 0..9] [--record LABEL] -- COMMAND [ARGS...]\n       ai-runtime direct [--resource gpu|cpu|cooperative] [--try] [--supervise] [--record LABEL] -- COMMAND [ARGS...]\n       ai-runtime --version\n       ai-runtime status\n       ai-runtime history [--since-hours N]\n       ai-runtime serve [--policy PROFILE.json] | jobs | policy | reload | shutdown\n       ai-runtime submit [--resource gpu|cpu|cooperative] [--priority 0..9] [--class CLASS] [--record LABEL] -- COMMAND [ARGS...]\n       ai-runtime job|wait|cancel ID\n       ai-runtime session-open --record LABEL --input FILE [--class CLASS] [--count N] [--idle-ms MS] -- WORKER [ARGS...]\n       ai-runtime session-send ID FILE | session-wait ID INDEX | session-close ID\n       ai-runtime cache FILE [FILE...]\n       ai-runtime metrics [--samples N] [--interval-ms MS]\n\nGPU jobs share one per-user advisory lock; CPU jobs bypass it.\nAI_RUNTIME_STATE_DIR overrides the private state directory.";
+const USAGE: &str = "Usage: ai-runtime run [--resource gpu|cpu] [--priority 0..9] [--record LABEL] -- COMMAND [ARGS...]\n       ai-runtime direct [--resource gpu|cpu] [--try] [--supervise] [--record LABEL] -- COMMAND [ARGS...]\n       ai-runtime --version\n       ai-runtime status\n       ai-runtime history [--since-hours N]\n       ai-runtime serve [--policy PROFILE.json] | jobs | policy | reload | shutdown\n       ai-runtime submit [--resource gpu|cpu] [--priority 0..9] [--record LABEL] -- COMMAND [ARGS...]\n       ai-runtime job|wait|cancel ID\n       ai-runtime metrics [--samples N] [--interval-ms MS]\n\nGPU jobs share one per-user advisory lock; CPU jobs bypass it.\nAI_RUNTIME_STATE_DIR overrides the private state directory.";
 
 enum Action {
     Direct {
@@ -33,7 +30,6 @@ enum Action {
         argv: Vec<OsString>,
     },
     Status,
-    Cache(Vec<PathBuf>),
     History {
         since_hours: Option<u64>,
     },
@@ -72,13 +68,6 @@ fn parse(args: Vec<OsString>) -> Result<Action, String> {
             Ok(Action::History { since_hours })
         }
         Some("status") if iter.next().is_none() => Ok(Action::Status),
-        Some("cache") => {
-            let files: Vec<_> = iter.map(PathBuf::from).collect();
-            if files.is_empty() || files.len() > 8 {
-                return Err("cache requires 1..8 files".into());
-            }
-            Ok(Action::Cache(files))
-        }
         Some("--version" | "-V") if iter.next().is_none() => Ok(Action::Version),
         Some("--help" | "-h" | "help") if iter.next().is_none() => Ok(Action::Help),
         Some("metrics") => {
@@ -135,9 +124,6 @@ fn parse(args: Vec<OsString>) -> Result<Action, String> {
                         if argv.first().is_none_or(|s| s.is_empty()) {
                             return Err("missing command".into());
                         }
-                        if nonblocking && resource == Resource::Cooperative {
-                            return Err("--try is not a stage-level option".into());
-                        }
                         return Ok(Action::Direct {
                             resource,
                             nonblocking,
@@ -175,19 +161,6 @@ fn execute(action: Action) -> io::Result<u8> {
             {
                 let _ = since_hours;
                 Err(io::Error::other("history requires macOS"))
-            }
-        }
-        Action::Cache(paths) => {
-            #[cfg(target_os = "macos")]
-            {
-                let sample = cache::probe(&paths);
-                println!("{}", serde_json::to_string(&sample)?);
-                Ok(u8::from(sample.files_observed != sample.files_requested))
-            }
-            #[cfg(not(target_os = "macos"))]
-            {
-                let _ = paths;
-                Err(io::Error::other("cache requires macOS"))
             }
         }
         Action::Status => {
@@ -341,8 +314,7 @@ fn main() -> ExitCode {
     #[cfg(target_os = "macos")]
     if let Some(
         action @ ("serve" | "submit" | "run" | "jobs" | "job" | "wait" | "cancel" | "policy"
-        | "reload" | "shutdown" | "session-open" | "session-send" | "session-close"
-        | "session-wait"),
+        | "reload" | "shutdown"),
     ) = args.first().and_then(|s| s.to_str())
     {
         return match broker::command(action, args[1..].to_vec()) {

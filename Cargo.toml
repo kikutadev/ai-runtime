@@ -8,11 +8,8 @@ license = "MIT"
 repository = "https://github.com/kikutadev/ai-runtime"
 readme = "README.md"
 keywords = ["metal", "apple-silicon", "scheduler", "inference"]
-include = ["Cargo.toml", "Cargo.lock", "LICENSE", "README*.md", "CONTRIBUTING.md", "src/**", "tests/**", "include/**", "benchmarks/*.py", "benchmarks/*.swift", "docs/**"]
+include = ["Cargo.toml", "Cargo.lock", "LICENSE", "README*.md", "CONTRIBUTING.md", "src/**", "tests/**", "benchmarks/*.py", "docs/**"]
 publish = false
-
-[lib]
-crate-type = ["rlib", "staticlib"]
 
 [dependencies]
 libc = "0.2"
