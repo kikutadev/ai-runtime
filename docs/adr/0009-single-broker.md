@@ -1,5 +1,7 @@
 # 0009: 単一brokerへの実行経路の収束
 
+> Historical decision: scheduling/API portions superseded by [ADR 0013](0013-simple-memory-fit.md).
+
 ## 背景
 
 実運用のbrokerが整った後も初期実験の独立バッチ実行器・offline DP・rolling supervisor・dispatch別名が製品に残っていた。周辺プロジェクトの追跡ソースと実運用のpolicy・broker履歴791件を確認。batch系は現行の研究用スクリプトのみ、終盤予約減額・固定時間超過の受付停止は利用記録がなく、CPU制御試験の根拠しかなかった。

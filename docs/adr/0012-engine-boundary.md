@@ -1,5 +1,7 @@
 # 0012 — Host resource ownership and engine-owned inference
 
+> Historical decision: scheduling/API portions superseded by [ADR 0013](0013-simple-memory-fit.md).
+
 Status: Accepted. Clarifies and supersedes the model-specific implementation milestones in ADR 0011.
 
 ## Context

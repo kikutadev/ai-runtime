@@ -1,5 +1,7 @@
 # ADR 0006: 実行中の未消費メモリ予約と競合を別々に評価する
 
+> Historical decision: scheduling/API portions superseded by [ADR 0013](0013-simple-memory-fit.md).
+
 > 時間超過・終盤予約減額の追補については [ADR 0009](0009-single-broker.md) により置き換え済み。
 
 状態: 試験採用（2026-12-08）

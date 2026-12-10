@@ -1,5 +1,7 @@
 # 0004: 回収可能キャッシュの割引評価
 
+> Historical decision: scheduling/API portions superseded by [ADR 0013](0013-simple-memory-fit.md).
+
 ## 背景
 
 空きページのみで判定するとファイルキャッシュが大きい環境で並列枠を使えない場合があります。XNU の [vm_statistics.h](https://github.com/apple-oss-distributions/xnu/blob/main/osfmk/mach/vm_statistics.h) では speculative が free_count に含まれます。[memorystatus の説明](https://github.com/apple-oss-distributions/xnu/blob/main/doc/vm/memorystatus.md) では pressure 時に file-backed 等の回収を考慮します。

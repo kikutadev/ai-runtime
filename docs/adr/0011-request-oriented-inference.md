@@ -1,5 +1,7 @@
 # 0011 — Request-oriented inference, not process-count optimization
 
+> Historical decision: scheduling/API portions superseded by [ADR 0013](0013-simple-memory-fit.md).
+
 Status: Accepted (target architecture; each capability is enabled only after its own end-to-end validation).
 
 ## Context

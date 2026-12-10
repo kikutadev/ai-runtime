@@ -1,5 +1,7 @@
 # 0008: Broker の実行状態と受付判断の所有権
 
+> Historical decision: scheduling/API portions superseded by [ADR 0013](0013-simple-memory-fit.md).
+
 > 独立batch/rolling維持と終盤予約減額については [ADR 0009](0009-single-broker.md) により置き換え済み。
 
 ## 背景

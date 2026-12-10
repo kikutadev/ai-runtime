@@ -1,5 +1,7 @@
 # 0010: 実機の予約上限と待機制御
 
+> Historical decision: scheduling/API portions superseded by [ADR 0013](0013-simple-memory-fit.md).
+
 ## 背景
 
 32 GiBの実運用で固定6912 MiB上限が学習候補を排除し、直近1時間のGPU15件は最大1並列、待機理由の上位はunknown_classとbehind_headだった。出力ファイルの既存状態も識別子を変え得る。旧backfillは5秒経過した先頭を一律に拒否するため、分単位の先行処理では利用しにくい。

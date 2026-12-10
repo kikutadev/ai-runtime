@@ -1,5 +1,7 @@
 # ADR 0002: 共有カーネル lease による協調 stage gate
 
+> Historical decision: scheduling/API portions superseded by [ADR 0013](0013-simple-memory-fit.md).
+
 ## 背景
 プロセス全体の GPU lease は CPU 前後処理中にも GPU 実行権を占有します。細粒度の GPU 投入制御には低コストで安全な境界の指定が必要です。
 

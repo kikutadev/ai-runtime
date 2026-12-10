@@ -1,5 +1,7 @@
 # 0007: 先頭待ちの制限付きバックフィル
 
+> Historical decision: scheduling/API portions superseded by [ADR 0013](0013-simple-memory-fit.md).
+
 > 待機年齢による一律拒否は [ADR 0010](0010-host-ceiling-and-queue.md) で置き換え済み。
 
 ## 背景

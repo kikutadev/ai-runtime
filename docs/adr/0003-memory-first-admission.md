@@ -1,5 +1,7 @@
 # 0003: Memory First のグループ予算と追加受付
 
+> Historical decision: scheduling/API portions superseded by [ADR 0013](0013-simple-memory-fit.md).
+
 ## 背景
 
 未計測の組み合わせもメモリ余力があれば並列化したい一方、起動直後にはモデルのピークメモリがまだ確保されていないため、各追加候補の空き容量確認だけでは同じ空きページを繰り返し見積もる可能性があります。GPU共有メモリをRSSから正確に帰属させることもできません。
