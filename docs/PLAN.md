@@ -50,6 +50,10 @@
 
 実装済み: 参照adapterと固有テスト・仕様をexamplesへ分離しRust配布対象から除外。常駐classの既存予約を用いた同居・待機残存時のdrain・通常タイミング学習除外を実装。実GPU P-Image 416×608・1step refinementの常駐2要求、予約2048MiB、条件生成1024MiB、合計3072MiB。最初の要求完了後に独立条件生成を待機9ms・実行2300msで受付しpeak GPU children=2、同じworkerで第2要求を完了。常駐の応答11.328/9.023秒、Metalピーク879.7MiB。次の2048MiB予約の要求は合計4096MiBで予算拒否しworker終了後に開始、待機193ms（memory_budget 185ms）。画像・latent一致、正常圧力・swap増分なし。[実測](assets/qualified-resident.json)。idle residentとGPU推論の同居検証であり、2エンジンの演算同時実行・高速化・工程単位の動的予約は未検証。試験中に旧brokerと新版CLI間の通常waitのnull fieldでCLIが先に終了する問題を確認（broker側jobは正常完了）。通常waitで不要なrequest_indexを送らず、要求waitのみindexを送る形に修正。 最終版0a56318でRust109件・Python16件＋examples3件、fmt/Clippy/release成功。旧brokerへの通常wait再確認後、稼働ジョブがない時点で正常shutdown・launchctl起動。本番revisionの成功履歴、automatic93・実効12の保持、checkpointエラーなしを確認。旧単独adapter配備は同一内容・未使用を確認して撤去。runtimeの本番policyは変更していないため明示常駐classの実GPU同居は分離brokerでの検証範囲。次のruntime固有課題は同期境界での資源再交渉と異種実モデルの協調効果検証。
 
+### 工程協調の資源管理統合
+
+現行cooperativeのCPU枠での起動はメモリ予約を通らず、通常GPUと重複し得る。broker管理下ではGPU/cooperativeを同じ受付・全寿命予約・ホストリスク・外部leaseの対象に統合する。cooperativeは明示memory-first classでのみ複数受付、未校正は排他。通常GPUとcooperativeは当面同一cohortに混在させない。brokerが継承する外部排他gpu.lockと、協調engineが同期済みGPU工程ごとに取得するstage.lockを分離し、既存StageGate APIで使用する。別schedulerやモデル固有処理を作らない。明示direct cooperativeは比較研究用の旧単独stage gateでありメモリ予約対象外。工程完了だけでは予約を下げない。完了条件: CPU bypass、同一予約での並列受付・予算拒否・外部lease保護・異常終了・同一stage lockの実GPU probe比較を確認し、稼働brokerを安全に切替。実モデルでの工程協調性能と動的予約の縮小/拡張は別の通過条件として残す。
+
 ## 実測索引
 
 | 対象 | 根拠と制約 |
